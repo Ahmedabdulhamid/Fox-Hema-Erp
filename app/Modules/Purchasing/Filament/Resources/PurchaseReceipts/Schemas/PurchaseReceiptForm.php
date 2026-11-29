@@ -43,7 +43,8 @@ class PurchaseReceiptForm
                 TextInput::make('expected')->formatStateUsing(fn (?string $state): string => QuantityFormatter::format($state))->label(__('Expected quantity'))->disabled()->dehydrated(false),
                 TextInput::make('previously_received')->formatStateUsing(fn (?string $state): string => QuantityFormatter::format($state))->label(__('Previously received quantity'))->disabled()->dehydrated(false),
                 TextInput::make('remaining')->formatStateUsing(fn (?string $state): string => QuantityFormatter::format($state))->label(__('Remaining quantity'))->disabled()->dehydrated(false),
-                TextInput::make('quantity')->label(__('Quantity to receive'))->required()->inputMode('decimal'),
+                TextInput::make('quantity')->label(__('Quantity to receive'))->required()->inputMode('decimal')
+                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
                 TextInput::make('unit_cost')->label(__('Actual unit purchase cost (EGP)'))->required()->inputMode('decimal')
                     ->helperText(__('Supplier unit cost excludes tax; review discounts before validation.')),
             ]),

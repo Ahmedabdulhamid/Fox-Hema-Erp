@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Categories\Tables;
 
+use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Services\ProductCatalogManager;
 use Filament\Actions\DeleteAction;
@@ -26,6 +27,7 @@ class CategoriesTable
             TextColumn::make('children_count')->label(__('Subcategories'))->counts('children')])->filters([TernaryFilter::make('is_active')->label(__('Active')),
                 SelectFilter::make('parent')->label(__('Parent category'))->relationship('parent', 'name')->searchable()->preload()])->defaultSort('name')->recordActions([
                     ViewAction::make(), EditAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record))),
-                ]);
+                ])
+            ->toolbarActions(MasterDataActions::bulkActions('categories'));
     }
 }

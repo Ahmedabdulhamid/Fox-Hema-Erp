@@ -1078,12 +1078,12 @@ class VendorBillManagementTest extends TestCase
         $this->assertCount(2, $this->bills->prefill($this->actor, $order)['items']);
         $this->assertCount(1, $this->bills->prefill($this->actor, $order, $first)['items']);
         $page = Livewire::withQueryParams(['receipt' => $second->uuid])->test(CreateVendorBill::class);
-        $page->assertSee(__('Remaining billable').': 30')->assertSee(__('Receipt purchase cost').': EGP 200.00')->assertSee(__('PO unit price').': EGP 190.00');
+        $page->assertSee(__('Remaining billable').': 30')->assertSee(__('Receipt purchase cost').': EGP 200')->assertSee(__('PO unit price').': EGP 190');
         $this->assertCount(1, $page->get('data.items'));
         $this->assertSame('30', array_values($page->get('data.items'))[0]['quantity']);
         $page = Livewire::withQueryParams(['order' => $order->uuid])->test(CreateVendorBill::class);
         $this->assertCount(2, $page->get('data.items'));
-        $page->assertSee(__('Bill total').': EGP 10,000.00');
+        $page->assertSee(__('Bill total').': EGP 10,000');
     }
 
     public function test_invoice_number_can_repeat_for_a_different_supplier(): void

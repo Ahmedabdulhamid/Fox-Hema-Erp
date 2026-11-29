@@ -149,7 +149,8 @@ class SizeAllocationResource extends Resource
                                 Hidden::make('size_id')->required()->hidden()->dehydratedWhenHidden(),
                                 Hidden::make('color_id')->nullable()->hidden()->dehydratedWhenHidden(),
                                 TextEntry::make('size_display')->hiddenLabel()->state('variant')->formatStateUsing(fn (Get $get, ?SizeAllocation $record) => view('components.allocation-variant', ['variant' => self::presentationVariants($get, $record)->get($get('variant_id')), 'colorName' => $get('color_label'), 'sizeName' => $get('size_label')])),
-                                TextInput::make('quantity')->hiddenLabel()->required()->numeric()->minValue(0)->step(1)->inputMode('numeric')->live(debounce: 300)
+                                TextInput::make('quantity')->hiddenLabel()->required()->integer()->minValue(0)
+                                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))->live(debounce: 300)
                                     ->rules(['regex:/^\d{1,14}(?:\.0{1,4})?$/D'])
                                     ->prefixAction(fn (): Action => Action::make('decrease')->label(__('Decrease quantity'))->icon('heroicon-m-minus')
                                         ->action(fn (TextInput $component, Get $get, Set $set) => $set($component, self::changeQuantity($get($component), -1))))

@@ -10,6 +10,8 @@ class DashboardHero extends Widget
 {
     protected string $view = 'access-management::filament.widgets.dashboard-hero';
 
+    protected static bool $isLazy = false;
+
     protected int|string|array $columnSpan = 'full';
 
     public function currentLocationName(): string

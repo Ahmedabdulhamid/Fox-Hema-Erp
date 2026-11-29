@@ -5,6 +5,7 @@ namespace App\Modules\Taxes\Filament\Resources\Taxes\Tables;
 use App\Models\NumericFormatter;
 use App\Modules\Discounts\Filament\Resources\Discounts\Schemas\DiscountInfolist;
 use App\Modules\Discounts\Services\DiscountManager;
+use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\MasterDetail;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Taxes\Filament\Resources\Taxes\Schemas\TaxInfolist;
@@ -76,6 +77,7 @@ class TaxesTable
             MasterDetail::action(fn (Schema $schema): Schema => $tax ? TaxInfolist::configure($schema) : DiscountInfolist::configure($schema))->authorize('view'),
             ViewAction::make(), EditAction::make(),
             DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app($manager)->delete(auth()->user(), $record))),
-        ]);
+        ])
+            ->toolbarActions(MasterDataActions::bulkActions(static::$kind));
     }
 }

@@ -2,13 +2,13 @@
 
 namespace App\Modules\AccessManagement\Filament\Resources\Users\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\AccessManagement\Filament\Resources\Users\UserResource;
 use App\Modules\AccessManagement\Services\UserAccessManager;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ForceDeleteAction;
 use Filament\Actions\RestoreAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewUser extends ViewRecord
 {

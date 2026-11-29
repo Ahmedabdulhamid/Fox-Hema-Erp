@@ -2,8 +2,8 @@
 
 namespace App\Modules\POS\Filament\Resources\PosSessions\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\POS\Filament\Resources\PosSessions\PosSessionResource;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewPosSession extends ViewRecord
 {

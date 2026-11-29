@@ -6,6 +6,7 @@ return [
     'enum' => 'قيمة :attribute المختارة غير صالحة.',
     'file' => 'يجب أن يكون :attribute ملفًا.',
     'image' => 'يجب أن يكون :attribute صورة.',
+    'dimensions' => 'أبعاد الصورة المحددة لـ :attribute غير صالحة.',
     'mimes' => 'يجب أن يكون :attribute ملفًا من نوع: :values.',
     'mimetypes' => 'يجب أن يكون :attribute ملفًا من نوع: :values.',
     'regex' => 'صيغة :attribute غير صحيحة.',

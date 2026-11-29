@@ -293,6 +293,17 @@ class SizeAllocationInterfaceTest extends TestCase
             ->assertSee($this->location->name)->assertFormFieldExists('brand_id', fn ($field): bool => $field->isDisabled());
     }
 
+    public function test_editing_an_existing_whole_quantity_hydrates_cleanly_and_saves_the_same_value(): void
+    {
+        $allocation = app(SizeAllocationService::class)->create($this->actor, $this->state('5.0000'), (string) Str::uuid7());
+        $page = Livewire::test(EditSizeAllocation::class, ['record' => $allocation->uuid])->assertSuccessful();
+        $itemKey = array_key_first($page->get('data.items'));
+
+        $this->assertSame('5', $page->get('data.items.'.$itemKey.'.quantity'));
+        $page->call('save')->assertHasNoFormErrors();
+        $this->assertSame('5.0000', $allocation->refresh()->items()->firstOrFail()->quantity);
+    }
+
     public function test_localized_pages_render_the_new_layout_and_capture_isolated_previews(): void
     {
         foreach (['39', '40', '41', '42', '43', '44'] as $name) {
@@ -337,6 +348,6 @@ class SizeAllocationInterfaceTest extends TestCase
         $user->assignRole($role);
         $this->actingAs($user);
         $this->assertNull($this->presentation->context($user, $this->state())['cost']);
-        Livewire::test(CreateSizeAllocation::class)->fillForm($this->state())->assertDontSee(__('Current carrying value'))->assertDontSee('EGP 12,000.00');
+        Livewire::test(CreateSizeAllocation::class)->fillForm($this->state())->assertDontSee(__('Current carrying value'))->assertDontSee('EGP 12,000');
     }
 }

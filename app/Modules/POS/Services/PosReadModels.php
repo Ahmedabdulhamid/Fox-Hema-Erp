@@ -23,7 +23,7 @@ class PosReadModels
         return PosDevicePaymentMethod::query()
             ->where('pos_device_id', $deviceId)
             ->with([
-                'paymentMethod:id,code,name,type,is_active,available_in_pos,requires_reference',
+                'paymentMethod:id,code,name,type,is_active,available_in_pos,requires_reference,surcharge_enabled,surcharge_type,surcharge_value',
                 'treasuryAccount:id,name,type,location_id,ownership,currency,is_active',
             ])
             ->orderBy('payment_method_id')
@@ -44,7 +44,7 @@ class PosReadModels
     }
 
     /**
-     * @return list<array{id: int, code: string, name: string, type: string, account_id: ?int, account_name: ?string, requires_reference: bool}>
+     * @return list<array{id: int, code: string, name: string, type: string, account_id: ?int, account_name: ?string, requires_reference: bool, surcharge_enabled: bool, surcharge_type: ?string, surcharge_value: string}>
      */
     public function checkoutTenderOptions(User $actor, int $deviceId, int $sessionId): array
     {
@@ -62,7 +62,7 @@ class PosReadModels
             ->where('pos_device_id', $deviceId)
             ->where('is_active', true)
             ->with([
-                'paymentMethod:id,code,name,type,is_active,available_in_pos,requires_reference',
+                'paymentMethod:id,code,name,type,is_active,available_in_pos,requires_reference,surcharge_enabled,surcharge_type,surcharge_value',
                 'treasuryAccount:id,name,type,location_id,ownership,currency,is_active',
             ])
             ->orderBy('payment_method_id')
@@ -88,6 +88,10 @@ class PosReadModels
                     : null,
                 'requires_reference' => $configuration->paymentMethod->type !== 'cash'
                     && (bool) $configuration->paymentMethod->requires_reference,
+                'surcharge_enabled' => $configuration->paymentMethod->type !== 'cash'
+                    && (bool) $configuration->paymentMethod->surcharge_enabled,
+                'surcharge_type' => $configuration->paymentMethod->surcharge_type,
+                'surcharge_value' => (string) $configuration->paymentMethod->surcharge_value,
             ])
             ->values()
             ->all();

@@ -6,10 +6,12 @@ use App\Models\Concerns\HasDocumentNumber;
 use App\Models\Concerns\HasPublicUuid;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\POS\Models\StockReplenishmentRequest;
 use App\Modules\StockTransfer\Database\Factories\StockTransferFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class StockTransfer extends Model
@@ -94,5 +96,11 @@ class StockTransfer extends Model
     public function receipts(): HasMany
     {
         return $this->hasMany(StockTransferReceipt::class, 'stock_transfer_id');
+    }
+
+    public function stockReplenishmentRequests(): BelongsToMany
+    {
+        return $this->belongsToMany(StockReplenishmentRequest::class, 'stock_replenishment_request_transfers', 'stock_transfer_id', 'stock_replenishment_request_id')
+            ->withPivot(['linked_by'])->withTimestamps();
     }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Treasury\Filament\Resources\TreasuryOperations\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Models\MoneyFormatter;
 use App\Modules\Treasury\Filament\Resources\TreasuryOperations\TreasuryOperationResource;
 use App\Modules\Treasury\Filament\TreasuryMutation;
@@ -10,7 +11,6 @@ use Filament\Actions\Action;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
-use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 

@@ -118,7 +118,7 @@ class TreasuryService
         }, 3);
     }
 
-    private function validateVendorPayment(User $actor, TreasuryOperation $operation): void
+    private function validateVendorPayment(User $actor, TreasuryOperation $operation): VendorPayment
     {
         $payment = VendorPayment::whereKey($operation->vendor_payment_id)->lockForUpdate()->firstOrFail();
         app(VendorPaymentAccess::class)->operation($actor, PurchasingPermissions::PAYMENTS_POST, (int) $payment->location_id);
@@ -129,6 +129,8 @@ class TreasuryService
             || (int) $operation->account_id !== (int) $payment->treasury_account_id || $operation->payment_id !== null) {
             $this->invalid('payment', 'Vendor payment settlement evidence changed.');
         }
+
+        return $payment;
     }
 
     public function post(User $actor, TreasuryOperation $operation): TreasuryOperation
@@ -136,8 +138,9 @@ class TreasuryService
         return DB::transaction(function () use ($actor, $operation): TreasuryOperation {
             $this->lockRegistry();
             $operation = TreasuryOperation::whereKey($operation->id)->lockForUpdate()->firstOrFail();
+            $vendorPayment = null;
             if ($operation->vendor_payment_id !== null) {
-                $this->validateVendorPayment($actor, $operation);
+                $vendorPayment = $this->validateVendorPayment($actor, $operation);
             }
             if ($operation->reversal_of_id !== null && TreasuryOperation::whereKey($operation->reversal_of_id)->whereNotNull('vendor_payment_id')->exists()
                 && ! VendorPaymentTreasury::isRecovering()) {
@@ -170,7 +173,7 @@ class TreasuryService
             if ($operation->reversal_of_id !== null) {
                 $this->assertNotPosCashMovement((int) $operation->reversal_of_id);
             }
-            $this->assertShiftAwarePosting($operation, $accounts);
+            $cashSession = $this->assertShiftAwarePosting($operation, $accounts);
             $this->validateAccountTypes($payload, $accounts);
             $entries = $this->plannedEntries($operation);
             foreach ($entries as $entry) {
@@ -194,6 +197,9 @@ class TreasuryService
                 }
                 $operation->fill(['status' => 'posted', 'posted_by' => $actor->id, 'posted_at' => now()])->save();
             });
+            if ($cashSession !== null && $vendorPayment !== null) {
+                app(PosCashMovementService::class)->recordVendorPaymentCashOut($actor, $cashSession, $vendorPayment, $operation);
+            }
             $this->audit($actor, $operation, 'treasury_operation_posted');
 
             return $operation->refresh();
@@ -456,24 +462,42 @@ class TreasuryService
 
     private function assertNotPosCashMovement(int $operationId): void
     {
-        if (PosCashMovement::query()->where('treasury_operation_id', $operationId)->exists()) {
+        $isVendorPaymentMovement = TreasuryOperation::query()
+            ->whereKey($operationId)
+            ->whereNotNull('vendor_payment_id')
+            ->exists();
+        if (! $isVendorPaymentMovement && PosCashMovement::query()->where('treasury_operation_id', $operationId)->exists()) {
             $this->invalid('reversal', __('pos.validation.cash_movement_reversal_forbidden'));
         }
     }
 
     /** @param Collection<int, TreasuryAccount> $accounts */
-    private function assertShiftAwarePosting(TreasuryOperation $operation, Collection $accounts): void
+    private function assertShiftAwarePosting(TreasuryOperation $operation, Collection $accounts): ?PosSession
     {
         $latePayment = $operation->payment_id === null ? null : Payment::findOrFail($operation->payment_id);
         if (CustomerPayments::isPosting() && $latePayment?->pos_session_id !== null
             && PosCheckoutService::isPostingLate((int) $latePayment->pos_session_id)
             && $operation->destination_account_id === null && $operation->reversal_of_id === null) {
-            return;
+            return null;
         }
         $sessions = PosSession::query()
             ->whereIn('cash_treasury_account_id', $accounts->modelKeys())
             ->whereIn('status', ['open', 'closing'])
             ->orderBy('id')->lockForUpdate()->get();
+
+        if ($operation->vendor_payment_id !== null) {
+            $session = $sessions->first(fn (PosSession $session): bool => (int) $session->cash_treasury_account_id === (int) $operation->account_id);
+            if ($session === null) {
+                return null;
+            }
+            if ($session->status !== 'open' || $session->closing_started_at !== null || $session->closed_at !== null
+                || $operation->type !== 'payment_disbursement' || $operation->destination_account_id !== null
+                || $operation->reversal_of_id !== null) {
+                $this->invalid('account', __('vendor_payments.drawer_closing'));
+            }
+
+            return $session;
+        }
 
         foreach ($sessions as $session) {
             if ($session->status === 'open' && $session->closing_started_at === null && $session->closed_at === null
@@ -516,6 +540,8 @@ class TreasuryService
 
             $this->invalid('account', __('pos.validation.drawer_requires_shift_workflow'));
         }
+
+        return null;
     }
 
     private function validatePayment(User $actor, Payment $payment, int $accountId, string $amount, string $currency): void

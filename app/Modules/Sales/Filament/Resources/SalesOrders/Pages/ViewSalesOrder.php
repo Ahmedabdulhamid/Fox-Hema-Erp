@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesOrders\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
 use App\Modules\Sales\Filament\Resources\SalesDeliveries\SalesDeliveryResource;
 use App\Modules\Sales\Filament\Resources\SalesOrders\SalesOrderResource;
@@ -11,7 +12,6 @@ use App\Modules\Sales\Services\SalesFulfillmentService;
 use Brick\Math\BigDecimal;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewSalesOrder extends ViewRecord
 {

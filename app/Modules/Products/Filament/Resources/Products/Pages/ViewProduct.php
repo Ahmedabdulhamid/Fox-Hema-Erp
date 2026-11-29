@@ -2,9 +2,9 @@
 
 namespace App\Modules\Products\Filament\Resources\Products\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Products\Filament\Resources\Products\ProductResource;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewProduct extends ViewRecord
 {

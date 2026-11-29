@@ -2,7 +2,9 @@
 
 namespace App\Modules\POS\Filament\Resources\PosSessions;
 
+use App\Models\MoneyFormatter;
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\POS\Models\PosCashMovement;
 use App\Modules\POS\Models\PosSession;
 use App\Modules\POS\Services\PosAccess;
 use App\Modules\POS\Services\PosCashMovementService;
@@ -14,9 +16,12 @@ use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Grid;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
@@ -92,23 +97,100 @@ class PosSessionResource extends Resource
     public static function infolist(Schema $schema): Schema
     {
         return $schema->components([
-            TextEntry::make('display_code')->label(__('pos.fields.shift_number')),
-            TextEntry::make('status')->label(__('pos.fields.status'))->badge(),
-            TextEntry::make('openedBy.name')->label(__('pos.fields.cashier')),
-            TextEntry::make('posDevice.device_code')->label(__('pos.fields.device_code')),
-            TextEntry::make('location.name')->label(__('pos.fields.branch')),
-            TextEntry::make('cashTreasuryAccount.name')->label(__('pos.fields.cash_drawer')),
-            TextEntry::make('opened_at')->label(__('pos.fields.opened_at'))->dateTime(),
-            TextEntry::make('closing_started_at')->label(__('pos.fields.closing_started_at'))->dateTime(),
-            TextEntry::make('closed_at')->label(__('pos.fields.closed_at'))->dateTime(),
-            TextEntry::make('opening_cash')->label(__('pos.fields.opening_cash')),
-            TextEntry::make('expected_cash')->label(__('pos.fields.expected_cash')),
-            TextEntry::make('counted_cash')->label(__('pos.fields.counted_cash')),
-            TextEntry::make('cash_difference')->label(__('pos.fields.cash_difference')),
-            TextEntry::make('cash_difference_reason')->label(__('pos.fields.difference_reason')),
-            TextEntry::make('closingApprovedBy.name')->label(__('pos.fields.approved_by')),
-            TextEntry::make('notes')->label(__('pos.fields.notes')),
-        ]);
+            Section::make(__('pos.sections.session_overview'))
+                ->icon('heroicon-o-briefcase')
+                ->columns(['default' => 1, 'md' => 2])
+                ->extraAttributes(['class' => 'fox-pos-session-hero'])
+                ->schema([
+                    TextEntry::make('display_code')
+                        ->label(__('pos.fields.shift_number'))
+                        ->weight('bold')
+                        ->copyable(),
+                    TextEntry::make('status')
+                        ->label(__('pos.fields.status'))
+                        ->badge()
+                        ->formatStateUsing(fn (string $state): string => __('pos.status.'.$state))
+                        ->color(fn (string $state): string => match ($state) {
+                            'open', 'closed' => 'success',
+                            'closing' => 'warning',
+                            default => 'gray',
+                        }),
+                ]),
+            Grid::make(['default' => 1, 'lg' => 2])->columnSpanFull()->schema([
+                Section::make(__('pos.sections.session_details'))
+                    ->icon('heroicon-o-user-group')
+                    ->columns(['default' => 1, 'sm' => 2])
+                    ->schema([
+                        TextEntry::make('openedBy.name')->label(__('pos.fields.cashier')),
+                        TextEntry::make('location.name')->label(__('pos.fields.branch')),
+                        TextEntry::make('posDevice.device_code')->label(__('pos.fields.device_code')),
+                        TextEntry::make('cashTreasuryAccount.name')->label(__('pos.fields.cash_drawer'))->placeholder('—'),
+                    ]),
+                Section::make(__('pos.sections.session_timeline'))
+                    ->icon('heroicon-o-calendar-days')
+                    ->columns(['default' => 1, 'sm' => 2])
+                    ->schema([
+                        TextEntry::make('opened_at')->label(__('pos.fields.opened_at'))->dateTime(),
+                        TextEntry::make('closing_started_at')->label(__('pos.fields.closing_started_at'))->dateTime()->placeholder('—'),
+                        TextEntry::make('closed_at')->label(__('pos.fields.closed_at'))->dateTime()->placeholder('—'),
+                        TextEntry::make('closedBy.name')->label(__('pos.fields.closed_by'))->placeholder('—'),
+                        TextEntry::make('closing_approved_at')->label(__('pos.fields.approved_at'))->dateTime()->placeholder('—'),
+                        TextEntry::make('closingApprovedBy.name')->label(__('pos.fields.approved_by'))->placeholder('—'),
+                    ]),
+                Section::make(__('pos.sections.cash_summary'))
+                    ->icon('heroicon-o-banknotes')
+                    ->columns(['default' => 1, 'sm' => 2])
+                    ->extraAttributes(['class' => 'fox-pos-financial-section'])
+                    ->schema([
+                        TextEntry::make('opening_cash')->label(__('pos.fields.opening_cash'))
+                            ->formatStateUsing(fn (?string $state, PosSession $record): string => MoneyFormatter::precise($state, $record->currency ?: 'EGP')),
+                        TextEntry::make('expected_cash')->label(__('pos.fields.expected_cash'))
+                            ->formatStateUsing(fn (?string $state, PosSession $record): string => MoneyFormatter::precise($state, $record->currency ?: 'EGP')),
+                        TextEntry::make('counted_cash')->label(__('pos.fields.counted_cash'))
+                            ->formatStateUsing(fn (?string $state, PosSession $record): string => MoneyFormatter::precise($state, $record->currency ?: 'EGP')),
+                        TextEntry::make('cash_difference')->label(__('pos.fields.cash_difference'))
+                            ->formatStateUsing(fn (?string $state, PosSession $record): string => MoneyFormatter::precise($state, $record->currency ?: 'EGP')),
+                    ]),
+                Section::make(__('pos.sections.closing_details'))
+                    ->icon('heroicon-o-clipboard-document-check')
+                    ->columns(['default' => 1, 'sm' => 2])
+                    ->schema([
+                        TextEntry::make('cash_difference_reason')->label(__('pos.fields.difference_reason'))->placeholder('—')->columnSpanFull(),
+                        TextEntry::make('incomplete_transactions_count')
+                            ->label(__('pos.fields.incomplete_transactions'))
+                            ->badge()
+                            ->color(fn (int $state): string => $state > 0 ? 'warning' : 'success'),
+                        TextEntry::make('notes')->label(__('pos.fields.notes'))->placeholder('—')->columnSpanFull(),
+                    ]),
+                Section::make(__('pos.sections.cash_movement_history'))
+                    ->icon('heroicon-o-arrows-right-left')
+                    ->columnSpanFull()
+                    ->schema([
+                        RepeatableEntry::make('cash_movement_history')
+                            ->hiddenLabel()
+                            ->columns(['default' => 1, 'md' => 2, 'xl' => 3])
+                            ->placeholder(__('pos.fields.no_cash_movements'))
+                            ->state(fn (PosSession $record) => PosCashMovement::query()
+                                ->where('pos_session_id', $record->id)
+                                ->with(['createdBy:id,name', 'treasuryOperation:id,uuid'])
+                                ->orderByDesc('occurred_at')
+                                ->orderByDesc('id')
+                                ->limit(100)
+                                ->get())
+                            ->schema([
+                                TextEntry::make('movement_type')->label(__('pos.fields.movement_type'))
+                                    ->formatStateUsing(fn (string $state): string => __('pos.movement_types.'.$state)),
+                                TextEntry::make('reference_number')->label(__('pos.fields.movement_reference'))->copyable(),
+                                TextEntry::make('reason')->label(__('pos.fields.reason')),
+                                TextEntry::make('amount')->label(__('pos.fields.amount'))
+                                    ->formatStateUsing(fn (?string $state): string => MoneyFormatter::precise($state)),
+                                TextEntry::make('createdBy.name')->label(__('pos.fields.cashier')),
+                                TextEntry::make('occurred_at')->label(__('pos.fields.opened_at'))->dateTime(),
+                                TextEntry::make('treasuryOperation.uuid')->label(__('pos.fields.treasury_reference'))->copyable(),
+                            ]),
+                    ]),
+            ]),
+        ])->columns(1);
     }
 
     public static function closeAction(): Action

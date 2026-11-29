@@ -23,6 +23,8 @@ return [
         'assign' => 'Assign Discounts',
         'create' => 'Create Discounts',
         'delete' => 'Delete Discounts',
+        'import' => 'Import Discounts',
+        'export' => 'Export Discounts',
         'update' => 'Update Discounts',
         'view' => 'View Discounts',
     ],
@@ -43,6 +45,12 @@ return [
         'stock_movements' => [
             'view' => 'View Stock Movements',
             'view_cost' => 'View Inventory Movement Costs',
+        ],
+        'stock_replenishment_requests' => [
+            'approve' => 'Approve Stock Replenishment Requests',
+            'list' => 'List Stock Replenishment Requests',
+            'reject' => 'Reject Stock Replenishment Requests',
+            'view' => 'View Stock Replenishment Request Details',
         ],
     ],
     'locations' => [
@@ -87,6 +95,12 @@ return [
         'devices' => [
             'manage' => 'Manage POS Devices',
         ],
+        'stock_explorer' => [
+            'view' => 'Access Stock Explorer',
+            'location_view' => 'View Stock in the Current Location',
+            'cross_location_view' => 'View Stock in Permitted Additional Locations',
+            'all_locations_view' => 'View Stock in All Eligible Locations',
+        ],
         'returns' => 'Manage POS Returns',
         'shifts' => [
             'approve' => 'Approve Cashier Shifts',
@@ -101,12 +115,16 @@ return [
         'brands' => [
             'create' => 'Create Brands',
             'delete' => 'Delete Brands',
+            'import' => 'Import Brands',
+            'export' => 'Export Brands',
             'update' => 'Update Brands',
             'view' => 'View Brands',
         ],
         'categories' => [
             'create' => 'Create Product Categories',
             'delete' => 'Delete Product Categories',
+            'import' => 'Import Product Categories',
+            'export' => 'Export Product Categories',
             'update' => 'Update Product Categories',
             'update_costing' => 'Update Category Costing Settings',
             'view' => 'View Product Categories',
@@ -161,6 +179,8 @@ return [
         'suppliers' => [
             'create' => 'Create Suppliers',
             'deactivate' => 'Deactivate Suppliers',
+            'import' => 'Import Suppliers',
+            'export' => 'Export Suppliers',
             'update' => 'Update Suppliers',
             'view' => 'View Suppliers',
         ],
@@ -252,6 +272,9 @@ return [
         'revoke' => 'Revoke User Sessions',
         'view' => 'View User Sessions',
     ],
+    'settings' => [
+        'manage' => 'Manage global appearance settings',
+    ],
     'stock_transfers' => [
         'approve' => 'Approve Stock Transfers',
         'cancel' => 'Cancel Stock Transfers',
@@ -264,6 +287,8 @@ return [
         'assign' => 'Assign Taxes',
         'create' => 'Create Taxes',
         'delete' => 'Delete Taxes',
+        'import' => 'Import Taxes',
+        'export' => 'Export Taxes',
         'update' => 'Update Taxes',
         'view' => 'View Taxes',
     ],

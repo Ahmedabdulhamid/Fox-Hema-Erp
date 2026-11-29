@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Tables\PurchaseOrdersTable;
@@ -13,7 +14,6 @@ use App\Modules\Purchasing\Services\PurchasingAccess;
 use App\Modules\Purchasing\Services\PurchasingPermissions;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Support\Facades\Gate;
 
 class ViewPurchaseOrder extends ViewRecord

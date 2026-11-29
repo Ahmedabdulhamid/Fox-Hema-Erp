@@ -1,16 +1,25 @@
 @theme {
     --font-sans: 'Segoe UI', Tahoma, Arial, sans-serif;
-    --color-brand-primary: #12b8a6;
-    --color-brand-ink: #132441;
-    --color-brand-canvas: #f4f7fb;
+    --color-brand-primary: var(--fox-primary);
+    --color-brand-ink: var(--fox-ink);
+    --color-brand-canvas: var(--fox-canvas);
+    --color-brand-navy: var(--fox-sidebar);
+    --color-brand-surface: var(--fox-surface);
+    --color-brand-border: var(--fox-border);
 }
 :root {
     --fox-sidebar: #132441;
+    --fox-sidebar-text: #e5ecf6;
     --fox-sidebar-hover: #1c3556;
+    --fox-sidebar-active: #087f74;
+    --fox-topbar: #ffffff;
     --fox-primary: #12b8a6;
+    --fox-primary-hover: #07998c;
     --fox-primary-dark: #07998c;
     --fox-primary-soft: #e0f7f3;
     --fox-action: #087f74;
+    --fox-active: #087f74;
+    --fox-button-text: #ffffff;
     --fox-violet: #7864d9;
     --fox-ink: #15243d;
     --fox-muted: #65758d;
@@ -19,8 +28,10 @@
     --fox-table-head: #f0f5fb;
     --fox-border: #dce4ed;
     --fox-input-border: #94a3b8;
+    --fox-input-background: #ffffff;
     --fox-input-hover: #64748b;
     --fox-input-focus: #0d9488;
+    --fox-input-ring: #99ddd6;
     --fox-input-disabled: #edf2f7;
     --fox-danger: #dc2626;
     --fox-success: #15803d;
@@ -38,6 +49,7 @@ html.dark {
     color-scheme: dark;
     --fox-surface: #17263c;
     --fox-canvas: #0e1b2f;
+    --fox-topbar: #17263c;
     --fox-table-head: #1c304a;
     --fox-primary-soft: #163e44;
     --fox-primary-dark: #5eead4;

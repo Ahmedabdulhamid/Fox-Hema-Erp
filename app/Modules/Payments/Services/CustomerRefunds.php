@@ -99,7 +99,7 @@ class CustomerRefunds
     public function refundableAmount(User $actor, SalesCreditNote $credit, Payment $payment): string
     {
         $remaining = $this->creditBalance($actor, $credit)['remaining'];
-        $available = app(CustomerFinancials::class)->available($payment, $actor);
+        $available = $this->availablePaymentAmount($payment, $actor);
         $excess = app(CustomerFinancials::class)->invoice($actor, $credit->salesInvoice)['excess_allocation'];
         $allocated = (string) PaymentAllocation::where('payment_id', $payment->id)->where('sales_invoice_id', $credit->sales_invoice_id)->whereNull('released_at')->sum('amount');
 
@@ -300,7 +300,7 @@ class CustomerRefunds
             $access->invalid('payment', 'Refund a posted customer receipt only.');
         }
         app(CustomerTreasury::class)->receipt($payment);
-        if (BigDecimal::of($amount)->isGreaterThan(app(CustomerFinancials::class)->available($payment, $actor, true))) {
+        if (BigDecimal::of($amount)->isGreaterThan($this->availablePaymentAmount($payment, $actor, true))) {
             $access->invalid('amount', 'Refund exceeds the unallocated receipt. Release excess invoice allocations first.');
         }
         if ($creditId === null) {
@@ -314,6 +314,19 @@ class CustomerRefunds
         if (BigDecimal::of($amount)->plus($refunded)->isGreaterThan($credit->total_amount)) {
             $access->invalid('amount', 'Refund exceeds the credit note amount.');
         }
+    }
+
+    private function availablePaymentAmount(Payment $payment, User $actor, bool $locking = false): string
+    {
+        $available = BigDecimal::of(app(CustomerFinancials::class)->available($payment, $actor, $locking));
+        $refunded = PaymentRefund::where('payment_id', $payment->id)
+            ->where('status', 'posted')
+            ->whereNull('recovered_at')
+            ->when($locking, fn ($query) => $query->lockForUpdate())
+            ->sum('amount');
+        $baseRemaining = BigDecimal::max('0', BigDecimal::of($payment->base_amount ?? $payment->amount)->minus($refunded));
+
+        return (string) BigDecimal::min($available, $baseRemaining)->toScale(4);
     }
 
     private function credit(User $actor, Payment $payment, int $creditId): SalesCreditNote

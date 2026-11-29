@@ -1,0 +1,10 @@
+@import 'tailwindcss/utilities' source(none);
+@import '../master-detail.css';
+
+@source '../../../../../app/Modules/Products/Filament/**/*';
+@source '../../../../views/products/**/*';
+@source '../../../../views/components/variant-*.blade.php';
+@source '../../../../views/components/product-*.blade.php';
+@source '../../../../views/components/selected-product-preview.blade.php';
+@source '../../../../views/components/barcode-preview.blade.php';
+

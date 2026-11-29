@@ -2,11 +2,11 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\VendorBills\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Purchasing\Filament\Resources\VendorBills\VendorBillResource;
 use App\Modules\Purchasing\Filament\SettlementActions;
 use App\Modules\Purchasing\Filament\VendorBillActions;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Database\Eloquent\Model;
 
 class ViewVendorBill extends ViewRecord

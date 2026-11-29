@@ -10,6 +10,7 @@ use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Services\InventoryAccess;
+use App\Modules\Inventory\Services\StockReplenishmentFulfillment;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
 use App\Modules\StockTransfer\Models\StockTransfer;
 use App\Modules\StockTransfer\Models\StockTransferItem;
@@ -247,6 +248,7 @@ class StockTransferService
             $record->forceFill($complete
                 ? ['status' => 'received', 'closed_at' => now(), 'closed_by' => $actor->id]
                 : ['status' => 'partially_received'])->save();
+            app(StockReplenishmentFulfillment::class)->reconcileTransfer($record);
 
             return $record->fresh(['items', 'shipments.items.receiptItems', 'receipts.items', 'fromLocation', 'toLocation']);
         }, attempts: 3);

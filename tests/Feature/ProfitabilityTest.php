@@ -328,7 +328,7 @@ class ProfitabilityTest extends TestCase
         $reader = $this->scoped([...SalesPermissions::all(), InventoryPermissions::COST]);
         $this->assertSame('70.0000', $this->report(actor: $reader)['cost']);
         $this->assertFalse(app(SalesProfitability::class)->canView($reader, $firstBranch->id));
-        Livewire::test(Profitability::class)->assertSuccessful()->assertSee('EGP 70.00')->set('locationId', $firstBranch->id)->assertForbidden();
+        Livewire::test(Profitability::class)->assertSuccessful()->assertSee('EGP 70')->set('locationId', $firstBranch->id)->assertForbidden();
     }
 
     public function test_cost_information_is_hidden_from_sales_only_users(): void
@@ -346,11 +346,11 @@ class ProfitabilityTest extends TestCase
     {
         $this->receive();
         $order = $this->order();
-        Livewire::test(ViewProduct::class, ['record' => $this->variant->product->slug])->assertSuccessful()->assertSee('EGP 500.00')->assertSee('25.00%')->assertSee('33.33%');
-        Livewire::test(ViewSalesOrder::class, ['record' => $order->uuid])->assertSuccessful()->assertSee('Estimated profitability')->assertSee('EGP 180.00');
+        Livewire::test(ViewProduct::class, ['record' => $this->variant->product->slug])->assertSuccessful()->assertSee('EGP 500')->assertSee('25%')->assertSee('33.33%');
+        Livewire::test(ViewSalesOrder::class, ['record' => $order->uuid])->assertSuccessful()->assertSee('Estimated profitability')->assertSee('EGP 180');
         Livewire::test(CreateSalesOrder::class)->fillForm(['location_id' => $this->branch->id, 'items' => [[
             'product_id' => $this->variant->product_id, 'variant_id' => $this->variant->id, 'quantity' => '2', 'unit_price' => '20',
-        ]]])->assertSee('EGP 36.00');
+        ]]])->assertSee('EGP 36');
         $this->deliver($order, '10');
         $service = app(ProfitabilityReport::class);
         $events = $service->events($this->actor, today()->toDateString(), today()->toDateString());
@@ -360,7 +360,7 @@ class ProfitabilityTest extends TestCase
             $this->assertSame('200.0000', (string) $rows[0]->revenue);
             $this->assertSame('20.0000', (string) $rows[0]->cost);
         }
-        Livewire::test(Profitability::class)->assertSuccessful()->assertSee('EGP 180.00');
+        Livewire::test(Profitability::class)->assertSuccessful()->assertSee('EGP 180');
         $valuation = app(VariantInventoryValuation::class)->read($this->actor, $this->variant, $this->branch->id);
         $this->assertNull($valuation['profitability']['cost']);
     }

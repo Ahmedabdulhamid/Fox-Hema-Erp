@@ -18,7 +18,9 @@ use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Sales\Services\SalesLinePricing;
 use App\Modules\Taxes\Services\CommercialDefinitions;
 use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -44,12 +46,30 @@ class PosTerminalCatalog
             'brand_id' => null,
             'size_id' => null,
             'color_id' => null,
-        ], $page, self::OFFLINE_PER_PAGE);
+        ], $page, self::OFFLINE_PER_PAGE, true);
         $taxIdsByProduct = $this->eligibleTaxIds(array_column($result['items'], 'id'));
+        $variantModelsById = $result['variant_models'];
+        unset($result['variant_models']);
+
+        $variantIds = [];
+        foreach ($result['items'] as $product) {
+            foreach ($product['variants'] as $variant) {
+                $variantId = (int) $variant['id'];
+                $variantIds[] = $variantId;
+
+                if (! isset($variantModelsById[$variantId])) {
+                    throw (new ModelNotFoundException)->setModel(ProductVariant::class, $variantId);
+                }
+            }
+        }
+
+        if ($variantIds !== []) {
+            ProductVariant::query()->select('id')->findOrFail(array_values(array_unique($variantIds)));
+        }
 
         foreach ($result['items'] as &$product) {
             foreach ($product['variants'] as &$variant) {
-                $model = ProductVariant::with('product')->findOrFail($variant['id']);
+                $model = $variantModelsById[$variant['id']];
                 $details = app(SalesLinePricing::class)->line($model, [
                     'quantity' => '1.0000',
                     'tax_ids' => $taxIdsByProduct[$product['id']] ?? [],
@@ -76,16 +96,13 @@ class PosTerminalCatalog
     {
         app(PosAccess::class)->authorize($actor, PosPermissions::VIEW, $locationId);
 
-        return app(ReadModelCache::class)->remember('pos', ['terminal_filters', $locationId], function () use ($locationId): array {
+        return app(ReadModelCache::class)->remember('pos', ['terminal_filters_v2', $locationId], function (): array {
             $availableProducts = fn (Builder $products) => $products
                 ->where('products.is_active', true)
                 ->where('products.status', 'active')
                 ->whereHas('variants', fn (Builder $variants) => $variants
                     ->where('product_variants.is_active', true)
-                    ->whereNull('product_variants.unallocated_product_id')
-                    ->whereHas('stockBalances', fn (Builder $stock) => $stock
-                        ->where('location_id', $locationId)
-                        ->where('quantity_available', '>', 0)));
+                    ->whereNull('product_variants.unallocated_product_id'));
             $categories = Category::query()
                 ->where('is_active', true)
                 ->whereHas('products', $availableProducts)
@@ -109,8 +126,8 @@ class PosTerminalCatalog
             return [
                 'categories' => $categories,
                 'brands' => $brands,
-                'sizes' => $this->attributeOptions('sizes', 'size_id', $locationId),
-                'colors' => $this->attributeOptions('colors', 'color_id', $locationId),
+                'sizes' => $this->attributeOptions('sizes', 'size_id'),
+                'colors' => $this->attributeOptions('colors', 'color_id'),
             ];
         });
     }
@@ -171,7 +188,7 @@ class PosTerminalCatalog
 
         return app(ReadModelCache::class)->remember(
             'pos',
-            ['terminal_products', 'card_swatches_v1', $locationId, $filters, $page],
+            ['terminal_products', 'card_swatches_v2', $locationId, $filters, $page],
             fn (): array => $this->queryProductPage($locationId, $filters, $page),
             config('read_cache.report_ttl'),
         );
@@ -210,7 +227,7 @@ class PosTerminalCatalog
      * @param  array<int|string, array{quantity: int|float|string, discount_id?: int|string|null}>  $cart
      * @return array{items: list<array<string, mixed>>, subtotal: string, discount_amount: string, tax_amount: string, total_amount: string}
      */
-    public function quote(User $actor, int $locationId, array $cart): array
+    public function quote(User $actor, int $locationId, array $cart, ?string $manualDiscountType = null, int|float|string|null $manualDiscountValue = null): array
     {
         app(PosAccess::class)->authorize($actor, PosPermissions::CHECKOUT, $locationId);
         if (count($cart) > 200) {
@@ -224,6 +241,9 @@ class PosTerminalCatalog
                 'discount_amount' => '0.0000',
                 'tax_amount' => '0.0000',
                 'total_amount' => '0.0000',
+                'manual_discount_type' => null,
+                'manual_discount_value' => '0.0000',
+                'manual_discount_amount' => '0.0000',
             ];
         }
 
@@ -302,6 +322,9 @@ class PosTerminalCatalog
                 'product_name' => $product->name,
                 'variant_name' => $variant->displayName(),
                 'sku' => $variant->sku,
+                'barcode' => $variant->barcode,
+                'size' => $variant->size?->name,
+                'color' => $variant->color?->name,
                 'image' => app(CommercialMedia::class)->variantUrl($variant),
                 'quantity' => $details['quantity'],
                 'unit_price' => $details['unit_price'],
@@ -314,24 +337,85 @@ class PosTerminalCatalog
             ];
         }
 
+        $manualDiscount = $this->manualDiscount($items, $manualDiscountType, $manualDiscountValue);
+        if (! BigDecimal::of($manualDiscount['amount'])->isZero()) {
+            $pricingLines = [];
+            foreach ($items as $index => &$item) {
+                $variant = $variants->get($item['variant_id']);
+                $details = app(SalesLinePricing::class)->line($variant, [
+                    'quantity' => $item['quantity'],
+                    'tax_ids' => $taxIdsByProduct[(int) $item['product_id']] ?? [],
+                    'discount_id' => $item['discount_id'],
+                    'order_discount_amount' => $manualDiscount['allocations'][$index],
+                ], 'cart.'.$item['variant_id'].'.');
+                foreach (['subtotal', 'discount_amount', 'tax_amount', 'line_total', 'commercial_snapshot'] as $field) {
+                    $item[$field] = $details[$field];
+                }
+                $item['manual_discount_amount'] = $manualDiscount['allocations'][$index];
+                $pricingLines[] = $details;
+            }
+            unset($item);
+        } else {
+            foreach ($items as &$item) {
+                $item['manual_discount_amount'] = '0.0000';
+            }
+            unset($item);
+        }
+
         return [
             'items' => $items,
             ...app(PurchaseOrderCalculator::class)->totals($pricingLines),
+            'manual_discount_type' => $manualDiscount['type'],
+            'manual_discount_value' => $manualDiscount['value'],
+            'manual_discount_amount' => $manualDiscount['amount'],
         ];
+    }
+
+    /** @param list<array<string, mixed>> $items
+     * @return array{type: ?string, value: string, amount: string, allocations: list<string>}
+     */
+    private function manualDiscount(array $items, ?string $type, int|float|string|null $value): array
+    {
+        $normalizedValue = $value === null || $value === '' ? '0.0000'
+            : app(PurchaseOrderCalculator::class)->decimal($value, 'manual_discount_value');
+        if ($type === null || BigDecimal::of($normalizedValue)->isZero()) {
+            return ['type' => null, 'value' => '0.0000', 'amount' => '0.0000', 'allocations' => array_fill(0, count($items), '0.0000')];
+        }
+        if (! in_array($type, ['fixed', 'percentage'], true)) {
+            throw ValidationException::withMessages(['manual_discount_type' => __('pos.validation.manual_discount_invalid')]);
+        }
+        $bases = array_map(fn (array $item): BigDecimal => BigDecimal::of($item['subtotal'])->minus($item['discount_amount']), $items);
+        $remaining = array_reduce($bases, fn (BigDecimal $sum, BigDecimal $base): BigDecimal => $sum->plus($base), BigDecimal::zero());
+        $amount = $type === 'percentage'
+            ? $remaining->multipliedBy($normalizedValue)->dividedBy('100', 4, RoundingMode::HalfUp)
+            : BigDecimal::of($normalizedValue)->toScale(4);
+        if (($type === 'percentage' && BigDecimal::of($normalizedValue)->isGreaterThan('100')) || $amount->isGreaterThan($remaining)) {
+            throw ValidationException::withMessages(['manual_discount_value' => __('pos.validation.manual_discount_exceeds_total')]);
+        }
+        $allocations = [];
+        $allocated = BigDecimal::zero();
+        $last = array_key_last($items);
+        foreach ($bases as $index => $base) {
+            $amountRemaining = BigDecimal::max('0', $amount->minus($allocated));
+            $allocation = $index === $last ? $amountRemaining
+                : ($remaining->isZero() ? BigDecimal::zero() : $amount->multipliedBy($base)->dividedBy($remaining, 4, RoundingMode::HalfUp));
+            $allocation = BigDecimal::min($allocation, $amountRemaining, $base)->toScale(4);
+            $allocations[] = (string) $allocation;
+            $allocated = $allocated->plus($allocation);
+        }
+
+        return ['type' => $type, 'value' => $normalizedValue, 'amount' => (string) $amount->toScale(4), 'allocations' => $allocations];
     }
 
     /**
      * @param  array{search: string, category_id: int|null, brand_id: int|null, size_id: int|null, color_id: int|null}  $filters
-     * @return array{items: list<array<string, mixed>>, total: int, page: int, last_page: int}
+     * @return array{items: list<array<string, mixed>>, total: int, page: int, last_page: int, variant_models?: array<int, ProductVariant>}
      */
-    private function queryProductPage(int $locationId, array $filters, int $page, int $perPage = self::PER_PAGE): array
+    private function queryProductPage(int $locationId, array $filters, int $page, int $perPage = self::PER_PAGE, bool $includeVariantModels = false): array
     {
-        $availability = function (Builder|Relation $query) use ($locationId, $filters): void {
+        $availability = function (Builder|Relation $query) use ($filters): void {
             $query->where('product_variants.is_active', true)
                 ->whereNull('unallocated_product_id')
-                ->whereHas('stockBalances', fn (Builder $stock) => $stock
-                    ->where('location_id', $locationId)
-                    ->where('quantity_available', '>', 0))
                 ->when($filters['size_id'] !== null, fn (Builder $variants) => $variants->where('size_id', $filters['size_id']))
                 ->when($filters['color_id'] !== null, fn (Builder $variants) => $variants->where('color_id', $filters['color_id']));
         };
@@ -372,7 +456,8 @@ class PosTerminalCatalog
             ->orderBy('products.id');
         $paginator = $query->paginate($perPage, ['products.*'], 'page', $page);
         $discountsByProduct = $this->eligibleDiscounts($paginator->getCollection()->modelKeys());
-        $items = $paginator->getCollection()->map(function (Product $product) use ($discountsByProduct): array {
+        $variantModelsById = [];
+        $items = $paginator->getCollection()->map(function (Product $product) use ($discountsByProduct, &$variantModelsById, $includeVariantModels): array {
             return [
                 'id' => (int) $product->id,
                 'name' => $product->name,
@@ -383,8 +468,11 @@ class PosTerminalCatalog
                     : null,
                 'category' => $product->category?->name,
                 'image' => app(CommercialMedia::class)->publicUrl($product->images->first()?->path, 'products/'),
-                'variants' => $product->variants->map(function (ProductVariant $variant) use ($product): array {
+                'variants' => $product->variants->map(function (ProductVariant $variant) use ($product, &$variantModelsById, $includeVariantModels): array {
                     $variant->setRelation('product', $product);
+                    if ($includeVariantModels) {
+                        $variantModelsById[(int) $variant->id] = $variant;
+                    }
 
                     return [
                         'id' => (int) $variant->id,
@@ -403,12 +491,18 @@ class PosTerminalCatalog
             ];
         })->all();
 
-        return [
+        $result = [
             'items' => $items,
             'total' => $paginator->total(),
             'page' => $paginator->currentPage(),
             'last_page' => $paginator->lastPage(),
         ];
+
+        if ($includeVariantModels) {
+            $result['variant_models'] = $variantModelsById;
+        }
+
+        return $result;
     }
 
     /**
@@ -469,18 +563,15 @@ class PosTerminalCatalog
     /**
      * @return list<array{id: int, name: string}>
      */
-    private function attributeOptions(string $table, string $foreignKey, int $locationId): array
+    private function attributeOptions(string $table, string $foreignKey): array
     {
         return DB::table($table)
             ->join('product_variants', 'product_variants.'.$foreignKey, '=', $table.'.id')
             ->join('products', 'products.id', '=', 'product_variants.product_id')
-            ->join('stock_balances', 'stock_balances.variant_id', '=', 'product_variants.id')
             ->where('product_variants.is_active', true)
             ->whereNull('product_variants.unallocated_product_id')
             ->where('products.is_active', true)
             ->where('products.status', 'active')
-            ->where('stock_balances.location_id', $locationId)
-            ->where('stock_balances.quantity_available', '>', 0)
             ->where($table.'.is_active', true)
             ->orderBy($table.'.name')
             ->distinct()

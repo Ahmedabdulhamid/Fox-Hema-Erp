@@ -149,6 +149,9 @@ class StockTransferResource extends Resource
                         ->disabled(fn (Get $get): bool => blank($get('product_id')))
                         ->afterStateUpdated(fn (Set $set) => $set('requested_quantity', null)),
                     TextInput::make('requested_quantity')->label(__('Requested quantity'))->required()->numeric()->minValue(0.0001)->step('0.0001')
+                        ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput(
+                            is_float($state) ? number_format($state, 4, '.', '') : $state,
+                        ))
                         ->live(debounce: 400)
                         ->rules([fn (Get $get): Closure => function (string $attribute, mixed $value, Closure $fail) use ($get): void {
                             if (! is_scalar($value) || ! preg_match('/^\d{1,14}(?:\.\d{1,4})?$/D', (string) $value)) {
@@ -326,8 +329,8 @@ class StockTransferResource extends Resource
     private static function details(StockTransfer $record): View
     {
         $record->loadMissing(['fromLocation', 'toLocation', 'createdBy', 'items.variant.product', 'shipments.items.stockTransferItem.variant.product', 'receipts.items']);
-        $shipmentItemIds = $record->shipmentItems->modelKeys();
-        $receiptItemIds = $record->receipts->flatMap(fn ($receipt) => $receipt->items)->modelKeys();
+        $shipmentItemIds = $record->shipmentItems->pluck('id')->all();
+        $receiptItemIds = $record->receipts->flatMap(fn ($receipt) => $receipt->items)->pluck('id')->all();
         $movements = StockMovement::query()->with(['variant.product', 'location', 'createdBy'])
             ->where(function (Builder $query) use ($shipmentItemIds, $receiptItemIds): void {
                 $query->where(function (Builder $outgoing) use ($shipmentItemIds): void {

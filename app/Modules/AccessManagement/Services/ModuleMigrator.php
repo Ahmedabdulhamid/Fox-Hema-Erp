@@ -53,8 +53,12 @@ class ModuleMigrator extends Migrator
         $name = $this->getMigrationName($file);
         $phase = str_contains($name, '_add_public_identifiers_') ? 1 : 0;
         if (str_ends_with($name, '_create_pos_device_payment_methods_table')
-            || str_ends_with($name, '_extend_pos_foundation_context')) {
+            || str_ends_with($name, '_extend_pos_foundation_context')
+            || str_ends_with($name, '_add_pos_discounts_and_payment_surcharges')) {
             $phase = 2;
+        }
+        if (str_ends_with($name, '_create_payment_methods_table')) {
+            return [$phase, (int) array_search('POS', self::ORDER, true), $name];
         }
         foreach (self::ORDER as $priority => $module) {
             if (str_contains($path, "/Modules/{$module}/Database/Migrations/")) {
@@ -62,6 +66,6 @@ class ModuleMigrator extends Migrator
             }
         }
 
-        return [$phase, count(self::ORDER), $name];
+        return [max($phase, 2), count(self::ORDER), $name];
     }
 }

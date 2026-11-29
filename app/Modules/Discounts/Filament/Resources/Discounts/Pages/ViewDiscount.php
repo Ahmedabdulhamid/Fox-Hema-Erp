@@ -2,9 +2,9 @@
 
 namespace App\Modules\Discounts\Filament\Resources\Discounts\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Discounts\Filament\Resources\Discounts\DiscountResource;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewDiscount extends ViewRecord
 {

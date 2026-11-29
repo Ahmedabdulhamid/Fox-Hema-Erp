@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesInvoices\Schemas;
 
+use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\Products\Filament\CommercialSelectors;
 use App\Modules\Products\Filament\ProductLinePreview;
@@ -58,6 +59,7 @@ class SalesInvoiceForm
                             return ProductLinePreview::byKeys(SalesDeliveryItem::where('sales_order_id', $order->id)->whereHas('salesDelivery', fn ($query) => $query->where('status', 'posted')), $ids)->with(['salesOrderItem.variant.images', 'salesOrderItem.variant.product.images'])->get()->keyBy('id');
                         }, 'salesOrderItem.variant'),
                         TextInput::make('quantity')->label(__('invoices.quantity'))->required()->default('1')
+                            ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
                             ->type('number')->step('0.0001')->minValue('0.0001')->inputMode('decimal'),
                     ]),
             ]),

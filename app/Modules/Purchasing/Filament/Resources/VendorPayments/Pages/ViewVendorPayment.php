@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\VendorPayments\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Models\MoneyFormatter;
 use App\Modules\Purchasing\Filament\PaymentMutation;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
@@ -13,7 +14,6 @@ use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
-use Filament\Resources\Pages\ViewRecord;
 use Filament\Schemas\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -37,8 +37,12 @@ class ViewVendorPayment extends ViewRecord
     {
         return [
             ...SettlementActions::payment($this->record, fn (): array => $this->getPaymentDisplayAmounts()),
-            Action::make('post')->label(__('Post vendor payment'))->authorize('post')->visible(fn (): bool => $this->record->status === 'draft' && $this->record->treasury_account_id !== null)
-                ->requiresConfirmation()->modalDescription(fn (): string => __('Disburse the saved payment amount from the selected Treasury account?').' '.MoneyFormatter::format($this->record->amount))
+            Action::make('post')->label(__('Post vendor payment'))->authorize('post')->visible(fn (): bool => $this->record->status === 'draft'
+                && ($this->record->treasury_account_id !== null
+                    || ($this->record->paymentMethod?->type !== null && $this->record->paymentMethod->type !== 'cash')))
+                ->requiresConfirmation()->modalDescription(fn (): string => $this->record->treasury_account_id === null
+                    ? __('vendor_payments.external_post_confirmation')
+                    : __('Disburse the saved payment amount from the selected Treasury account?').' '.MoneyFormatter::format($this->record->amount))
                 ->action(function (Action $action): void {
                     try {
                         PaymentMutation::run(fn () => app(VendorPaymentService::class)->post(auth()->user(), $this->record));

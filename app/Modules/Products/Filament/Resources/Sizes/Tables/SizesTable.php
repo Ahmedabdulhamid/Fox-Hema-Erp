@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Sizes\Tables;
 
+use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Services\ProductCatalogManager;
 use Filament\Actions\DeleteAction;
@@ -22,6 +23,7 @@ class SizesTable
             TextColumn::make('sort_order')->label(__('Sort order'))->sortable(),
             TextColumn::make('variants_count')->label(__('Variants'))->counts('variants')])->filters([TernaryFilter::make('is_active')->label(__('Active'))])->defaultSort('sort_order')->recordActions([
                 ViewAction::make(), EditAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record))),
-            ]);
+            ])
+            ->toolbarActions(MasterDataActions::bulkActions('sizes'));
     }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Treasury\Filament\Resources\TreasuryAccounts\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Treasury\Filament\Pages\TreasuryHistory;
 use App\Modules\Treasury\Filament\Resources\TreasuryAccounts\TreasuryAccountResource;
 use App\Modules\Treasury\Filament\Resources\TreasuryOperations\TreasuryOperationResource;
@@ -9,7 +10,6 @@ use App\Modules\Treasury\Services\TreasuryPermissions;
 use App\Modules\Treasury\Services\TreasuryWorkspace;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewTreasuryAccount extends ViewRecord
 {

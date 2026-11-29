@@ -62,6 +62,33 @@ return [
             'after_commit' => true,
         ],
 
+        'master_data_imports_database' => [
+            'driver' => 'database',
+            'connection' => null,
+            'table' => 'jobs',
+            'queue' => 'master-data-imports',
+            'retry_after' => 960,
+            'after_commit' => true,
+        ],
+
+        'master_data_exports_database' => [
+            'driver' => 'database',
+            'connection' => null,
+            'table' => 'jobs',
+            'queue' => 'master-data-exports',
+            'retry_after' => 960,
+            'after_commit' => true,
+        ],
+
+        'purchase_order_excel_database' => [
+            'driver' => 'database',
+            'connection' => null,
+            'table' => 'jobs',
+            'queue' => 'purchase-order-imports',
+            'retry_after' => 360,
+            'after_commit' => true,
+        ],
+
         'backup_database' => [
             'driver' => 'database',
             'connection' => null,

@@ -26,6 +26,9 @@ class PaymentMethodFactory extends Factory
             'is_active' => true,
             'requires_reference' => false,
             'available_in_pos' => false,
+            'surcharge_enabled' => false,
+            'surcharge_type' => null,
+            'surcharge_value' => '0.0000',
             'sort_order' => 0,
         ];
     }

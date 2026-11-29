@@ -428,7 +428,7 @@ class PurchasingSalesUiQueryTest extends TestCase
                     ]]], ['X-Livewire' => 'true'])->assertOk());
                 $this->assertNull($priceUpdated->json('components.0.effects.html'));
                 $pricePartials = $priceUpdated->json('components.0.effects.partials');
-                $this->assertStringContainsString('EGP 50.00', $pricePartials['schema-component::form.items.'.$key.'.subtotal']);
+                $this->assertStringContainsString('EGP 50', $pricePartials['schema-component::form.items.'.$key.'.subtotal']);
                 $this->assertStringContainsString($module === 'Sales' ? '51.83' : '50.00',
                     $pricePartials['schema-component::form.items.'.$key.'.line_total']);
                 $this->assertArrayHasKey('schema-component::form.order-summary', $pricePartials);

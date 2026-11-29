@@ -54,8 +54,21 @@ function showOperatingMode(root, messages) {
 }
 
 export async function installOfflineShell(root, scope, urls = {}) {
-    if (!root || root.dataset.shellAttached) return;
+    if (!root || !root.isConnected || root.dataset.shellAttached) return;
     root.dataset.shellAttached = 'true';
+    const lifecycle = new AbortController();
+    const { signal } = lifecycle;
+    let cleanedUp = false;
+    const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        lifecycle.abort();
+        delete root.dataset.shellAttached;
+        if (root.foxHemaShellCleanup === cleanup) delete root.foxHemaShellCleanup;
+    };
+    root.foxHemaShellCleanup = cleanup;
+    document.addEventListener('livewire:navigating', cleanup, { signal });
+    window.addEventListener('pagehide', cleanup, { once: true, signal });
     const status = root.querySelector('[data-pos-shell-status]');
     const labels = status ? JSON.parse(status.dataset.posShellLabels ?? '{}') : {};
     const messages = { ...fallback, ...labels };
@@ -81,7 +94,7 @@ export async function installOfflineShell(root, scope, urls = {}) {
     };
     const showReadiness = async (worker = navigator.serviceWorker?.controller) => {
         const ready = await shellStatus(worker);
-        if (!readiness) return;
+        if (!readiness || signal.aborted) return;
         readiness.textContent = ready ? messages.ready : messages.unavailable;
         readiness.dataset.state = ready ? 'ready' : 'unavailable';
         if (status) status.dataset.posShellReason = ready ? '' : 'incomplete-shell-cache';
@@ -106,9 +119,9 @@ export async function installOfflineShell(root, scope, urls = {}) {
         }
         await showReadiness();
         showCatalogReadiness();
-        root.addEventListener('pos-offline-catalog', ({ detail }) => showCatalogReadiness(detail?.ready === true));
-        window.addEventListener('online', networkChanged);
-        window.addEventListener('offline', networkChanged);
+        root.addEventListener('pos-offline-catalog', ({ detail }) => showCatalogReadiness(detail?.ready === true), { signal });
+        window.addEventListener('online', networkChanged, { signal });
+        window.addEventListener('offline', networkChanged, { signal });
         networkChanged();
         return;
     }
@@ -119,7 +132,7 @@ export async function installOfflineShell(root, scope, urls = {}) {
     }
     showNetwork();
     showCatalogReadiness();
-    root.addEventListener('pos-offline-catalog', ({ detail }) => showCatalogReadiness(detail?.ready === true));
+    root.addEventListener('pos-offline-catalog', ({ detail }) => showCatalogReadiness(detail?.ready === true), { signal });
     showOperatingMode(root, messages);
 
     if (!scope || !('serviceWorker' in navigator) || !isSecureContext) {
@@ -142,9 +155,9 @@ export async function installOfflineShell(root, scope, urls = {}) {
             registration.installing?.addEventListener('statechange', () => {
                 availableUpdate();
                 showReadiness(registration.active);
-            });
+            }, { signal });
         };
-        registration.addEventListener('updatefound', watchInstallation);
+        registration.addEventListener('updatefound', watchInstallation, { signal });
         watchInstallation();
         availableUpdate();
         navigator.serviceWorker.ready.then(() => showReadiness());
@@ -158,8 +171,8 @@ export async function installOfflineShell(root, scope, urls = {}) {
         console.error('POS offline shell registration failed', error);
     }
 
-    window.addEventListener('online', networkChanged);
-    window.addEventListener('offline', networkChanged);
+    window.addEventListener('online', networkChanged, { signal });
+    window.addEventListener('offline', networkChanged, { signal });
 }
 
 const offlineRoot = document.querySelector('[data-pos-offline-shell][data-pos-terminal]');

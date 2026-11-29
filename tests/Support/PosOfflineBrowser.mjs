@@ -33,6 +33,31 @@ const pixelImage = Buffer.concat([
     pngChunk('IEND', Buffer.alloc(0)),
 ]);
 
+async function posUiAssets() {
+    const manifest = JSON.parse(await readFile(new URL('../../public/build/manifest.json', import.meta.url), 'utf8'));
+    const assets = new Map();
+    const files = new Set();
+    for (const entry of Object.values(manifest)) {
+        files.add(entry.file);
+        for (const file of [...(entry.css ?? []), ...(entry.assets ?? [])]) files.add(file);
+    }
+    for (const file of files) {
+        assets.set(`/build/${file}`, await readFile(new URL(`../../public/build/${file}`, import.meta.url)));
+    }
+    assets.set('/pos-offline.js', await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url)));
+
+    return { assets };
+}
+
+async function posLayoutHtml(locale, checkout = false) {
+    const suffix = checkout ? '-checkout' : '';
+    const manifest = JSON.parse(await readFile(new URL('../../public/build/manifest.json', import.meta.url), 'utf8'));
+    const stylesheet = `/build/${manifest['resources/css/filament/admin/theme.css'].file}`;
+    const html = await readFile(new URL(`../../storage/framework/testing/pos-layout-${locale}${suffix}.html`, import.meta.url), 'utf8');
+
+    return html.replace(/https?:\/\/[^/"']+\/build\/assets\/theme-[^"']+\.css/g, stylesheet);
+}
+
 async function launchBrowser(profile) {
     const browserPath = process.env.POS_TEST_BROWSER ?? [
         'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -218,24 +243,26 @@ async function removeBrowserProfile(profile) {
     }
 }
 
-function terminalPage(scope, sync) {
+function terminalPage(scope, sync, context = `test-${Object.values(scope).join(':')}`, returnSync = false) {
     const scopeJson = JSON.stringify(scope);
     const syncUrl = sync ? 'data-pos-sync-url="/sync"' : '';
+    const returnSyncUrl = returnSync ? 'data-pos-return-sync-url="/return-sync"' : '';
 
     return `<!doctype html>
         <main data-pos-terminal>
-            <section data-pos-local data-pos-context="test-${Object.values(scope).join(':')}" data-pos-scope='${scopeJson}' data-pos-device-code="BR01-POS01" data-pos-local-labels='{}'
-                data-pos-csrf="test" data-pos-outbox-url="/outbox" ${syncUrl}></section>
+            <section data-pos-local data-pos-context="${context}" data-pos-scope='${scopeJson}' data-pos-device-code="BR01-POS01" data-pos-local-labels='{}'
+                data-pos-csrf="test" data-pos-outbox-url="/outbox" ${syncUrl} ${returnSyncUrl}></section>
         </main>
         <script type="module">
-            document.cookie = 'fox_pos_context=test-${Object.values(scope).join(':')}; Path=/; SameSite=Strict';
+            document.cookie = 'fox_pos_context=${context}; Path=/; SameSite=Strict';
             import { attachOfflineTerminal } from '/pos-offline.js';
             const scope = ${scopeJson};
+            const context = ${JSON.stringify(context)};
             const wire = {
                 async offlineCatalogPage(page) {
                     return {
                         scope,
-                        context: 'test-' + Object.values(scope).join(':'),
+                        context,
                         catalog: {
                             items: [{
                                 id: 1, name: 'Test shirt', sku: 'SHIRT-1', image: '/images/test-product.svg', discounts: [],
@@ -262,19 +289,22 @@ function terminalPage(scope, sync) {
                     };
                 },
             };
+            globalThis.testWire = wire;
             await attachOfflineTerminal(document.querySelector('[data-pos-terminal]'), wire, scope);
             globalThis.testReady = true;
         </script>`;
 }
 
-function offlineShellPage(scope) {
+function offlineShellPage(scope, context = `test-${Object.values(scope).join(':')}`) {
     const scopeJson = JSON.stringify(scope);
 
     return `<!doctype html>
         <main data-pos-terminal data-pos-offline-shell>
-            <section data-pos-local data-pos-context="test-${Object.values(scope).join(':')}" data-pos-scope='${scopeJson}' data-pos-local-labels='{}'></section>
+            <section data-pos-local data-pos-context="${context}" data-pos-scope='${scopeJson}'
+                data-pos-device-code="BR01-POS01" data-pos-local-labels='{}'></section>
         </main>
         <script type="module">
+            document.cookie = 'fox_pos_context=${context}; Path=/; SameSite=Strict';
             import { attachOfflineTerminal } from '/pos-offline.js';
             await attachOfflineTerminal(document.querySelector('[data-pos-terminal]'), null, ${scopeJson}, {
                 offlineShell: true,
@@ -282,6 +312,400 @@ function offlineShellPage(scope) {
             globalThis.testReady = true;
         </script>`;
 }
+
+test('return lifecycle events remain safe when no catalog is available', { timeout: 90000 }, async () => {
+    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    let returnSyncRequests = 0;
+    const server = createServer((request, response) => {
+        if (request.url === '/pos-offline.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' });
+            response.end(source);
+            return;
+        }
+        if (request.url === '/return-sync') returnSyncRequests += 1;
+        response.writeHead(200, { 'Content-Type': 'text/html' });
+        response.end(`<!doctype html>
+            <main data-pos-terminal>
+                <section data-pos-local data-pos-context="test-1:2:3:4" data-pos-scope='${JSON.stringify(scope)}'
+                    data-pos-return-sync-url="/return-sync"></section>
+            </main>
+            <script type="module">
+                document.cookie = 'fox_pos_context=test-1:2:3:4; Path=/; SameSite=Strict';
+                globalThis.unhandledRejections = [];
+                window.addEventListener('unhandledrejection', (event) => {
+                    globalThis.unhandledRejections.push(String(event.reason));
+                    event.preventDefault();
+                });
+                import { attachOfflineTerminal } from '/pos-offline.js';
+                await attachOfflineTerminal(document.querySelector('[data-pos-terminal]'), null, ${JSON.stringify(scope)});
+                globalThis.testReady = true;
+            </script>`);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-no-catalog-'));
+    let browser;
+
+    try {
+        browser = await launchBrowser(profile);
+        await browser.navigate(`http://127.0.0.1:${server.address().port}/terminal`);
+        await browser.wait('globalThis.testReady === true', 'missing catalog terminal');
+        await browser.evaluate(`(() => {
+            window.dispatchEvent(new Event('focus'));
+            window.dispatchEvent(new PageTransitionEvent('pageshow'));
+            document.dispatchEvent(new Event('visibilitychange'));
+            document.querySelector('[data-pos-terminal]').dispatchEvent(
+                new CustomEvent('pos-offline-mode', { detail: { offline: false } }),
+            );
+        })()`);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal(await browser.evaluate(`document.querySelector('[data-pos-terminal]').dataset.posCatalogReady`), 'false');
+        assert.deepEqual(await browser.evaluate('globalThis.unhandledRejections'), []);
+        assert.equal(returnSyncRequests, 0);
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await removeBrowserProfile(profile);
+    }
+});
+
+test('stale catalog context is reverified before recapture without losing pending work', { timeout: 90000 }, async () => {
+    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const scopeKey = Object.values(scope).join(':');
+    const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    const outboxActions = [];
+    let pendingSaleId = null;
+    const server = createServer((request, response) => {
+        if (request.url === '/pos-offline.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' });
+            response.end(source);
+            return;
+        }
+        if (request.url?.startsWith('/images/')) {
+            response.writeHead(200, { 'Content-Type': 'image/png' });
+            response.end(pixelImage);
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/outbox') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                outboxActions.push(envelope.action);
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({
+                    outbox_id: envelope.outbox_id,
+                    status: outboxStatus(envelope.action),
+                    ...(envelope.action === 'verify' ? { transaction_ids: [pendingSaleId] } : {}),
+                }));
+            });
+            return;
+        }
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        response.end(request.url === '/fresh'
+            ? terminalPage(scope, false, 'fresh-auth-context')
+            : terminalPage(scope, false, 'old-auth-context'));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-stale-context-'));
+    let browser;
+
+    try {
+        browser = await launchBrowser(profile);
+        await browser.navigate(`${origin}/terminal`);
+        await browser.wait('globalThis.testReady === true', 'initial catalog capture');
+        await browser.setOffline(true);
+        await browser.evaluate(`(() => {
+            document.querySelector('[data-local-products] .fox-pos-add-button').click();
+            document.querySelector('[data-local-complete]').click();
+        })()`);
+        await browser.wait(
+            "document.querySelector('[data-local-status]').textContent.includes('Queued for secure synchronization')",
+            'pending offline sale',
+        );
+        const seedResult = await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos', 10);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const database = request.result;
+                const transaction = database.transaction(
+                    ['offline_catalog_v1', 'offline_sales_v1', 'offline_returns_v1'],
+                    'readwrite',
+                );
+                const catalogStore = transaction.objectStore('offline_catalog_v1');
+                const catalogRequest = catalogStore.get('${scopeKey}');
+                let saleId = null;
+                catalogRequest.onsuccess = () => {
+                    const catalog = catalogRequest.result;
+                    catalog.context = 'expired-auth-context';
+                    catalogStore.put(catalog);
+                };
+                const saleRequest = transaction.objectStore('offline_sales_v1').index('scopeKey').getAll('${scopeKey}');
+                saleRequest.onsuccess = () => {
+                    const sale = saleRequest.result[0];
+                    saleId = sale.client_transaction_id;
+                    transaction.objectStore('offline_returns_v1').put({
+                        client_transaction_id: '22222222-2222-4222-8222-222222222222',
+                        source_client_transaction_id: saleId,
+                        scopeKey: '${scopeKey}',
+                        scope: ${JSON.stringify(scope)},
+                        authorization_token: 'isolated-test-token',
+                        client_occurred_at: new Date().toISOString(),
+                        return: { return_date: new Date().toISOString().slice(0, 10), reason: null, notes: null, items: [] },
+                        status: 'queued',
+                        retry_count: 0,
+                        next_retry_at: null,
+                        created_at: new Date().toISOString(),
+                    });
+                };
+                transaction.oncomplete = () => resolve(saleId);
+                transaction.onerror = () => reject(transaction.error);
+            };
+        })`);
+        pendingSaleId = seedResult;
+        assert.ok(pendingSaleId);
+        await browser.evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))`);
+        await browser.setOffline(false);
+        await browser.navigate(`${origin}/fresh`);
+        await browser.wait(
+            `globalThis.testReady === true && document.querySelector('[data-pos-terminal]').dataset.posCatalogReady === 'true'`,
+            'catalog refresh after context renewal',
+        );
+        assert.deepEqual(outboxActions, ['register', 'verify']);
+        const recovered = await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const database = request.result;
+                const transaction = database.transaction(
+                    ['offline_catalog_v1', 'offline_sales_v1', 'offline_returns_v1'],
+                    'readonly',
+                );
+                const catalogRequest = transaction.objectStore('offline_catalog_v1').get('${scopeKey}');
+                const saleRequest = transaction.objectStore('offline_sales_v1').index('scopeKey').getAll('${scopeKey}');
+                const returnRequest = transaction.objectStore('offline_returns_v1').index('scopeKey').getAll('${scopeKey}');
+                let result = {};
+                catalogRequest.onsuccess = () => { result.catalog = catalogRequest.result; };
+                saleRequest.onsuccess = () => { result.sales = saleRequest.result; };
+                returnRequest.onsuccess = () => { result.returns = returnRequest.result; };
+                transaction.oncomplete = () => resolve(result);
+                transaction.onerror = () => reject(transaction.error);
+            };
+        })`);
+        assert.equal(recovered.catalog.context, 'fresh-auth-context');
+        assert.equal(recovered.catalog.offline_outbox.registered, true);
+        assert.ok(recovered.catalog.offline_outbox.transaction_ids.includes(pendingSaleId));
+        assert.equal(recovered.sales.length, 1);
+        assert.equal(recovered.sales[0].client_transaction_id, pendingSaleId);
+        assert.equal(recovered.sales[0].scopeKey, scopeKey);
+        assert.equal(recovered.sales[0].status, 'queued');
+        assert.equal(recovered.returns.length, 1);
+        assert.equal(recovered.returns[0].scopeKey, scopeKey);
+        assert.equal(recovered.returns[0].status, 'queued');
+        assert.equal(await browser.evaluate(`document.querySelectorAll('[data-local-products] .fox-pos-product-card').length`), 3);
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await removeBrowserProfile(profile);
+    }
+});
+
+test('queued offline returns synchronize once after authorized catalog recovery', { timeout: 90000 }, async () => {
+    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const scopeKey = Object.values(scope).join(':');
+    const returnId = '33333333-3333-4333-8333-333333333333';
+    const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    let returnSyncCount = 0;
+    const server = createServer((request, response) => {
+        if (request.url === '/pos-offline.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' });
+            response.end(source);
+            return;
+        }
+        if (request.url?.startsWith('/images/')) {
+            response.writeHead(200, { 'Content-Type': 'image/png' });
+            response.end(pixelImage);
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/outbox') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ outbox_id: envelope.outbox_id, status: outboxStatus(envelope.action) }));
+            });
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/return-sync') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                returnSyncCount += 1;
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({
+                    client_transaction_id: envelope.client_transaction_id,
+                    status: 'completed',
+                    result: {
+                        return_number: 'RET-TEST-1',
+                        return_status: 'draft',
+                        refund_status: 'not_started',
+                        inventory_status: 'not_posted',
+                    },
+                }));
+            });
+            return;
+        }
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        response.end(request.url === '/return-sync-terminal'
+            ? terminalPage(scope, false, undefined, true)
+            : terminalPage(scope, false));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-return-sync-'));
+    let browser;
+
+    try {
+        browser = await launchBrowser(profile);
+        await browser.navigate(`${origin}/terminal`);
+        await browser.wait('globalThis.testReady === true', 'authorized catalog capture');
+        await browser.setOffline(true);
+        assert.equal(await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos', 10);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const transaction = request.result.transaction('offline_returns_v1', 'readwrite');
+                transaction.objectStore('offline_returns_v1').put({
+                    client_transaction_id: '${returnId}',
+                    source_client_transaction_id: '11111111-1111-4111-8111-111111111111',
+                    scopeKey: '${scopeKey}',
+                    scope: ${JSON.stringify(scope)},
+                    authorization_token: 'isolated-test-token',
+                    client_occurred_at: new Date().toISOString(),
+                    return: { return_date: new Date().toISOString().slice(0, 10), reason: null, notes: null, items: [] },
+                    status: 'queued',
+                    retry_count: 0,
+                    next_retry_at: null,
+                    created_at: new Date().toISOString(),
+                });
+                transaction.oncomplete = () => resolve(true);
+                transaction.onerror = () => reject(transaction.error);
+            };
+        })`), true);
+        await browser.evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))`);
+        await browser.setOffline(false);
+        await browser.navigate(`${origin}/return-sync-terminal`);
+        await browser.wait(
+            `globalThis.testReady === true && document.querySelector('[data-return-state="synced"]') !== null`,
+            'queued return synchronization',
+        );
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal(returnSyncCount, 1);
+        assert.equal(await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const transaction = request.result.transaction('offline_returns_v1', 'readonly');
+                const query = transaction.objectStore('offline_returns_v1').get('${returnId}');
+                query.onsuccess = () => resolve(query.result.status === 'synced'
+                    && query.result.scopeKey === '${scopeKey}'
+                    && query.result.result.return_number === 'RET-TEST-1');
+                query.onerror = () => reject(query.error);
+            };
+        })`), true);
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await removeBrowserProfile(profile);
+    }
+});
+
+test('Livewire navigation tears down POS background work and fresh outboxes are not reverified', {
+    timeout: Math.max(90000, Number(process.env.POS_IDLE_MEASUREMENT_MS ?? 0) + 30000),
+}, async () => {
+    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    const outboxActions = [];
+    const requestCounts = new Map();
+    const server = createServer((request, response) => {
+        requestCounts.set(request.url, (requestCounts.get(request.url) ?? 0) + 1);
+        if (request.url === '/pos-offline.js') {
+            response.setHeader('Content-Type', 'text/javascript');
+            response.end(source);
+            return;
+        }
+        if (request.url?.startsWith('/images/')) {
+            response.setHeader('Content-Type', 'image/svg+xml');
+            response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/outbox') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                outboxActions.push(envelope.action);
+                response.setHeader('Content-Type', 'application/json');
+                response.end(JSON.stringify({
+                    outbox_id: envelope.outbox_id,
+                    status: outboxStatus(envelope.action),
+                }));
+            });
+            return;
+        }
+        response.setHeader('Content-Type', 'text/html; charset=utf-8');
+        response.end(terminalPage(scope, false));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-lifecycle-'));
+    let browser;
+    try {
+        browser = await launchBrowser(profile);
+        await browser.navigate(origin);
+        await browser.wait('globalThis.testReady === true', 'initial POS lifecycle');
+        assert.deepEqual(outboxActions, ['register']);
+        const firstMountRequestCount = [...requestCounts.values()].reduce((total, count) => total + count, 0);
+        const state = await browser.evaluate(`(async () => {
+            const previous = document.querySelector('[data-pos-terminal]');
+            document.dispatchEvent(new CustomEvent('livewire:navigating'));
+            const cleaned = !previous.dataset.offlineAttached && !previous.foxHemaOfflineCleanup;
+            previous.remove();
+            const root = document.createElement('main');
+            root.dataset.posTerminal = '';
+            const panel = document.createElement('section');
+            panel.dataset.posLocal = '';
+            panel.dataset.posContext = 'test-1:2:3:4';
+            panel.dataset.posScope = JSON.stringify(${JSON.stringify(scope)});
+            panel.dataset.posDeviceCode = 'BR01-POS01';
+            panel.dataset.posLocalLabels = '{}';
+            panel.dataset.posCsrf = 'test';
+            panel.dataset.posOutboxUrl = '/outbox';
+            root.append(panel);
+            document.body.prepend(root);
+            await FoxHemaPosOffline.attachOfflineTerminal(root, globalThis.testWire, ${JSON.stringify(scope)});
+            return { cleaned, attached: root.dataset.offlineAttached === 'true' };
+        })()`);
+        assert.deepEqual(state, { cleaned: true, attached: true });
+        assert.deepEqual(outboxActions, ['register'], 'a fresh verified outbox must not generate another request');
+        const remountRequestCount = [...requestCounts.values()].reduce((total, count) => total + count, 0) - firstMountRequestCount;
+        console.log(`POS lifecycle measurement: initial=${firstMountRequestCount} requests, remount=${remountRequestCount} requests, outbox=1 then 0`);
+        const idleMeasurementMs = Number(process.env.POS_IDLE_MEASUREMENT_MS ?? 0);
+        if (idleMeasurementMs > 0) {
+            const beforeIdle = Object.fromEntries(requestCounts);
+            await new Promise((resolve) => setTimeout(resolve, idleMeasurementMs));
+            assert.deepEqual(Object.fromEntries(requestCounts), beforeIdle, 'an idle POS must not generate background network traffic');
+            console.log(`POS idle measurement: ${idleMeasurementMs}ms, 0 requests, 0 outbox requests`);
+        }
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await removeBrowserProfile(profile);
+    }
+});
 
 test('offline sale is stored across shell reload and synchronized once on reconnect', { timeout: 90000 }, async () => {
     const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
@@ -393,6 +817,9 @@ test('offline sale is stored across shell reload and synchronized once on reconn
         );
         await browser.evaluate(`(async () => {
             const secondScope = { branch_id: 1, device_id: 6, session_id: 7, cashier_id: 4 };
+            const primaryRoot = document.querySelector('[data-pos-terminal]');
+            primaryRoot.foxHemaOfflineCleanup?.();
+            document.cookie = 'fox_pos_context=test-' + Object.values(secondScope).join(':') + '; Path=/; SameSite=Strict';
             const database = await new Promise((resolve, reject) => {
                 const request = indexedDB.open('fox-hema-pos', 10);
                 request.onsuccess = () => resolve(request.result);
@@ -405,6 +832,7 @@ test('offline sale is stored across shell reload and synchronized once on reconn
                     scopeKey: '1:6:7:4',
                     offline_outbox: { id: crypto.randomUUID(), registered: true, sealed: false },
                     scope: secondScope,
+                    context: 'test-' + Object.values(secondScope).join(':'),
                     products: [{
                         id: 1, name: 'Test shirt', sku: 'SHIRT-1', discounts: [],
                         variants: [{
@@ -428,6 +856,7 @@ test('offline sale is stored across shell reload and synchronized once on reconn
             root.dataset.posTerminal = '';
             const panel = document.createElement('section');
             panel.dataset.posLocal = '';
+            panel.dataset.posContext = 'test-' + Object.values(secondScope).join(':');
             panel.dataset.posScope = JSON.stringify(secondScope);
             panel.dataset.posDeviceCode = 'BR01-POS02';
             panel.dataset.posCsrf = 'test';
@@ -466,12 +895,19 @@ test('offline sale is stored across shell reload and synchronized once on reconn
             })`,
             'device-specific offline references',
         );
+        await browser.evaluate(`(() => {
+            document.querySelectorAll('[data-pos-scope]').forEach((panel) => {
+                if (panel.dataset.posScope.includes('"device_id":6')) {
+                    panel.closest('[data-pos-terminal]')?.foxHemaOfflineCleanup?.();
+                }
+            });
+            document.cookie = 'fox_pos_context=test-1:2:3:4; Path=/; SameSite=Strict';
+        })()`);
 
         await browser.evaluate(`(async () => {
-            const scopes = [
-                { branch_id: 2, device_id: 21, session_id: 31, cashier_id: 4 },
-                { branch_id: 2, device_id: 22, session_id: 32, cashier_id: 4 },
-            ];
+            const sharedScope = { branch_id: 2, device_id: 21, session_id: 31, cashier_id: 4 };
+            const scopes = [sharedScope, sharedScope];
+            document.cookie = 'fox_pos_context=test-' + Object.values(sharedScope).join(':') + '; Path=/; SameSite=Strict';
             const database = await new Promise((resolve, reject) => {
                 const request = indexedDB.open('fox-hema-pos', 10);
                 request.onsuccess = () => resolve(request.result);
@@ -484,6 +920,7 @@ test('offline sale is stored across shell reload and synchronized once on reconn
                         scopeKey: [scope.branch_id, scope.device_id, scope.session_id, scope.cashier_id].join(':'),
                         offline_outbox: { id: crypto.randomUUID(), registered: true, sealed: false },
                         scope,
+                        context: 'test-' + Object.values(scope).join(':'),
                         products: [{
                             id: 1, name: 'Race test shirt', sku: 'RACE-1', discounts: [],
                             variants: [{
@@ -504,6 +941,7 @@ test('offline sale is stored across shell reload and synchronized once on reconn
                 root.dataset.posTerminal = '';
                 const panel = document.createElement('section');
                 panel.dataset.posLocal = '';
+                panel.dataset.posContext = 'test-' + Object.values(scope).join(':');
                 panel.dataset.posScope = JSON.stringify(scope);
                 panel.dataset.posDeviceCode = 'RACE-POS';
                 panel.dataset.posCsrf = 'test';
@@ -534,6 +972,12 @@ test('offline sale is stored across shell reload and synchronized once on reconn
             "Array.from(document.querySelectorAll('[data-pos-scope]')).filter((panel) => panel.dataset.posScope.includes('\"branch_id\":2')).some((panel) => panel.querySelector('[data-local-status]').textContent.includes('insufficient'))",
             'the losing concurrent checkout reports insufficient cached stock',
         );
+        await browser.evaluate(`(() => {
+            document.querySelectorAll('[data-pos-scope]').forEach((panel) => {
+                panel.closest('[data-pos-terminal]')?.foxHemaOfflineCleanup?.();
+            });
+            document.cookie = 'fox_pos_context=test-1:2:3:4; Path=/; SameSite=Strict';
+        })()`);
 
         await browser.setOffline(false);
         await browser.navigate(`${origin}/shell`);
@@ -1066,6 +1510,16 @@ for (const locale of ['en', 'ar']) {
             import { attachOfflineTerminal } from '/pos-offline.js';
             const scope = ${JSON.stringify(scope)};
             const root = document.querySelector('[data-pos-terminal]');
+            root.dataset.posPresentation = JSON.stringify({
+                business: { name: 'Receipt business', address: 'Business address', phone: '+201000000001' },
+                branch: { name: 'Receipt branch', address: 'Branch address', phone: '+201000000002' },
+                receipt: { paper_width: '80mm', font_size: 12, logo_size: 35, header_alignment: 'center', footer_alignment: 'center',
+                    spacing: 'standard', separator: 'dashed', show_logo: true, show_business_name: true, show_branch_name: true,
+                    show_business_address: true, show_branch_address: true, show_business_phone: true, show_branch_phone: true,
+                    show_cashier: true, show_sku: true, show_brand: true, show_color: true, show_size: true, show_variant: true,
+                    show_quantity_total: true },
+                receipt_logo_url: '/images/receipt-logo.png',
+            });
             const panel = root.querySelector('[data-pos-local]');
             panel.dataset.posSyncUrl = '/sync'; panel.dataset.posOutboxUrl = '/outbox';
             panel.dataset.posScope = JSON.stringify(scope);
@@ -1146,7 +1600,7 @@ for (const locale of ['en', 'ar']) {
             await browser.wait('globalThis.testReady === true', 'authorized catalog and installed service worker');
             await browser.navigate(`${origin}/terminal`);
             await browser.wait('globalThis.testReady === true && navigator.serviceWorker.controller !== null', 'controlled terminal reload');
-            assert.equal(await browser.evaluate(`cachedCatalog().then((catalog) => Object.keys(catalog.offline_images).length)`), 3);
+            assert.equal(await browser.evaluate(`cachedCatalog().then((catalog) => Object.keys(catalog.offline_images).length)`), 4);
             assert.equal(privateRequests, 0); assert.equal(imageCookies, 0);
             const imageHash = () => browser.evaluate(`cachedCatalog().then(async (catalog) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await catalog.offline_images[location.origin + '/storage/products/variant.svg'].arrayBuffer()))].join(','))`);
             const firstImage = await imageHash();
@@ -1198,6 +1652,7 @@ for (const locale of ['en', 'ar']) {
             }
             await browser.resize(390);
             await browser.wait(`document.querySelector('[data-local-receipt]').getBoundingClientRect().height > 0`, 'offline receipt preview');
+            assert.ok(await browser.evaluate(`(() => { const logo = document.querySelector('[data-local-receipt] .fox-pos-receipt-logo'); return logo?.complete && logo.naturalWidth > 0; })()`), 'receipt logo must render from the local image cache while offline');
             await writeFile(new URL(`receipt-${locale}-390.png`, artifactDirectory), await browser.screenshot());
             for (const width of [58, 80, 210]) {
                 await browser.evaluate(`(() => {

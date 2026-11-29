@@ -1,5 +1,9 @@
 <x-filament-panels::page>
-    <div class="space-y-5" dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}" wire:poll.15s>
+    <div
+        class="space-y-5"
+        dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}"
+        @if ($this->hasActiveVerification) wire:poll.15s.visible @endif
+    >
         <p class="text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.page_subtitles.restore_center') }}</p>
 
         <x-filament::section>

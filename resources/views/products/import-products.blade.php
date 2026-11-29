@@ -92,7 +92,7 @@
                     </form>
                 @else
                     <section class="fox-import__card" aria-labelledby="import-record-title">
-                        <div @if(in_array($import->status, ['uploaded', 'preparing', 'queued', 'running'])) wire:poll.8s @endif>
+                        <div @if(in_array($import->status, ['uploaded', 'preparing', 'queued', 'running'])) wire:poll.8s.visible @endif>
                             <div class="fox-import__card-heading"><span class="fox-import__tile"><x-filament::icon :icon="$step === 3 ? 'heroicon-o-document-check' : 'heroicon-o-document-magnifying-glass'" /></span><div><h2 id="import-record-title">{{ __('product_import.'.($step === 3 ? 'results_step' : 'preview_step')) }}</h2><p>{{ __('product_import.status_'.$import->status) }}</p></div></div>
                             <p>{{ __('product_import.employee_uploaded_at', ['date' => $import->created_at->format('Y-m-d H:i')]) }}</p>
                             <p>{{ __('product_import.counts', ['valid' => $counts['valid'] ?? 0, 'succeeded' => $counts['succeeded'] ?? 0, 'failed' => ($counts['invalid'] ?? 0) + ($counts['failed'] ?? 0), 'pending' => $counts['pending'] ?? 0]) }}</p>

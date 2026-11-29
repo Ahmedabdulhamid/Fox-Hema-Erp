@@ -1,0 +1,6 @@
+@import 'tailwindcss/utilities' source(none);
+@import '../reporting.css';
+
+@source '../../../../../app/Modules/Reporting/Filament/**/*';
+@source '../../../../views/components/profitability-*.blade.php';
+

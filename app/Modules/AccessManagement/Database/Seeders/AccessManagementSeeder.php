@@ -20,6 +20,7 @@ class AccessManagementSeeder extends Seeder
         'permissions.view', 'permissions.assign',
         'locations.view', 'locations.create', 'locations.update', 'locations.delete',
         'sessions.view', 'sessions.revoke', 'auth_events.view', 'modules.view', 'modules.update',
+        'settings.manage',
     ];
 
     public function run(): void

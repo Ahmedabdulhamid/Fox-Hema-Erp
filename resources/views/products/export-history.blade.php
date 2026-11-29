@@ -1,4 +1,7 @@
-<div wire:poll.5s class="space-y-4">
+<div
+    class="space-y-4"
+    @if ($exports->contains(fn ($export): bool => in_array($export->status, ['pending', 'processing'], true))) wire:poll.5s.visible @endif
+>
     @forelse ($exports as $export)
         <div class="flex items-center justify-between gap-4">
             <div>

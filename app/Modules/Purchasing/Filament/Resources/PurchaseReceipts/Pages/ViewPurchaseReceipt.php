@@ -2,13 +2,13 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseReceipts\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Purchasing\Filament\Resources\PurchaseReceipts\PurchaseReceiptResource;
 use App\Modules\Purchasing\Filament\Resources\PurchaseReceipts\Tables\PurchaseReceiptsTable;
 use App\Modules\Purchasing\Filament\Resources\VendorBills\VendorBillResource;
 use App\Modules\Purchasing\Models\VendorBill;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Gate;
 

@@ -7,6 +7,9 @@ use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistry;
 use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\POS\Models\PosDevice;
+use App\Modules\POS\Models\PosSession;
+use App\Modules\POS\Services\PosPermissions;
 use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Models\VendorBill;
@@ -27,6 +30,76 @@ use Tests\TestCase;
 
 class VendorPaymentConcurrencyTest extends TestCase
 {
+    public function test_vendor_payment_and_cashier_session_closing_serialize_without_reconciliation_drift(): void
+    {
+        $database = DB::connection()->getDatabaseName();
+        if (! app()->environment('testing') || DB::getDriverName() !== 'mysql'
+            || ! preg_match('/^codex_public_ids_test_[a-zA-Z0-9_]+$/D', $database)
+            || DB::selectOne('SELECT DATABASE() AS db')->db !== $database) {
+            throw new \LogicException('Concurrency tests require an explicitly isolated database.');
+        }
+        $this->app['migrator']->path(base_path('tests/Fixtures/Migrations'));
+        $this->artisan('migrate', ['--force' => true, '--no-interaction' => true])->assertExitCode(0);
+        app(ModuleRegistry::class)->register();
+        Module::whereIn('code', ['pos', 'purchasing', 'treasury'])->update(['is_active' => true]);
+        $branch = Location::create(['name' => 'Concurrent session closing', 'type' => 'branch', 'is_active' => true]);
+        $actor = User::factory()->create(['is_active' => true]);
+        $actor->locations()->attach($branch);
+        setPermissionsTeamId($branch->id);
+        $actor->givePermissionTo([...PurchasingPermissions::all(), ...TreasuryPermissions::all(), ...PosPermissions::all()]);
+        $cash = TreasuryAccount::factory()->create(['location_id' => $branch->id, 'created_by' => $actor->id]);
+        $treasury = app(TreasuryService::class);
+        $treasury->post($actor, $treasury->createDraft($actor, [
+            'type' => 'opening_balance',
+            'account_id' => $cash->id,
+            'amount' => '1000',
+            'effective_date' => now()->format('Y-m-d'),
+            'reason' => 'Concurrent drawer fixture',
+        ], (string) Str::uuid7()));
+        $device = PosDevice::factory()->create(['location_id' => $branch->id]);
+        $session = PosSession::factory()->create([
+            'pos_device_id' => $device->id,
+            'location_id' => $branch->id,
+            'opened_by' => $actor->id,
+            'cash_treasury_account_id' => $cash->id,
+            'opening_cash' => '100',
+        ]);
+        $payment = app(VendorPaymentService::class)->createDraft($actor, [
+            'supplier_id' => Supplier::factory()->create()->id,
+            'location_id' => $branch->id,
+            'payment_method_id' => PaymentMethod::factory()->create()->id,
+            'treasury_account_id' => $cash->id,
+            'payment_date' => now()->format('Y-m-d'),
+            'amount' => '10',
+        ], (string) Str::uuid7());
+        $environment = [
+            'VP_ACTOR' => (string) $actor->id,
+            'VP_LOCATION' => (string) $branch->id,
+            'VP_PAYMENT' => (string) $payment->id,
+            'VP_SESSION' => (string) $session->id,
+            'VP_CASH_COUNT' => '90',
+            'VP_DIFFERENCE_REASON' => 'Concurrent session closing regression test.',
+            'VP_KEY' => (string) Str::uuid7(),
+        ];
+
+        $results = $this->workers($environment, 'post-and-close');
+
+        $this->assertSame(['ok', 'ok'], array_column($results, 'status'));
+        $this->assertSame('posted', $payment->fresh()->status);
+        $this->assertSame('closed', $session->fresh()->status);
+        $this->assertSame('990.0000', $treasury->balance($actor, $cash));
+        $this->assertSame(1, TreasuryOperation::whereNotNull('vendor_payment_id')->count());
+        $this->assertLessThanOrEqual(1, DB::table('pos_cash_movements')->where('treasury_operation_id', $payment->treasuryOperation->id)->count());
+
+        if (DB::table('pos_cash_movements')->where('treasury_operation_id', $payment->treasuryOperation->id)->exists()) {
+            $this->assertSame('90.0000', $session->fresh()->expected_cash);
+            $this->assertSame('0.0000', $session->fresh()->cash_difference);
+        } else {
+            $this->assertSame('100.0000', $session->fresh()->expected_cash);
+            $this->assertSame('-10.0000', $session->fresh()->cash_difference);
+        }
+    }
+
     public function test_distinct_vendor_disbursements_cannot_overspend_the_same_source(): void
     {
         $database = DB::connection()->getDatabaseName();

@@ -83,16 +83,30 @@ class VendorPaymentResource extends Resource
                 ->afterStateUpdated(fn (Set $set) => $set('treasury_account_id', null)),
             DatePicker::make('payment_date')->label(__('vendor_payments.payment_date'))->default(now()->format('Y-m-d'))->maxDate(now())->required(),
             TextInput::make('amount')->label(__('Payment amount'))->suffix('EGP')->inputMode('decimal')->required()->helperText(__('vendor_payments.allocation_help')),
-            Select::make('payment_method_id')->label(__('Payment method'))->options(fn (): array => app(ReadModelCache::class)->options('payments', PaymentMethod::where('is_active', true)->whereIn('type', ['cash', 'bank_transfer'])->orderBy('sort_order')->orderBy('id')))->live()->required()
-                ->helperText(__('vendor_payments.method_help'))->afterStateUpdated(function (Set $set): void {
+            Select::make('payment_method_id')->label(__('Payment method'))->options(fn (): array => app(ReadModelCache::class)->options('payments', PaymentMethod::where('is_active', true)->orderBy('sort_order')->orderBy('id')))->live()->required()
+                ->helperText(__('vendor_payments.method_help'))->afterStateUpdated(function (Set $set, mixed $state): void {
                     $set('treasury_account_id', null);
                     $set('external_reference', null);
+                    $options = self::sourceOptions($state);
+                    if (count($options) === 1) {
+                        $set('treasury_account_id', array_key_first($options));
+                    }
                 }),
-            Select::make('treasury_account_id')->label(__('Treasury source account'))->options(fn (Get $get): array => self::sourceOptions($get('payment_method_id')))->searchable()->required()
+            Select::make('treasury_account_id')->label(__('Treasury source account'))->options(fn (Get $get): array => self::sourceOptions($get('payment_method_id')))->searchable()
+                ->required(fn (Get $get): bool => self::activePaymentMethod($get('payment_method_id'))?->type === 'cash')
+                ->selectablePlaceholder(fn (Get $get): bool => self::activePaymentMethod($get('payment_method_id'))?->type !== 'cash')
                 ->disabled(fn (Get $get): bool => blank($get('payment_method_id')))
-                ->placeholder(fn (Get $get): string => blank($get('payment_method_id')) ? __('vendor_payments.choose_method_first') : __('vendor_payments.choose_source'))
-                ->noOptionsMessage(__('vendor_payments.no_accounts'))
-                ->helperText(__('vendor_payments.source_help')),
+                ->placeholder(function (Get $get): string {
+                    $method = self::activePaymentMethod($get('payment_method_id'));
+
+                    return $method === null
+                        ? __('vendor_payments.choose_method_first')
+                        : ($method->type === 'cash' ? __('vendor_payments.choose_source') : __('vendor_payments.optional_source'));
+                })
+                ->noOptionsMessage(__('vendor_payments.no_compatible_accounts'))
+                ->helperText(fn (Get $get): string => self::activePaymentMethod($get('payment_method_id'))?->type === 'cash'
+                    ? __('vendor_payments.cash_source_help')
+                    : __('vendor_payments.optional_source_help')),
             TextInput::make('external_reference')->label(__('vendor_payments.transaction_reference'))->maxLength(255)
                 ->required(function (Get $get): bool {
                     $methodId = $get('payment_method_id');
@@ -135,14 +149,14 @@ class VendorPaymentResource extends Resource
 
         try {
             $method = self::activePaymentMethod($methodId);
-            if ($method === null || ! in_array($method->type, ['cash', 'bank_transfer'], true)) {
+            if ($method === null) {
                 return [];
             }
-            $type = $method->type;
+            $compatibleTypes = app(VendorPaymentTreasury::class)->compatibleAccountTypes($method);
             $options = [];
             foreach (app(TreasuryAccounts::class)->visible(auth()->user()) as $account) {
                 if (! $account->is_active || $account->currency !== 'EGP'
-                    || ! (($type === 'cash' && in_array($account->type, ['branch_cashbox', 'central_cashbox'], true)) || ($type === 'bank_transfer' && $account->type === 'bank'))) {
+                    || ! in_array($account->type, $compatibleTypes, true)) {
                     continue;
                 }
                 try {
@@ -154,7 +168,7 @@ class VendorPaymentResource extends Resource
                             fn (): string => app(TreasuryService::class)->balanceForDisplay(auth()->user(), $account));
                         $options[$account->id] .= ' | '.__('Available balance').': '.$balance;
                     } catch (AuthorizationException|HttpException) {
-                        continue;
+                        // Balance visibility is optional; the account remains eligible as a source.
                     }
                 } catch (AuthorizationException|HttpException) {
                     continue;
@@ -203,7 +217,9 @@ class VendorPaymentResource extends Resource
                     return MoneyFormatter::format($amounts['allocated']).' | '.__('Available advance').': '.MoneyFormatter::format($amounts['unallocated']);
                 }),
             TextEntry::make('source')->label(__('Treasury source account'))->state(fn (VendorPayment $record): string => self::sourceSummary($record)),
-            TextEntry::make('settlement')->label(__('Treasury settlement'))->state(fn (VendorPayment $record): string => $record->treasury_account_id === null ? __('Legacy / unlinked') : __('Treasury-backed')),
+            TextEntry::make('settlement')->label(__('Treasury settlement'))->state(fn (VendorPayment $record): string => self::isExternalSettlement($record)
+                ? __('vendor_payments.external_settlement')
+                : ($record->treasury_account_id === null ? __('Legacy / unlinked') : __('Treasury-backed'))),
             TextEntry::make('movement')->label(__('Treasury movement'))->state(fn (VendorPayment $record): string => self::movementSummary($record)),
             TextEntry::make('recovery_reference')->label(__('Verified recovery reference'))->placeholder('—'),
             TextEntry::make('reversal_reason')->label(__('Recovery reason'))->placeholder('—'),
@@ -226,7 +242,8 @@ class VendorPaymentResource extends Resource
         try {
             $operation = app(VendorPaymentTreasury::class)->movement(auth()->user(), $record);
             if ($operation === null) {
-                return $record->treasury_account_id === null ? __('Legacy / unlinked') : __('Not posted');
+                return self::isExternalSettlement($record) ? __('vendor_payments.external_settlement')
+                    : ($record->treasury_account_id === null ? __('Legacy / unlinked') : __('Not posted'));
             }
             $account = RequestDisplayData::remember('supplier.payment-source-account.'.$operation->account_id,
                 fn (): TreasuryAccount => TreasuryAccount::findOrFail($operation->account_id));
@@ -243,7 +260,7 @@ class VendorPaymentResource extends Resource
     public static function sourceSummary(VendorPayment $record): string
     {
         if ($record->treasury_account_id === null) {
-            return __('Legacy / unlinked');
+            return self::isExternalSettlement($record) ? __('vendor_payments.external_settlement') : __('Legacy / unlinked');
         }
         try {
             $account = RequestDisplayData::remember('supplier.payment-source-account.'.$record->treasury_account_id,
@@ -264,6 +281,13 @@ class VendorPaymentResource extends Resource
         }
     }
 
+    private static function isExternalSettlement(VendorPayment $record): bool
+    {
+        return $record->treasury_account_id === null
+            && $record->paymentMethod?->type !== null
+            && $record->paymentMethod->type !== 'cash';
+    }
+
     public static function table(Table $table): Table
     {
         return $table->modifyQueryUsing(fn (Builder $query): Builder => $query->withSum([
@@ -281,7 +305,9 @@ class VendorPaymentResource extends Resource
                 ->state(fn (VendorPayment $record): string => $record->status === 'posted' && $record->voided_at === null
                     ? (string) BigDecimal::of($record->amount)->minus($record->allocated_amount ?? '0')->toScale(4) : '0.0000'),
             TextColumn::make('status')->label(__('Status'))->badge(),
-            TextColumn::make('settlement')->label(__('Treasury settlement'))->state(fn (VendorPayment $record): string => $record->treasury_account_id === null ? __('Legacy / unlinked') : __('Treasury-backed')),
+            TextColumn::make('settlement')->label(__('Treasury settlement'))->state(fn (VendorPayment $record): string => self::isExternalSettlement($record)
+                ? __('vendor_payments.external_settlement')
+                : ($record->treasury_account_id === null ? __('Legacy / unlinked') : __('Treasury-backed'))),
         ])->filters([
             SelectFilter::make('status')->label(__('Status'))->options(['draft' => __('Draft'), 'posted' => __('Posted'), 'void' => __('Reversed')]),
             SelectFilter::make('supplier_id')->label(__('Supplier'))->relationship('supplier', 'name')->searchable(),

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Filament\Pages;
 
+use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Services\InventoryAccess;
@@ -173,10 +174,14 @@ class ProductInventory extends Page
             ->schema([
                 Hidden::make('uuid')->required(),
                 Text::make(fn (): string => $this->selectedVariant()->displayName().' · '.$this->selectedVariant()->location_name),
-                TextInput::make('observed_on_hand')->label(__('Current on hand'))->disabled()->dehydrated(),
-                TextInput::make('observed_reserved')->label(__('Current reserved'))->disabled()->dehydrated(),
-                Text::make(fn (): string => __('Current available').': '.$this->selectedVariant()->quantity_available),
-                TextInput::make('physical_quantity')->label(__('New physical quantity'))->required()->regex('/^\d{1,14}(?:\.\d{1,4})?$/D')->live(debounce: 300),
+                TextInput::make('observed_on_hand')->label(__('Current on hand'))->disabled()->dehydrated()
+                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
+                TextInput::make('observed_reserved')->label(__('Current reserved'))->disabled()->dehydrated()
+                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
+                Text::make(fn (): string => __('Current available').': '.QuantityFormatter::format($this->selectedVariant()->quantity_available)),
+                TextInput::make('physical_quantity')->label(__('New physical quantity'))->required()
+                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
+                    ->regex('/^\d{1,14}(?:\.\d{1,4})?$/D')->live(debounce: 300),
                 Text::make(function (Get $get): string {
                     $physical = (string) $get('physical_quantity');
 
@@ -203,7 +208,9 @@ class ProductInventory extends Page
                 return ['threshold' => $v->reorder_threshold, 'days' => $v->dead_stock_days];
             })
             ->schema([
-                TextInput::make('threshold')->label(__('Reorder threshold'))->helperText(__('Leave empty to disable low-stock alerts for this variant and location.'))->regex('/^\d{1,14}(?:\.\d{1,4})?$/D'),
+                TextInput::make('threshold')->label(__('Reorder threshold'))->helperText(__('Leave empty to disable low-stock alerts for this variant and location.'))
+                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
+                    ->regex('/^\d{1,14}(?:\.\d{1,4})?$/D'),
                 TextInput::make('days')->label(__('Dead stock period (days)'))->required()->integer()->minValue(1)->maxValue(3650),
             ])->action(function (array $data): void {
                 $v = $this->selectedVariant();

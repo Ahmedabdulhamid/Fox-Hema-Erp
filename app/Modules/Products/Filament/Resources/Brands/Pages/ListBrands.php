@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Brands\Pages;
 
+use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\Resources\Brands\BrandResource;
 use Filament\Actions\CreateAction;
 use Filament\Resources\Pages\ListRecords;
@@ -14,6 +15,7 @@ class ListBrands extends ListRecords
     {
         return [
             CreateAction::make(),
+            ...MasterDataActions::headerActions('brands'),
         ];
     }
 }

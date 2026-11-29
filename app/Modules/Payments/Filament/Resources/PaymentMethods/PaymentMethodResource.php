@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Filament\Resources\PaymentMethods;
 
+use App\Models\MoneyFormatter;
 use App\Modules\Payments\Filament\PaymentMethodMutation;
 use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\Payments\Services\PaymentMethods;
@@ -17,6 +18,8 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Grid;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
@@ -79,6 +82,12 @@ class PaymentMethodResource extends Resource
             Toggle::make('available_in_pos')->label(__('payment_methods.fields.available_in_pos'))
                 ->helperText(__('payment_methods.available_in_pos_help'))->default(true),
             Toggle::make('requires_reference')->label(__('payment_methods.fields.requires_reference'))->default(false),
+            Toggle::make('surcharge_enabled')->label(__('payment_methods.fields.surcharge_enabled'))->default(false)->live(),
+            Select::make('surcharge_type')->label(__('payment_methods.fields.surcharge_type'))
+                ->options(['fixed' => __('payment_methods.surcharge_types.fixed'), 'percentage' => __('payment_methods.surcharge_types.percentage')])
+                ->visible(fn ($get): bool => (bool) $get('surcharge_enabled')),
+            TextInput::make('surcharge_value')->label(__('payment_methods.fields.surcharge_value'))->numeric()->minValue(0)->default(0)
+                ->visible(fn ($get): bool => (bool) $get('surcharge_enabled')),
             TextInput::make('sort_order')->label(__('payment_methods.fields.sort_order'))->validationAttribute(__('payment_methods.fields.sort_order'))
                 ->integer()->minValue(0)->maxValue(4294967295)->default(0)->required(),
         ]);
@@ -87,16 +96,45 @@ class PaymentMethodResource extends Resource
     public static function infolist(Schema $schema): Schema
     {
         return $schema->components([
-            TextEntry::make('code')->label(__('payment_methods.fields.code'))->copyable(),
-            TextEntry::make('name')->label(__('payment_methods.fields.name')),
-            TextEntry::make('type')->label(__('payment_methods.fields.type'))->formatStateUsing(fn (string $state): string => __('payment_methods.types.'.$state)),
-            TextEntry::make('is_active')->label(__('payment_methods.fields.is_active'))->badge()
-                ->formatStateUsing(fn (bool $state): string => __('payment_methods.status.'.($state ? 'active' : 'inactive'))),
-            TextEntry::make('available_in_pos')->label(__('payment_methods.fields.available_in_pos'))
-                ->formatStateUsing(fn (bool $state): string => __($state ? 'payment_methods.yes' : 'payment_methods.no')),
-            TextEntry::make('requires_reference')->label(__('payment_methods.fields.requires_reference'))
-                ->formatStateUsing(fn (bool $state): string => __('payment_methods.'.($state ? 'yes' : 'no'))),
-            TextEntry::make('sort_order')->label(__('payment_methods.fields.sort_order')),
+            Grid::make(['default' => 1, 'lg' => 3])->columnSpanFull()->schema([
+                Section::make(__('payment_methods.detail.overview'))->icon('heroicon-o-identification')->columns(2)
+                    ->columnSpan(['default' => 1, 'lg' => 2])->extraAttributes(['class' => 'fox-payment-method-overview'])->schema([
+                        TextEntry::make('code')->label(__('payment_methods.fields.code'))->copyable(),
+                        TextEntry::make('type')->label(__('payment_methods.fields.type'))
+                            ->formatStateUsing(fn (string $state): string => __('payment_methods.types.'.$state)),
+                        TextEntry::make('is_active')->label(__('payment_methods.fields.is_active'))->badge()
+                            ->color(fn (bool $state): string => $state ? 'success' : 'gray')
+                            ->formatStateUsing(fn (bool $state): string => __('payment_methods.status.'.($state ? 'active' : 'inactive'))),
+                        TextEntry::make('sort_order')->label(__('payment_methods.fields.sort_order')),
+                    ]),
+                Section::make(__('payment_methods.detail.availability'))->icon('heroicon-o-device-phone-mobile')
+                    ->extraAttributes(['class' => 'fox-payment-method-availability'])->schema([
+                        TextEntry::make('available_in_pos')->label(__('payment_methods.fields.available_in_pos'))->badge()
+                            ->color(fn (bool $state): string => $state ? 'success' : 'gray')
+                            ->formatStateUsing(fn (bool $state): string => __('payment_methods.'.($state ? 'yes' : 'no'))),
+                        TextEntry::make('requires_reference')->label(__('payment_methods.fields.requires_reference'))->badge()
+                            ->color(fn (bool $state): string => $state ? 'warning' : 'gray')
+                            ->formatStateUsing(fn (bool $state): string => __('payment_methods.'.($state ? 'yes' : 'no'))),
+                    ]),
+                Section::make(__('payment_methods.detail.surcharge'))->icon('heroicon-o-receipt-percent')->columns(['default' => 1, 'sm' => 3])
+                    ->columnSpanFull()->extraAttributes(['class' => 'fox-payment-method-surcharge'])->schema([
+                        TextEntry::make('surcharge_enabled')->label(__('payment_methods.fields.surcharge_enabled'))->badge()
+                            ->color(fn (bool $state): string => $state ? 'warning' : 'gray')
+                            ->formatStateUsing(fn (bool $state): string => __('payment_methods.'.($state ? 'yes' : 'no'))),
+                        TextEntry::make('surcharge_type')->label(__('payment_methods.fields.surcharge_type'))
+                            ->formatStateUsing(fn (?string $state): string => $state === null ? '—' : __('payment_methods.surcharge_types.'.$state)),
+                        TextEntry::make('surcharge_value')->label(__('payment_methods.fields.surcharge_value'))
+                            ->formatStateUsing(function ($state, PaymentMethod $record): string {
+                                if (! $record->surcharge_enabled) {
+                                    return '—';
+                                }
+
+                                return $record->surcharge_type === 'fixed'
+                                    ? MoneyFormatter::format((string) $state)
+                                    : rtrim(rtrim((string) $state, '0'), '.').'%';
+                            })->extraAttributes(['class' => 'fox-numeric']),
+                    ]),
+            ]),
         ]);
     }
 

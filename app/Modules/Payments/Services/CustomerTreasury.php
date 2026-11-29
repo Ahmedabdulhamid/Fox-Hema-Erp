@@ -20,18 +20,24 @@ class CustomerTreasury
         return PaymentMethod::query()->where('is_active', true)->whereIn('type', self::METHOD_TYPES)->orderBy('sort_order')->orderBy('id');
     }
 
-    public function account(User $actor, int $id, int $location, int $methodId, ?string $reference, bool $posting = false, bool $historicalMethod = false): TreasuryAccount
+    /** @return list<string> */
+    public function compatibleAccountTypes(PaymentMethod $method): array
     {
-        $method = app(PaymentMethods::class)->resolve($methodId, $reference, $historicalMethod);
-        $account = TreasuryAccount::whereKey($id)->lockForUpdate()->firstOrFail();
-        app(TreasuryAccess::class)->operation($actor, $posting ? TreasuryPermissions::POST : TreasuryPermissions::CREATE, $account->location_id);
-        $accountTypes = match ($method->type) {
+        return match ($method->type) {
             'cash' => ['branch_cashbox', 'location_cashbox'],
             'bank_transfer' => ['bank'],
             'card' => ['bank', 'provider_settlement'],
             'wallet', 'other' => ['provider_settlement'],
             default => [],
         };
+    }
+
+    public function account(User $actor, int $id, int $location, int $methodId, ?string $reference, bool $posting = false, bool $historicalMethod = false): TreasuryAccount
+    {
+        $method = app(PaymentMethods::class)->resolve($methodId, $reference, $historicalMethod);
+        $account = TreasuryAccount::whereKey($id)->lockForUpdate()->firstOrFail();
+        app(TreasuryAccess::class)->operation($actor, $posting ? TreasuryPermissions::POST : TreasuryPermissions::CREATE, $account->location_id);
+        $accountTypes = $this->compatibleAccountTypes($method);
         if (! $account->is_active || $account->currency !== 'EGP' || (int) $account->location_id !== $location
             || $account->ownership !== 'location' || ! in_array($account->type, $accountTypes, true)) {
             app(CustomerAccess::class)->invalid('treasury_account_id', 'Choose an active account in the customer branch matching the payment method.');

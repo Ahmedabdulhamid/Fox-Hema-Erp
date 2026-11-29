@@ -2,10 +2,13 @@
 
 use App\Http\Controllers\DownloadBackupArchiveController;
 use App\Http\Controllers\LocaleController;
+use App\Http\Controllers\MasterDataDownloadController;
+use App\Http\Controllers\MasterDataRetryController;
 use App\Http\Controllers\PosOfflineShellController;
 use App\Http\Controllers\PosOfflineSyncController;
 use App\Http\Controllers\ProductExportDownloadController;
 use App\Http\Controllers\ProductImportDownloadController;
+use App\Http\Controllers\PurchaseOrderExcelDownloadController;
 use App\Http\Controllers\SalesCreditNotePdfController;
 use App\Http\Controllers\SalesInvoicePdfController;
 use App\Http\Controllers\VariantBarcodeLabelController;
@@ -22,6 +25,20 @@ Route::get('/product-exports/{token}', ProductExportDownloadController::class)
 Route::get('/product-imports/{kind}/{uuid?}', ProductImportDownloadController::class)
     ->middleware(['auth', EnforceAccountSecurity::class, 'throttle:30,1'])
     ->whereIn('kind', ['template', 'example', 'source', 'errors'])->whereUuid('uuid')->name('products.import.download');
+
+Route::get('/master-data/{resource}/{kind}/{uuid?}', MasterDataDownloadController::class)
+    ->middleware(['auth', EnforceAccountSecurity::class, 'throttle:30,1'])
+    ->whereIn('resource', ['brands', 'categories', 'sizes', 'colors', 'suppliers', 'taxes', 'discounts'])
+    ->whereIn('kind', ['template', 'import', 'export', 'errors'])
+    ->whereUuid('uuid')->name('master-data.download');
+
+Route::post('/master-data/retry/{uuid}', MasterDataRetryController::class)
+    ->middleware(['auth', EnforceAccountSecurity::class, 'throttle:10,1'])
+    ->whereUuid('uuid')->name('master-data.retry');
+
+Route::get('/purchasing/purchase-orders/excel/{kind}/{uuid?}', PurchaseOrderExcelDownloadController::class)
+    ->middleware(['auth', EnforceAccountSecurity::class, 'throttle:30,1'])
+    ->whereIn('kind', ['template', 'export'])->whereUuid('uuid')->name('purchase-orders.excel.download');
 
 Route::get('/backups/{uuid}/download', DownloadBackupArchiveController::class)
     ->middleware(['auth', EnforceAccountSecurity::class])->whereUuid('uuid')->name('backups.download');

@@ -15,8 +15,11 @@ use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
+use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Grid;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\TernaryFilter;
@@ -107,25 +110,56 @@ class PosDeviceResource extends Resource
     public static function infolist(Schema $schema): Schema
     {
         return $schema->components([
-            TextEntry::make('device_code')->label(__('pos.fields.device_code')),
-            TextEntry::make('name')->label(__('pos.fields.name')),
-            TextEntry::make('location.name')->label(__('pos.fields.branch')),
-            TextEntry::make('registeredBy.name')->label(__('pos.fields.registered_by')),
-            TextEntry::make('registered_at')->label(__('pos.fields.registered_at'))->dateTime(),
-            TextEntry::make('last_seen_at')->label(__('pos.fields.last_seen_at'))->dateTime(),
-            TextEntry::make('revoked_at')->label(__('pos.fields.revoked_at'))->dateTime(),
-            TextEntry::make('sessions_count')->label(__('pos.fields.shift_count')),
-            TextEntry::make('payment_configurations')
-                ->label(__('pos.device_payment_methods'))
-                ->state(fn (PosDevice $record): string => collect(app(PosReadModels::class)
-                    ->paymentMethodConfigurations(auth()->user(), (int) $record->id))
-                    ->map(fn (array $configuration): string => $configuration['name']
-                        .($configuration['account_name'] === null ? '' : ' - '.$configuration['account_name'])
-                        .' ('.__($configuration['active'] ? 'pos.status.active' : 'pos.status.inactive').')')
-                    ->implode(', '))
-                ->placeholder('—'),
-            TextEntry::make('is_active')->label(__('pos.fields.active'))->badge(),
-        ]);
+            Grid::make(['default' => 1, 'lg' => 2])->columnSpanFull()->schema([
+                Section::make(__('pos.sections.device_information'))
+                    ->icon('heroicon-o-device-tablet')
+                    ->columns(['default' => 1, 'sm' => 2])
+                    ->schema([
+                        TextEntry::make('name')->label(__('pos.fields.name'))->weight('bold'),
+                        TextEntry::make('device_code')->label(__('pos.fields.device_code'))->copyable(),
+                        TextEntry::make('location.name')->label(__('pos.fields.branch')),
+                        TextEntry::make('is_active')
+                            ->label(__('pos.fields.active'))
+                            ->badge()
+                            ->formatStateUsing(fn (bool $state): string => __($state ? 'pos.status.active' : 'pos.status.inactive'))
+                            ->color(fn (bool $state): string => $state ? 'success' : 'gray'),
+                        TextEntry::make('sessions_count')
+                            ->label(__('pos.fields.shift_count'))
+                            ->badge()
+                            ->color('primary'),
+                    ]),
+                Section::make(__('pos.sections.device_registration'))
+                    ->icon('heroicon-o-clock')
+                    ->columns(['default' => 1, 'sm' => 2])
+                    ->schema([
+                        TextEntry::make('registeredBy.name')->label(__('pos.fields.registered_by'))->placeholder('—'),
+                        TextEntry::make('registered_at')->label(__('pos.fields.registered_at'))->dateTime()->placeholder('—'),
+                        TextEntry::make('last_seen_at')->label(__('pos.fields.last_seen_at'))->dateTime()->placeholder('—'),
+                        TextEntry::make('revoked_at')->label(__('pos.fields.revoked_at'))->dateTime()->placeholder('—'),
+                    ]),
+            ]),
+            Section::make(__('pos.sections.device_payment_methods'))
+                ->icon('heroicon-o-credit-card')
+                ->columnSpanFull()
+                ->schema([
+                    RepeatableEntry::make('payment_configurations')
+                        ->hiddenLabel()
+                        ->extraAttributes(['class' => 'fox-pos-device-payment-method-list'])
+                        ->placeholder('—')
+                        ->state(fn (PosDevice $record): array => app(PosReadModels::class)
+                            ->paymentMethodConfigurations(auth()->user(), (int) $record->id))
+                        ->columns(['default' => 1, 'sm' => 2])
+                        ->schema([
+                            TextEntry::make('name')->label(__('pos.fields.payment_method'))->weight('semibold'),
+                            TextEntry::make('account_name')->label(__('pos.fields.treasury_account'))->placeholder('—'),
+                            TextEntry::make('active')
+                                ->label(__('pos.fields.active'))
+                                ->badge()
+                                ->formatStateUsing(fn (bool $state): string => __($state ? 'pos.status.active' : 'pos.status.inactive'))
+                                ->color(fn (bool $state): string => $state ? 'success' : 'gray'),
+                        ]),
+                ]),
+        ])->columns(1);
     }
 
     public static function table(Table $table): Table

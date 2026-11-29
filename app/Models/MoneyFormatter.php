@@ -3,7 +3,6 @@
 namespace App\Models;
 
 use Brick\Math\BigDecimal;
-use Brick\Math\RoundingMode;
 
 class MoneyFormatter
 {
@@ -19,7 +18,13 @@ class MoneyFormatter
             return "\u{2014}";
         }
 
-        return self::group((string) BigDecimal::of($value)->toScale(2, RoundingMode::HalfUp));
+        $formatted = QuantityFormatter::format((string) BigDecimal::of($value));
+        if (! str_contains($formatted, '.')) {
+            return $formatted;
+        }
+        [$integer, $fraction] = explode('.', $formatted, 2);
+
+        return $integer.'.'.str_pad($fraction, 2, '0');
     }
 
     /** Unit prices and valuation costs retain financially significant sub-cent precision. */
@@ -28,15 +33,7 @@ class MoneyFormatter
         if ($value === null || $value === '') {
             return "\u{2014}";
         }
-        $decimal = BigDecimal::of($value)->strippedOfTrailingZeros();
 
-        return $currency.' '.self::group((string) $decimal->toScale(max(2, $decimal->getScale())));
-    }
-
-    private static function group(string $decimal): string
-    {
-        [$integer, $fraction] = explode('.', $decimal);
-
-        return preg_replace('/\B(?=(\d{3})+(?!\d))/', ',', $integer).'.'.$fraction;
+        return $currency.' '.self::amount($value);
     }
 }

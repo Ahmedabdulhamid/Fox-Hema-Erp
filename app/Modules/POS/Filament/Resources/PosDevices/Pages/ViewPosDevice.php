@@ -2,11 +2,11 @@
 
 namespace App\Modules\POS\Filament\Resources\PosDevices\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\POS\Filament\Resources\PosDevicePaymentMethods\PosDevicePaymentMethodResource;
 use App\Modules\POS\Filament\Resources\PosDevices\PosDeviceResource;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewPosDevice extends ViewRecord
 {

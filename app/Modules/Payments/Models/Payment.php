@@ -30,7 +30,7 @@ class Payment extends Model
 
     protected function casts(): array
     {
-        return ['amount' => 'decimal:4', 'paid_at' => 'immutable_datetime', 'posted_at' => 'immutable_datetime', 'payment_date' => 'immutable_date'];
+        return ['amount' => 'decimal:4', 'base_amount' => 'decimal:4', 'surcharge_amount' => 'decimal:4', 'surcharge_value' => 'decimal:4', 'paid_at' => 'immutable_datetime', 'posted_at' => 'immutable_datetime', 'payment_date' => 'immutable_date'];
     }
 
     public function isSettlementReceipt(): bool

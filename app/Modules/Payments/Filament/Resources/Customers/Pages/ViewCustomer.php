@@ -2,12 +2,12 @@
 
 namespace App\Modules\Payments\Filament\Resources\Customers\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Payments\Filament\CustomerSettlementActions;
 use App\Modules\Payments\Filament\Pages\CustomerPaymentHistory;
 use App\Modules\Payments\Filament\Resources\Customers\CustomerResource;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewCustomer extends ViewRecord
 {

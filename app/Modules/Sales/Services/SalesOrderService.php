@@ -146,7 +146,8 @@ class SalesOrderService
         $data['ordered_at'] = $order->ordered_at?->format('Y-m-d H:i:s');
         $data['items'] = $items->map(fn (SalesOrderItem $item): array => ['product_id' => $item->variant?->product_id,
             'tax_ids' => array_column($item->commercial_snapshot['taxes'] ?? [], 'id'),
-            'discount_id' => $item->commercial_snapshot['discount']['id'] ?? null]
+            'discount_id' => $item->commercial_snapshot['discount']['id'] ?? null,
+            'order_discount_amount' => $item->commercial_snapshot['order_discount_amount'] ?? '0.0000']
             + Arr::only($item->toArray(), ['id', 'variant_id', 'description', 'quantity', 'unit_price', 'discount_amount', 'tax_amount', 'notes']))->all();
         [, $lines] = $this->prepare($actor, $data);
         foreach (array_values($lines) as $index => $line) {

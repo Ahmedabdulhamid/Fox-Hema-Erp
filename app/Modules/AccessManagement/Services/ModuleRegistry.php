@@ -75,7 +75,7 @@ class ModuleRegistry
                     $ids = $permissions->filter(function (Permission $permission) use ($module): bool {
                         if ($module->code === 'access_management') {
                             return in_array(str($permission->name)->before('.')->toString(), [
-                                'users', 'roles', 'permissions', 'locations', 'sessions', 'auth_events', 'modules',
+                                'users', 'roles', 'permissions', 'locations', 'sessions', 'auth_events', 'modules', 'settings',
                             ], true);
                         }
 

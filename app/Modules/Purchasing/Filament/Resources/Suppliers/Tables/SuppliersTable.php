@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\Suppliers\Tables;
 
+use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Services\SupplierService;
 use Filament\Actions\Action;
@@ -30,7 +31,7 @@ class SuppliersTable
         ])->filters([TernaryFilter::make('is_active')->label(__('Active'))])
             ->defaultSort('name')->paginationPageOptions([25, 50, 100])
             ->recordAction(null)->recordActions([ViewAction::make(), EditAction::make(), ...self::statusActions()])
-            ->toolbarActions([]);
+            ->toolbarActions(MasterDataActions::bulkActions('suppliers'));
     }
 
     /** @return list<Action> */

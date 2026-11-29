@@ -113,7 +113,8 @@ class SalesOrderForm
                                             $set('tax_ids', array_keys(self::taxOptions($get)));
                                         }),
                                 ]),
-                                TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Quantity'))->required()->default('1')->type('number')->step('0.0001')->inputMode('decimal')->live(onBlur: true)
+                                TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Quantity'))->required()->default('1')->type('number')->step('0.0001')->inputMode('decimal')
+                                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))->live(onBlur: true)
                                     ->partiallyRenderComponentsAfterStateUpdated(['discount_amount', 'tax_amount', 'subtotal', 'line_total', 'line-profitability', '../../order-summary'])
                                     ->extraInputAttributes(fn (Get $get): array => ['min' => '0.0001', 'max' => $get('available_quantity') ?? '0.0000'])
                                     ->hint(fn (Get $get): string => __('Available').': '.QuantityFormatter::format($get('available_quantity') ?? '0.0000')),

@@ -113,7 +113,7 @@ class ErpSetupAccessTest extends TestCase
         $this->mock(ModuleDiscovery::class)->shouldReceive('modules')->andReturn(['access_management' => 'AccessManagement']);
         app(ModuleRegistry::class)->register();
         $this->assertSame(['access_management'], Module::pluck('code')->all());
-        $this->assertDatabaseCount('permissions', 19);
+        $this->assertDatabaseCount('permissions', 20);
     }
 
     public function test_all_module_migrations_are_discovered_and_prerequisites_run_first(): void

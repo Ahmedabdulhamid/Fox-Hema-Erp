@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Brands\Tables;
 
+use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Services\ProductCatalogManager;
 use Filament\Actions\DeleteAction;
@@ -21,6 +22,7 @@ class BrandsTable
             IconColumn::make('is_active')->label(__('Active'))->boolean(),
             TextColumn::make('products_count')->label(__('Products'))->counts('products')])->filters([TernaryFilter::make('is_active')->label(__('Active'))])->defaultSort('name')->recordActions([
                 ViewAction::make(), EditAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record))),
-            ]);
+            ])
+            ->toolbarActions(MasterDataActions::bulkActions('brands'));
     }
 }

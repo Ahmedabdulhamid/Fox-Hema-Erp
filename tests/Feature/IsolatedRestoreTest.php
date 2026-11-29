@@ -391,6 +391,7 @@ class IsolatedRestoreTest extends TestCase
         $first = $service->request($actor, $backup->uuid, $request);
         $this->assertSame($first->id, $service->request($actor, $backup->uuid, $request)->id);
         Queue::assertPushed(VerifyIsolatedRestore::class, 1);
+        Livewire::test(RestoreCenter::class)->assertSeeHtml('wire:poll.15s.visible');
         $this->expectExceptionMessage('lease_busy');
         $service->request($actor, $backup->uuid, (string) Str::uuid());
     }
@@ -477,6 +478,7 @@ class IsolatedRestoreTest extends TestCase
         foreach (['en', 'ar'] as $locale) {
             app()->setLocale($locale);
             Livewire::test(RestoreCenter::class)->assertOk()->assertSee(__('backup_restore.restore_center'))->assertSee(__('backup_restore.recovery.disabled'))
+                ->assertDontSeeHtml('wire:poll.15s.visible')
                 ->call('requestVerification')->assertSet('failure', 'restore_disabled');
         }
         $denied = User::factory()->create();

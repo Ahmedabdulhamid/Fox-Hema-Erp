@@ -19,6 +19,7 @@ use App\Modules\InventoryCosting\Models\InventoryStandardCost;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\StockTransfer\Filament\Resources\StockTransfers\Pages\EditStockTransfer;
 use App\Modules\StockTransfer\Models\StockTransfer;
 use App\Modules\StockTransfer\Models\StockTransferReceipt;
 use App\Modules\StockTransfer\Models\StockTransferReceiptItem;
@@ -26,6 +27,7 @@ use App\Modules\StockTransfer\Services\StockTransferPermissions;
 use App\Modules\StockTransfer\Services\StockTransferService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Concerns\InventoryTestSetup;
 use Tests\TestCase;
@@ -52,6 +54,19 @@ class StockTransferWorkflowTest extends TestCase
     }
 
     protected Location $warehouse;
+
+    public function test_editing_a_saved_transfer_hydrates_its_quantity_field(): void
+    {
+        $this->postPurchase($this->variant, $this->warehouse, '10.0000', 'edit-transfer-quantity');
+        $transfer = app(StockTransferService::class)->createDraft($this->actor, [
+            'from_location_id' => $this->warehouse->id,
+            'to_location_id' => $this->location->id,
+            'items' => [['variant_id' => $this->variant->id, 'requested_quantity' => '10.0000']],
+        ]);
+
+        Livewire::test(EditStockTransfer::class, ['record' => $transfer->getRouteKey()])
+            ->assertSuccessful();
+    }
 
     public function test_warehouse_branch_and_branch_branch_transfers_post_each_movement_once(): void
     {

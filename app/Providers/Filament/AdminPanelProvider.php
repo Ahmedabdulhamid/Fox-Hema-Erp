@@ -14,10 +14,12 @@ use App\Modules\AccessManagement\Http\Middleware\ResetLocationPermissionContext;
 use App\Modules\AccessManagement\Http\Middleware\SetLocationPermissionContext;
 use App\Modules\Inventory\Filament\Pages\InventoryOverview;
 use App\Modules\Inventory\Filament\Pages\ProductInventory;
+use App\Modules\POS\Filament\Pages\PosStockExplorer;
 use App\Modules\POS\Filament\Pages\PosTerminal;
 use App\Modules\Sales\Filament\Pages\Profitability;
 use App\Modules\Treasury\Filament\Pages\TreasuryDashboard;
 use App\Modules\Treasury\Filament\Pages\TreasuryHistory;
+use App\Services\AppearanceSettings;
 use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -27,6 +29,7 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
+use Filament\Support\Facades\FilamentAsset;
 use Filament\Tables\Columns\TextColumn;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -41,6 +44,14 @@ class AdminPanelProvider extends PanelProvider
 {
     public function boot(): void
     {
+        if (! config('filament.broadcasting.echo')) {
+            foreach (FilamentAsset::getScripts(['filament/filament']) as $asset) {
+                if ($asset->getId() === 'echo') {
+                    $asset->loadedOnRequest();
+                }
+            }
+        }
+
         foreach ([TextColumn::class, TextEntry::class] as $component) {
             $component::configureUsing(function (TextColumn|TextEntry $field): void {
                 $name = last(explode('.', $field->getName()));
@@ -78,29 +89,48 @@ class AdminPanelProvider extends PanelProvider
 
     public function panel(Panel $panel): Panel
     {
+        $appearance = app(AppearanceSettings::class);
+        $settings = $appearance->get();
+
         return $panel
             ->default()
             ->id('admin')
             ->path('admin')
-            ->brandName('Fox & Hema POS')
-            ->brandLogo(fn () => view('components.brand-logo'))
-            ->favicon(asset('images/fox-hema-icon.svg'))
-            ->darkModeBrandLogo(fn () => view('components.brand-logo'))
+            ->brandName($settings['application_name'])
+            ->brandLogo(fn () => view('components.brand-image', ['url' => $appearance->logoUrl(), 'name' => $settings['application_name']]))
+            ->favicon($appearance->faviconUrl())
+            ->darkModeBrandLogo(fn () => view('components.brand-image', ['url' => $appearance->logoUrl(true), 'name' => $settings['application_name']]))
             ->darkMode()
             ->themeSwitcher()
-            ->brandLogoHeight('3rem')
+            ->brandLogoHeight($settings['logo_height'].'px')
             ->sidebarWidth('15rem')
             ->viteTheme('resources/css/filament/admin/theme.css')
             ->defaultThemeMode(ThemeMode::Light)
+            ->broadcasting((bool) config('filament.broadcasting.echo'))
             ->login(Login::class)
             ->renderHook(PanelsRenderHook::TOPBAR_END, fn () => view('components.language-switcher'))
             ->renderHook(PanelsRenderHook::TOPBAR_END, fn () => view('components.topbar-user'))
             ->renderHook(PanelsRenderHook::SIMPLE_LAYOUT_START, fn () => view('components.language-switcher'))
+            ->renderHook(PanelsRenderHook::HEAD_END, fn () => view('components.appearance-style', [
+                'light' => $appearance->cssVariables(),
+                'dark' => $appearance->cssVariables(true),
+                'posLight' => $appearance->posCssVariables(),
+                'posDark' => $appearance->posCssVariables(true),
+                'loginBackgroundColor' => $settings['login_background_color'],
+                'loginBackgroundUrl' => $appearance->loginBackgroundUrl(),
+                'loginCardColor' => $settings['login_card_color'],
+                'loginPrimaryColor' => $settings['login_primary_color'],
+                'loginPrimaryHoverColor' => $settings['login_primary_hover_color'],
+                'loginInputBorderColor' => $settings['login_input_border_color'],
+                'loginInputFocusColor' => $settings['login_input_focus_color'],
+            ]))
+            ->renderHook(PanelsRenderHook::HEAD_END, fn () => view('components.admin-module-styles'))
+            ->renderHook(PanelsRenderHook::SCRIPTS_AFTER, fn () => view('components.admin-ui-scripts'))
             ->profile(Profile::class, isSimple: false)
             ->passwordReset()
             ->colors([
-                'primary' => array_replace(Color::hex('#13b8a6'), [
-                    600 => Color::convertToOklch('#13b8a6'),
+                'primary' => array_replace(Color::hex($settings['primary_color']), [
+                    600 => Color::convertToOklch($settings['primary_color']),
                 ]),
                 'gray' => Color::Slate,
                 'info' => '#7864d9',
@@ -149,6 +179,7 @@ class AdminPanelProvider extends PanelProvider
                 InventoryOverview::class,
                 ProductInventory::class,
                 PosTerminal::class,
+                PosStockExplorer::class,
             ])
             ->discoverResources(in: app_path('Modules/Treasury/Filament/Resources'), for: 'App\Modules\Treasury\Filament\Resources')
             ->discoverResources(in: app_path('Modules/Payments/Filament/Resources'), for: 'App\Modules\Payments\Filament\Resources')

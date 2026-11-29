@@ -24,6 +24,7 @@ use App\Modules\Reporting\Services\StockTransferProjectionRecovery;
 use App\Modules\Reporting\Services\StockTransferReadReport;
 use App\Modules\Reporting\Services\StockTransferReportingAccess;
 use App\Modules\Reporting\Services\StockTransferReportingEvidence;
+use App\Modules\StockTransfer\Filament\Resources\StockTransfers\Pages\ListStockTransfers;
 use App\Modules\StockTransfer\Models\StockTransfer;
 use App\Modules\StockTransfer\Models\StockTransferItem;
 use App\Modules\StockTransfer\Models\StockTransferReceipt;
@@ -33,6 +34,7 @@ use App\Modules\StockTransfer\Models\StockTransferShipmentItem;
 use App\Modules\StockTransfer\Services\StockTransferPermissions;
 use App\Modules\StockTransfer\Services\StockTransferService;
 use Carbon\CarbonImmutable;
+use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Illuminate\Cache\Events\KeyWritten;
 use Illuminate\Database\DatabaseTransactionsManager;
@@ -292,6 +294,20 @@ class StockTransferReportingTest extends TestCase
         $this->assertSame('6.1234', $report['totals']['dispatch_line']['quantity']);
         $reader->revokePermissionTo(StockTransferReportingAccess::VIEW);
         $this->assertFalse(app(StockTransferReportingAccess::class)->allows($reader));
+    }
+
+    public function test_transfer_details_render_when_receipt_items_exist(): void
+    {
+        $transfer = $this->transfer('received');
+        $shipmentItem = $this->shipment($transfer);
+        $this->receipt($shipmentItem);
+
+        Livewire::test(ListStockTransfers::class)
+            ->callAction(TestAction::make('details')->table($transfer))
+            ->assertHasNoActionErrors()
+            ->assertSee($transfer->transfer_number)
+            ->assertSee($this->variant->product->name)
+            ->assertSee(__('Inventory movement history'));
     }
 
     public function test_revision_and_invalidation_roll_back_and_jobs_only_dispatch_after_commit(): void

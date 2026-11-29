@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages;
 
+use App\Modules\Purchasing\Filament\PurchaseOrderExcelActions;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
@@ -13,6 +14,6 @@ class ListPurchaseOrders extends ListRecords
 
     protected function getHeaderActions(): array
     {
-        return [CreateAction::make(), Action::make('priceHistory')->label(__('Supplier purchase-price history'))->url(PurchaseOrderResource::getUrl('history'))];
+        return [CreateAction::make(), ...PurchaseOrderExcelActions::headerActions(), Action::make('priceHistory')->label(__('Supplier purchase-price history'))->url(PurchaseOrderResource::getUrl('history'))];
     }
 }

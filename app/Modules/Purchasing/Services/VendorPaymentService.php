@@ -34,7 +34,7 @@ class VendorPaymentService
         private readonly VendorPaymentAccess $access,
     ) {}
 
-    /** @param array{supplier_id: int, location_id: int, payment_method_id: int, treasury_account_id: int, payment_date: string, amount: string|int, currency?: string, external_reference?: ?string, notes?: ?string} $data */
+    /** @param array{supplier_id: int, location_id: int, payment_method_id: int, treasury_account_id?: ?int, payment_date: string, amount: string|int, currency?: string, external_reference?: ?string, notes?: ?string} $data */
     public function createDraft(User $actor, array $data, string $operationKey): VendorPayment
     {
         return DB::transaction(function () use ($actor, $data, $operationKey): VendorPayment {
@@ -44,20 +44,32 @@ class VendorPaymentService
             if (array_diff(array_keys($data), $allowed) !== []) {
                 $this->invalid('payment', 'Unsupported or protected payment fields.');
             }
-            $data = array_replace(['currency' => 'EGP', 'external_reference' => null, 'notes' => null], $data);
+            $data = array_replace(['currency' => 'EGP', 'external_reference' => null, 'notes' => null, 'treasury_account_id' => null], $data);
+            if ($data['treasury_account_id'] === '') {
+                $data['treasury_account_id'] = null;
+            }
             Validator::make($data, [
                 'supplier_id' => ['required', 'integer'], 'location_id' => ['required', 'integer'],
                 'payment_method_id' => ['required', 'integer'], 'payment_date' => ['required', 'date_format:Y-m-d'],
-                'treasury_account_id' => ['required', 'integer', 'min:1'],
+                'treasury_account_id' => ['nullable', 'integer', 'min:1'],
                 'currency' => ['required', 'string'], 'external_reference' => ['nullable', 'string', 'max:255'],
                 'notes' => ['nullable', 'string', 'max:16000'],
             ])->validate();
-            foreach (['supplier_id', 'location_id', 'payment_method_id', 'treasury_account_id'] as $field) {
+            foreach (['supplier_id', 'location_id', 'payment_method_id'] as $field) {
                 $data[$field] = (int) $data[$field];
+            }
+            if ($data['treasury_account_id'] !== null) {
+                $data['treasury_account_id'] = (int) $data['treasury_account_id'];
             }
             $data['amount'] = $this->money->normalize($data['amount'] ?? null, $data['currency']);
             $this->access->operation($actor, PurchasingPermissions::PAYMENTS_CREATE, $data['location_id']);
-            app(VendorPaymentTreasury::class)->validateSource($actor, $data['treasury_account_id'], $data['payment_method_id'], $data['external_reference']);
+            $method = $this->methods->resolve($data['payment_method_id'], $data['external_reference']);
+            if ($data['treasury_account_id'] === null && $method->type === 'cash') {
+                $this->invalid('treasury_account_id', __('vendor_payments.cash_source_required'));
+            }
+            if ($data['treasury_account_id'] !== null) {
+                app(VendorPaymentTreasury::class)->validateSource($actor, $data['treasury_account_id'], $data['payment_method_id'], $data['external_reference']);
+            }
             $hash = $this->fingerprints->make('purchasing', 'vendor_payment_create', $data + ['actor_id' => $actor->id]);
             $existing = VendorPayment::where('idempotency_key', $operationKey)->lockForUpdate()->first();
             if ($existing !== null) {
@@ -68,7 +80,6 @@ class VendorPaymentService
             if (! Supplier::whereKey($data['supplier_id'])->where('is_active', true)->lockForUpdate()->first()) {
                 $this->invalid('supplier_id', 'Select an active supplier.');
             }
-            $method = $this->methods->resolve($data['payment_method_id'], $data['external_reference']);
             $payment = VendorPayment::create($data + ['method' => $method->code,
                 'idempotency_key' => $operationKey, 'payload_fingerprint' => $hash, 'status' => 'draft', 'created_by' => $actor->id]);
             $this->audit($actor, $payment, 'vendor_payment_draft_created');
@@ -85,11 +96,16 @@ class VendorPaymentService
             $payment = VendorPayment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
             $this->managed($payment);
             $this->access->operation($actor, PurchasingPermissions::PAYMENTS_POST, (int) $payment->location_id);
-            if ($payment->treasury_account_id === null) {
-                $this->invalid('payment', 'Unlinked historical payments cannot be reposted or adopted. Recreate unposted drafts with an explicit Treasury source.');
-            }
-            app(VendorPaymentTreasury::class)->validateSource($actor, (int) $payment->treasury_account_id, (int) $payment->payment_method_id, $payment->external_reference, posting: true);
             if ($payment->status === 'posted' && $payment->voided_at === null) {
+                if ($payment->treasury_account_id === null) {
+                    $method = $this->methods->resolve((int) $payment->payment_method_id, $payment->external_reference, allowInactive: true);
+                    if ($method->type === 'cash' || $method->code !== $payment->method || $payment->treasuryOperation()->exists()) {
+                        $this->invalid('payment', 'External settlement evidence is inconsistent.');
+                    }
+
+                    return $payment;
+                }
+                app(VendorPaymentTreasury::class)->validateSource($actor, (int) $payment->treasury_account_id, (int) $payment->payment_method_id, $payment->external_reference, posting: true);
                 app(VendorPaymentTreasury::class)->assertLinked($payment);
 
                 return $payment;
@@ -99,8 +115,11 @@ class VendorPaymentService
             }
             $this->money->normalize($payment->amount, $payment->currency);
             $payload = $payment->only(['supplier_id', 'location_id', 'payment_method_id', 'treasury_account_id', 'amount', 'currency', 'external_reference', 'notes']);
-            foreach (['supplier_id', 'location_id', 'payment_method_id', 'treasury_account_id'] as $field) {
+            foreach (['supplier_id', 'location_id', 'payment_method_id'] as $field) {
                 $payload[$field] = (int) $payload[$field];
+            }
+            if ($payload['treasury_account_id'] !== null) {
+                $payload['treasury_account_id'] = (int) $payload['treasury_account_id'];
             }
             $payload['payment_date'] = $payment->payment_date->format('Y-m-d');
             $this->match($payment->payload_fingerprint, $this->fingerprints->make('purchasing', 'vendor_payment_create', $payload + ['actor_id' => $payment->created_by]));
@@ -111,12 +130,20 @@ class VendorPaymentService
             if ($method->code !== $payment->method) {
                 $this->invalid('method', 'Payment method evidence changed.');
             }
+            if ($payment->treasury_account_id === null && $method->type === 'cash') {
+                $this->invalid('treasury_account_id', __('vendor_payments.cash_source_required'));
+            }
+            if ($payment->treasury_account_id !== null) {
+                app(VendorPaymentTreasury::class)->validateSource($actor, (int) $payment->treasury_account_id, (int) $payment->payment_method_id, $payment->external_reference, posting: true);
+            }
             $this->write($payment, ['status' => 'posted', 'posted_by' => $actor->id, 'posted_at' => now()]);
-            self::$writing[$payment->id] = true;
-            try {
-                app(TreasuryService::class)->disburseVendorPayment($actor, $payment);
-            } finally {
-                unset(self::$writing[$payment->id]);
+            if ($payment->treasury_account_id !== null) {
+                self::$writing[$payment->id] = true;
+                try {
+                    app(TreasuryService::class)->disburseVendorPayment($actor, $payment);
+                } finally {
+                    unset(self::$writing[$payment->id]);
+                }
             }
             $this->audit($actor, $payment, 'vendor_payment_posted');
 

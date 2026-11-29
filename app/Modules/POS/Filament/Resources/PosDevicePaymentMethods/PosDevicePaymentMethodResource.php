@@ -15,7 +15,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Toggle;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
-use Filament\Schemas\Components\Group;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
@@ -88,86 +88,97 @@ class PosDevicePaymentMethodResource extends Resource
         $branchIds = app(PosAccess::class)->branchIds(auth()->user(), PosPermissions::DEVICES_MANAGE);
 
         return $schema->components([
-            Group::make()->columnSpanFull()->columns(1)->schema([
-                Select::make('pos_device_id')
-                    ->label(__('pos.fields.device'))
-                    ->options(fn (): array => PosDevice::query()
-                        ->whereIn('location_id', $branchIds)
-                        ->whereNull('revoked_at')
-                        ->orderBy('name')
-                        ->pluck('name', 'id')
-                        ->all())
-                    ->required()
-                    ->live()
-                    ->afterStateUpdated(function (Set $set): void {
-                        $set('payment_methods', [[
-                            'payment_method_id' => null,
-                            'treasury_account_id' => null,
-                            'is_active' => true,
-                        ]]);
-                    })
-                    ->helperText(fn (string $operation): string => __(
-                        $operation === 'edit' ? 'pos.hints.device_read_only' : 'pos.hints.device',
-                    ))
-                    ->disabledOn('edit')
-                    ->dehydrated()
-                    ->columnSpanFull(),
-                Repeater::make('payment_methods')
-                    ->label(__('pos.fields.payment_methods'))
-                    ->schema([
-                        Select::make('payment_method_id')
-                            ->label(__('pos.fields.payment_method'))
-                            ->options(function (Get $get): array {
-                                if (blank($get('../../pos_device_id'))) {
-                                    return [];
-                                }
-                                $options = app(PosReadModels::class)->paymentMethodOptions(
-                                    auth()->user(),
-                                    (int) $get('../../pos_device_id'),
-                                );
-                                $currentId = $get('payment_method_id');
-                                if (filled($currentId) && ! array_key_exists((int) $currentId, $options)) {
-                                    $currentMethod = PaymentMethod::query()->whereKey($currentId)->first(['id', 'name']);
-                                    if ($currentMethod !== null) {
-                                        $options[(int) $currentMethod->id] = $currentMethod->name.' ('.__('pos.status.inactive').')';
+            Section::make(__('pos.sections.device_selection'))
+                ->icon('heroicon-o-device-tablet')
+                ->columns(1)
+                ->extraAttributes(['class' => 'fox-pos-device-form-section'])
+                ->schema([
+                    Select::make('pos_device_id')
+                        ->label(__('pos.fields.device'))
+                        ->options(fn (): array => PosDevice::query()
+                            ->whereIn('location_id', $branchIds)
+                            ->whereNull('revoked_at')
+                            ->orderBy('name')
+                            ->pluck('name', 'id')
+                            ->all())
+                        ->required()
+                        ->live()
+                        ->afterStateUpdated(function (Set $set): void {
+                            $set('payment_methods', [[
+                                'payment_method_id' => null,
+                                'treasury_account_id' => null,
+                                'is_active' => true,
+                            ]]);
+                        })
+                        ->helperText(fn (string $operation): string => __(
+                            $operation === 'edit' ? 'pos.hints.device_read_only' : 'pos.hints.device',
+                        ))
+                        ->disabledOn('edit')
+                        ->dehydrated()
+                        ->columnSpanFull(),
+                ])->columnSpanFull(),
+            Section::make(__('pos.sections.payment_method_setup'))
+                ->icon('heroicon-o-credit-card')
+                ->columns(1)
+                ->extraAttributes(['class' => 'fox-pos-device-form-section'])
+                ->schema([
+                    Repeater::make('payment_methods')
+                        ->label(__('pos.fields.payment_methods'))
+                        ->extraAttributes(['class' => 'fox-pos-payment-method-repeater'])
+                        ->schema([
+                            Select::make('payment_method_id')
+                                ->label(__('pos.fields.payment_method'))
+                                ->options(function (Get $get): array {
+                                    if (blank($get('../../pos_device_id'))) {
+                                        return [];
                                     }
-                                }
+                                    $options = app(PosReadModels::class)->paymentMethodOptions(
+                                        auth()->user(),
+                                        (int) $get('../../pos_device_id'),
+                                    );
+                                    $currentId = $get('payment_method_id');
+                                    if (filled($currentId) && ! array_key_exists((int) $currentId, $options)) {
+                                        $currentMethod = PaymentMethod::query()->whereKey($currentId)->first(['id', 'name']);
+                                        if ($currentMethod !== null) {
+                                            $options[(int) $currentMethod->id] = $currentMethod->name.' ('.__('pos.status.inactive').')';
+                                        }
+                                    }
 
-                                return $options;
-                            })
-                            ->searchable()
-                            ->required()
-                            ->live()
-                            ->afterStateUpdated(fn (Set $set) => $set('treasury_account_id', null))
-                            ->placeholder(__('pos.hints.select_device_first')),
-                        Select::make('treasury_account_id')
-                            ->label(__('pos.fields.treasury_account'))
-                            ->visible(fn (Get $get): bool => filled($get('payment_method_id'))
-                                && PaymentMethod::query()->whereKey($get('payment_method_id'))->value('type') === 'cash')
-                            ->options(fn (Get $get): array => filled($get('../../pos_device_id')) && filled($get('payment_method_id'))
-                                ? app(PosReadModels::class)->treasuryAccountOptions(
-                                    auth()->user(),
-                                    (int) $get('../../pos_device_id'),
-                                    (int) $get('payment_method_id'),
-                                )
-                                : [])
-                            ->searchable()
-                            ->required(fn (Get $get): bool => filled($get('payment_method_id'))
-                                && PaymentMethod::query()->whereKey($get('payment_method_id'))->value('type') === 'cash')
-                            ->disabled(fn (Get $get): bool => blank($get('../../pos_device_id')) || blank($get('payment_method_id')))
-                            ->placeholder(__('pos.hints.select_payment_method_first'))
-                            ->helperText(__('pos.hints.treasury_account')),
-                        Toggle::make('is_active')->label(__('pos.fields.active'))->default(true)->required(),
-                    ])
-                    ->minItems(fn (string $operation): int => $operation === 'create' ? 1 : 0)
-                    ->defaultItems(1)
-                    ->addActionLabel(__('pos.actions.add_payment_method'))
-                    ->reorderable(false)
-                    ->compact()
-                    ->columns(['default' => 1, 'md' => 2, 'xl' => 3])
-                    ->columnSpanFull(),
-            ]),
-        ]);
+                                    return $options;
+                                })
+                                ->searchable()
+                                ->required()
+                                ->live()
+                                ->afterStateUpdated(fn (Set $set) => $set('treasury_account_id', null))
+                                ->placeholder(__('pos.hints.select_device_first')),
+                            Select::make('treasury_account_id')
+                                ->label(__('pos.fields.treasury_account'))
+                                ->visible(fn (Get $get): bool => filled($get('payment_method_id'))
+                                    && PaymentMethod::query()->whereKey($get('payment_method_id'))->value('type') === 'cash')
+                                ->options(fn (Get $get): array => filled($get('../../pos_device_id')) && filled($get('payment_method_id'))
+                                    ? app(PosReadModels::class)->treasuryAccountOptions(
+                                        auth()->user(),
+                                        (int) $get('../../pos_device_id'),
+                                        (int) $get('payment_method_id'),
+                                    )
+                                    : [])
+                                ->searchable()
+                                ->required(fn (Get $get): bool => filled($get('payment_method_id'))
+                                    && PaymentMethod::query()->whereKey($get('payment_method_id'))->value('type') === 'cash')
+                                ->disabled(fn (Get $get): bool => blank($get('../../pos_device_id')) || blank($get('payment_method_id')))
+                                ->placeholder(__('pos.hints.select_payment_method_first'))
+                                ->helperText(__('pos.hints.treasury_account')),
+                            Toggle::make('is_active')->label(__('pos.fields.active'))->default(true)->required(),
+                        ])
+                        ->minItems(fn (string $operation): int => $operation === 'create' ? 1 : 0)
+                        ->defaultItems(1)
+                        ->addActionLabel(__('pos.actions.add_payment_method'))
+                        ->reorderable(false)
+                        ->compact()
+                        ->columns(['default' => 1, 'md' => 2, 'xl' => 3])
+                        ->columnSpanFull(),
+                ])->columnSpanFull(),
+        ])->columns(1);
     }
 
     public static function infolist(Schema $schema): Schema

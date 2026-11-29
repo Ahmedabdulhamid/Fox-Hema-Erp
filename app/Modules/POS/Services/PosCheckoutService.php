@@ -30,6 +30,7 @@ use App\Modules\Sales\Services\SalesOrderConfirmationService;
 use App\Modules\Sales\Services\SalesOrderService;
 use Brick\Math\BigDecimal;
 use Brick\Math\Exception\MathException;
+use Brick\Math\RoundingMode;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -52,6 +53,42 @@ class PosCheckoutService
     public function checkout(User $actor, int $sessionId, string $clientTransactionId, array $data, ?array $expectedQuote = null, ?string $offlineOutboxId = null, ?string $clientOccurredAt = null): PosTransaction
     {
         return $this->runCheckout($actor, $sessionId, $clientTransactionId, $data, $expectedQuote, $offlineOutboxId, $clientOccurredAt);
+    }
+
+    public function reconcile(User $actor, int $sessionId, string $clientTransactionId): ?PosTransaction
+    {
+        Validator::make(['client_transaction_id' => $clientTransactionId], [
+            'client_transaction_id' => ['required', 'uuid'],
+        ])->validate();
+        $clientTransactionId = strtolower($clientTransactionId);
+
+        return DB::transaction(function () use ($actor, $sessionId, $clientTransactionId): ?PosTransaction {
+            return RequestAuthorizationFacts::duringLockedTransaction(function () use ($actor, $sessionId, $clientTransactionId): ?PosTransaction {
+                $existing = PosTransaction::query()
+                    ->where('client_transaction_id', $clientTransactionId)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($existing === null) {
+                    return null;
+                }
+
+                if ((int) $existing->pos_session_id !== $sessionId || (int) $existing->cashier_id !== (int) $actor->id) {
+                    throw ValidationException::withMessages([
+                        'client_transaction_id' => __('pos.validation.transaction_key_conflict'),
+                    ]);
+                }
+
+                app(PosAccess::class)->authorize($actor, PosPermissions::CHECKOUT, (int) $existing->location_id);
+                if ($existing->sync_status !== 'completed') {
+                    throw ValidationException::withMessages([
+                        'client_transaction_id' => __('pos.validation.transaction_outcome_unknown'),
+                    ]);
+                }
+
+                return $this->replay($actor, $existing, (string) $existing->payload_hash);
+            });
+        }, 3);
     }
 
     /** @param array<string, mixed> $data
@@ -95,11 +132,6 @@ class PosCheckoutService
                     if (! $late && ($session->status !== 'open' || $session->closing_started_at !== null || $session->closed_at !== null)) {
                         throw ValidationException::withMessages(['session' => __('pos.validation.session_not_open')]);
                     }
-                    if (count($payload['tenders']) !== 1) {
-                        throw ValidationException::withMessages([
-                            'tenders' => __('pos.validation.single_payment_method'),
-                        ]);
-                    }
                     if ($payload['customer_id'] !== null) {
                         abort_unless(app(CustomerAccess::class)
                             ->allows($actor, PaymentsPermissions::ALLOCATE, (int) $session->location_id), 403);
@@ -139,11 +171,11 @@ class PosCheckoutService
                             'discount_id' => $item['discount_id'],
                         ],
                     ])->all();
-                    $quote = app(PosTerminalCatalog::class)->quote($actor, $context->locationId, $cart);
+                    $quote = app(PosTerminalCatalog::class)->quote($actor, $context->locationId, $cart, $payload['manual_discount_type'], $payload['manual_discount_value']);
                     if ($expectedQuote !== null && ! $this->quoteMatches($expectedQuote, $quote)) {
                         throw ValidationException::withMessages(['cart' => __('pos.validation.price_changed')]);
                     }
-                    $order = $this->createAndConfirmOrder($actor, $context, $orderPayload);
+                    $order = $this->createAndConfirmOrder($actor, $context, $orderPayload, $quote);
                     foreach (['subtotal', 'discount_amount', 'tax_amount', 'total_amount'] as $field) {
                         if (! BigDecimal::of($order->{$field})->isEqualTo($quote[$field])) {
                             throw ValidationException::withMessages([
@@ -185,8 +217,13 @@ class PosCheckoutService
                         'invoice_number' => $invoice->invoice_number,
                         'subtotal' => $invoice->subtotal,
                         'discount_amount' => $invoice->discount_amount,
+                        'manual_discount_type' => $quote['manual_discount_type'],
+                        'manual_discount_value' => $quote['manual_discount_value'],
+                        'manual_discount_amount' => $quote['manual_discount_amount'],
                         'tax_amount' => $invoice->tax_amount,
                         'total_amount' => $invoice->total_amount,
+                        'surcharge_amount' => $tender['surcharge_amount'],
+                        'payable_amount' => (string) BigDecimal::of($invoice->total_amount)->plus($tender['surcharge_amount'])->toScale(4),
                         'paid_amount' => $settlement['paid'],
                         'cash_change' => (string) $change,
                         'payments' => $tender['payments'],
@@ -241,8 +278,16 @@ class PosCheckoutService
      */
     private function normalizePayload(array $data): array
     {
-        if (array_diff(array_keys($data), ['customer_id', 'customer_name', 'customer_phone', 'items', 'tenders', 'cash_received']) !== []) {
+        if (array_diff(array_keys($data), ['customer_id', 'customer_name', 'customer_phone', 'items', 'tenders', 'cash_received', 'manual_discount_type', 'manual_discount_value']) !== []) {
             throw ValidationException::withMessages(['checkout' => __('pos.validation.invalid_checkout')]);
+        }
+        if (is_array($data['tenders'] ?? null)) {
+            $data['tenders'] = array_values(array_filter($data['tenders'], static function (mixed $tender): bool {
+                $amount = is_array($tender) ? ($tender['amount'] ?? null) : null;
+
+                return ! ((is_string($amount) || is_int($amount) || is_float($amount))
+                    && preg_match('/^0+(?:\.0+)?$/D', (string) $amount) === 1);
+            }));
         }
         Validator::make($data, [
             'customer_id' => ['nullable', 'integer', 'min:1'],
@@ -259,6 +304,8 @@ class PosCheckoutService
             'tenders.*.amount' => ['required', 'numeric', 'gt:0'],
             'tenders.*.external_reference' => ['nullable', 'string', 'max:191'],
             'cash_received' => ['nullable', 'numeric', 'gte:0'],
+            'manual_discount_type' => ['nullable', 'in:fixed,percentage'],
+            'manual_discount_value' => ['nullable', 'numeric', 'gte:0'],
         ])->validate();
 
         $items = [];
@@ -292,6 +339,8 @@ class PosCheckoutService
 
         $customerId = isset($data['customer_id']) ? (int) $data['customer_id'] : null;
 
+        $manualDiscountType = filled($data['manual_discount_type'] ?? null) ? (string) $data['manual_discount_type'] : null;
+
         return [
             'customer_id' => $customerId,
             'customer_name' => $customerId === null && filled($data['customer_name'] ?? null) ? trim((string) $data['customer_name']) : null,
@@ -299,6 +348,8 @@ class PosCheckoutService
             'items' => $items,
             'tenders' => $tenders,
             'cash_received' => $cashReceived,
+            'manual_discount_type' => $manualDiscountType,
+            'manual_discount_value' => app(PurchaseOrderCalculator::class)->decimal($manualDiscountType === null ? 0 : ($data['manual_discount_value'] ?? 0), 'manual_discount_value'),
         ];
     }
 
@@ -315,7 +366,7 @@ class PosCheckoutService
     /**
      * @param  array<string, mixed>  $payload
      */
-    private function createAndConfirmOrder(User $actor, PosContext $context, array $payload): SalesOrder
+    private function createAndConfirmOrder(User $actor, PosContext $context, array $payload, array $quote): SalesOrder
     {
         $productIds = ProductVariant::query()
             ->whereKey(array_column($payload['items'], 'variant_id'))
@@ -331,6 +382,7 @@ class PosCheckoutService
                 'variant_id' => $item['variant_id'],
                 'quantity' => $item['quantity'],
                 'discount_id' => $item['discount_id'],
+                'order_discount_amount' => collect($quote['items'])->firstWhere('variant_id', $item['variant_id'])['manual_discount_amount'],
             ], $payload['items']),
         ], $context);
 
@@ -381,7 +433,7 @@ class PosCheckoutService
 
     /**
      * @param  array<string, mixed>  $payload
-     * @return array{payments: list<array{payment_method_id: int, payment_method: string, amount: string, reference: ?string}>, cash_applied: string}
+     * @return array{payments: list<array{payment_method_id: int, payment_method: string, amount: string, base_amount: string, surcharge_amount: string, reference: ?string}>, cash_applied: string, surcharge_amount: string}
      */
     private function collectTender(User $actor, PosContext $context, SalesInvoice $invoice, array $payload): array
     {
@@ -404,8 +456,10 @@ class PosCheckoutService
             ->get()
             ->keyBy('payment_method_id');
         $tenderTotal = BigDecimal::zero();
+        $surchargeTotal = BigDecimal::zero();
         $cashApplied = BigDecimal::zero();
         foreach ($payload['tenders'] as $tender) {
+            $baseAmount = $tender['amount'];
             $method = $methods->get($tender['payment_method_id']);
             $configuration = $configurations->get($tender['payment_method_id']);
             if ($method === null || $configuration === null || ! $method->is_active || ! $method->available_in_pos
@@ -418,9 +472,10 @@ class PosCheckoutService
                 (int) $method->id,
                 $method->type === 'cash' ? (int) $configuration->treasury_account_id : null,
             );
-            $tenderTotal = $tenderTotal->plus($tender['amount']);
+            $tenderTotal = $tenderTotal->plus($baseAmount);
+            $surchargeTotal = $surchargeTotal->plus($this->surcharge($method, $baseAmount));
             if ($method->type === 'cash') {
-                $cashApplied = $cashApplied->plus($tender['amount']);
+                $cashApplied = $cashApplied->plus($baseAmount);
             }
         }
 
@@ -436,10 +491,17 @@ class PosCheckoutService
         foreach ($payload['tenders'] as $tender) {
             $method = $methods->get($tender['payment_method_id']);
             $configuration = $configurations->get($tender['payment_method_id']);
+            $baseAmount = $tender['amount'];
+            $surcharge = $this->surcharge($method, $baseAmount);
+            $collectedAmount = BigDecimal::of($baseAmount)->plus($surcharge)->toScale(4);
             $payment = app(CustomerPayments::class)->payInvoice($actor, $invoice, [
                 'payment_method_id' => (int) $method->id,
                 'treasury_account_id' => $method->type === 'cash' ? (int) $configuration->treasury_account_id : null,
-                'amount' => $tender['amount'],
+                'amount' => (string) $collectedAmount,
+                'base_amount' => $baseAmount,
+                'surcharge_amount' => (string) $surcharge,
+                'surcharge_type' => $surcharge->isZero() ? null : $method->surcharge_type,
+                'surcharge_value' => $surcharge->isZero() ? null : $method->surcharge_value,
                 'payment_date' => today()->toDateString(),
                 'external_reference' => $tender['external_reference'],
                 'notes' => 'POS sale '.$invoice->invoice_number,
@@ -448,6 +510,8 @@ class PosCheckoutService
                 'payment_method_id' => (int) $method->id,
                 'payment_method' => $method->name,
                 'amount' => (string) $payment->amount,
+                'base_amount' => (string) $payment->base_amount,
+                'surcharge_amount' => (string) $payment->surcharge_amount,
                 'reference' => $payment->external_reference,
             ];
         }
@@ -455,7 +519,20 @@ class PosCheckoutService
         return [
             'payments' => $payments,
             'cash_applied' => (string) $cashApplied,
+            'surcharge_amount' => (string) $surchargeTotal->toScale(4),
         ];
+    }
+
+    private function surcharge(PaymentMethod $method, string $baseAmount): BigDecimal
+    {
+        if (BigDecimal::of($baseAmount)->isLessThanOrEqualTo('0')
+            || $method->type === 'cash' || ! $method->surcharge_enabled || $method->surcharge_type === null) {
+            return BigDecimal::zero()->toScale(4);
+        }
+
+        return $method->surcharge_type === 'percentage'
+            ? BigDecimal::of($baseAmount)->multipliedBy($method->surcharge_value)->dividedBy('100', 4, RoundingMode::HalfUp)
+            : BigDecimal::of($method->surcharge_value)->toScale(4);
     }
 
     private function replay(User $actor, PosTransaction $transaction, string $payloadHash): PosTransaction
@@ -494,6 +571,10 @@ class PosCheckoutService
             if (! $this->decimalValuesMatch($expected[$field] ?? null, $actual[$field] ?? null)) {
                 return false;
             }
+        }
+        if ((array_key_exists('manual_discount_amount', $expected) || ! BigDecimal::of($actual['manual_discount_amount'])->isZero())
+            && ! $this->decimalValuesMatch($expected['manual_discount_amount'] ?? null, $actual['manual_discount_amount'])) {
+            return false;
         }
 
         $expectedItems = collect($expected['items'] ?? [])->keyBy('variant_id');

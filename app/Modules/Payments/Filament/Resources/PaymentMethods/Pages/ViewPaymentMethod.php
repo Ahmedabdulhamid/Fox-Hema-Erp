@@ -2,9 +2,9 @@
 
 namespace App\Modules\Payments\Filament\Resources\PaymentMethods\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Payments\Filament\Resources\PaymentMethods\PaymentMethodResource;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewPaymentMethod extends ViewRecord
 {

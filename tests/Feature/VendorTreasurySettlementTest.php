@@ -8,6 +8,11 @@ use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistry;
 use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\POS\Models\PosCashMovement;
+use App\Modules\POS\Models\PosDevice;
+use App\Modules\POS\Models\PosSession;
+use App\Modules\POS\Services\PosPermissions;
+use App\Modules\POS\Services\PosShiftService;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\Pages\CreateVendorPayment;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\Pages\ViewVendorPayment;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
@@ -63,12 +68,12 @@ class VendorTreasurySettlementTest extends TestCase
     {
         parent::setUp();
         app(ModuleRegistry::class)->register();
-        Module::whereIn('code', ['purchasing', 'treasury'])->update(['is_active' => true]);
+        Module::whereIn('code', ['pos', 'purchasing', 'treasury'])->update(['is_active' => true]);
         $this->branch = Location::create(['name' => 'Settlement branch', 'type' => 'branch', 'is_active' => true]);
         $this->actor = User::factory()->create(['is_active' => true, 'must_change_password' => false]);
         $this->actor->locations()->attach($this->branch);
         setPermissionsTeamId($this->branch->id);
-        $this->actor->givePermissionTo([...PurchasingPermissions::all(), ...TreasuryPermissions::all()]);
+        $this->actor->givePermissionTo([...PurchasingPermissions::all(), ...TreasuryPermissions::all(), ...PosPermissions::all()]);
         $this->cash = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'created_by' => $this->actor->id]);
         $this->method = PaymentMethod::factory()->create();
         $this->supplier = Supplier::factory()->create();
@@ -77,10 +82,10 @@ class VendorTreasurySettlementTest extends TestCase
         $this->fund($this->cash);
     }
 
-    private function fund(TreasuryAccount $account): void
+    private function fund(TreasuryAccount $account, string $amount = '100.0001'): void
     {
         $this->treasury->post($this->actor, $this->treasury->createDraft($this->actor, [
-            'type' => 'opening_balance', 'account_id' => $account->id, 'amount' => '100.0001',
+            'type' => 'opening_balance', 'account_id' => $account->id, 'amount' => $amount,
             'effective_date' => now()->format('Y-m-d'), 'reason' => 'Isolated fixture funds',
         ], (string) Str::uuid7()));
     }
@@ -130,6 +135,7 @@ class VendorTreasurySettlementTest extends TestCase
         $this->assertSame('40.0000', $this->treasury->balance($this->actor, $this->cash));
         $this->assertSame($posted->id, $this->payments->post($this->actor, $this->draft(['amount' => '060.00010'], $key))->id);
         $this->assertSame(1, TreasuryOperation::whereNotNull('vendor_payment_id')->count());
+        $this->assertDatabaseCount('pos_cash_movements', 0);
         $this->assertSame('60.0001', app(SupplierFinancialBalances::class)->payment($this->actor, $posted)['unallocated']);
         $this->assertDatabaseCount('payments', 0);
         $this->invalid(fn () => $this->draft(['amount' => '61'], $key));
@@ -148,6 +154,179 @@ class VendorTreasurySettlementTest extends TestCase
         $this->payments->post($this->actor, $this->draft(['treasury_account_id' => $central->id]));
         $this->assertSame('40.0000', $this->treasury->balance($this->actor, $bank));
         $this->assertSame('40.0000', $this->treasury->balance($this->actor, $central));
+    }
+
+    public function test_cash_vendor_payment_requires_a_treasury_source_account(): void
+    {
+        try {
+            $this->draft(['treasury_account_id' => null]);
+            $this->fail('A cash vendor payment without a Treasury source was accepted.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('treasury_account_id', $exception->errors());
+        }
+
+        $this->assertSame('100.0001', $this->treasury->balance($this->actor, $this->cash));
+        $this->assertDatabaseCount('treasury_operations', 1);
+    }
+
+    public function test_non_cash_vendor_payment_posts_as_external_settlement_without_treasury_effect(): void
+    {
+        $method = PaymentMethod::factory()->create(['type' => 'card', 'requires_reference' => true]);
+        $draft = $this->draft([
+            'payment_method_id' => $method->id,
+            'treasury_account_id' => null,
+            'external_reference' => 'EXT-CARD-001',
+            'amount' => '10.0000',
+        ]);
+
+        $this->assertNull($draft->treasury_account_id);
+        $this->assertSame('100.0001', $this->treasury->balance($this->actor, $this->cash));
+        $this->assertDatabaseCount('treasury_operations', 1);
+        $posted = $this->payments->post($this->actor, $draft);
+
+        $this->assertSame('posted', $posted->status);
+        $this->assertSame('EXT-CARD-001', $posted->external_reference);
+        $this->assertNull($posted->treasury_account_id);
+        $this->assertSame('10.0000', app(SupplierFinancialBalances::class)->payment($this->actor, $posted)['unallocated']);
+        $this->assertSame($posted->id, $this->payments->post($this->actor, $draft)->id);
+        $this->assertSame('100.0001', $this->treasury->balance($this->actor, $this->cash));
+        $this->assertDatabaseCount('treasury_operations', 1);
+        $this->assertDatabaseCount('treasury_entries', 1);
+        $this->actingAs($this->actor);
+        $this->assertSame(__('vendor_payments.external_settlement'), VendorPaymentResource::movementSummary($posted));
+    }
+
+    public function test_cash_vendor_payment_is_linked_to_the_open_drawer_and_reconciles_once(): void
+    {
+        $device = PosDevice::factory()->create(['location_id' => $this->branch->id]);
+        $session = PosSession::factory()->create([
+            'pos_device_id' => $device->id,
+            'location_id' => $this->branch->id,
+            'opened_by' => $this->actor->id,
+            'cash_treasury_account_id' => $this->cash->id,
+            'opening_cash' => '12.0000',
+        ]);
+        $draft = $this->draft(['amount' => '10.0000']);
+        $this->assertSame('12.0000', app(PosShiftService::class)->expectedClosingCash($this->actor, (int) $session->id));
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+        $payment = $this->payments->post($this->actor, $draft);
+        $movement = PosCashMovement::query()->where('treasury_operation_id', $payment->treasuryOperation->id)->sole();
+
+        $this->assertSame('open', $session->fresh()->status);
+        $this->assertSame('cash_out', $movement->movement_type);
+        $this->assertSame('out', $movement->direction);
+        $this->assertSame('10.0000', $movement->amount);
+        $this->assertSame(__('vendor_payments.cash_movement_reason', ['number' => $payment->payment_number]), $movement->reason);
+        $this->assertSame($payment->payment_number, $movement->reference_number);
+        $this->assertSame($payment->posted_by, $movement->created_by);
+        $this->assertSame($payment->treasuryOperation->posted_at->toDateTimeString(), $movement->occurred_at->toDateTimeString());
+        $this->assertSame($payment->treasuryOperation->id, $movement->treasury_operation_id);
+        $this->assertSame('2.0000', app(PosShiftService::class)->expectedClosingCash($this->actor, (int) $session->id));
+        $this->assertSame($payment->id, $this->payments->post($this->actor, $draft)->id);
+        $this->assertDatabaseCount('pos_cash_movements', 1);
+        $this->assertDatabaseCount('treasury_operations', 2);
+
+        $closed = app(PosShiftService::class)->close($this->actor, (int) $session->id, [
+            'counted_cash' => '2.0000',
+            'tender_counts' => [],
+        ], (string) Str::uuid7());
+
+        $this->assertSame('closed', $closed->status);
+        $this->assertSame('2.0000', $closed->expected_cash);
+        $this->assertSame('0.0000', $closed->cash_difference);
+    }
+
+    public function test_non_cash_vendor_payment_does_not_change_open_drawer_expected_cash(): void
+    {
+        $device = PosDevice::factory()->create(['location_id' => $this->branch->id]);
+        $session = PosSession::factory()->create([
+            'pos_device_id' => $device->id,
+            'location_id' => $this->branch->id,
+            'opened_by' => $this->actor->id,
+            'cash_treasury_account_id' => $this->cash->id,
+            'opening_cash' => '12.0000',
+        ]);
+        $bank = TreasuryAccount::factory()->bank()->create(['created_by' => $this->actor->id]);
+        $this->fund($bank);
+        $transfer = PaymentMethod::factory()->create(['type' => 'bank_transfer', 'requires_reference' => true]);
+
+        $this->payments->post($this->actor, $this->draft([
+            'amount' => '10.0000',
+            'payment_method_id' => $transfer->id,
+            'treasury_account_id' => $bank->id,
+            'external_reference' => 'BANK-10',
+        ]));
+
+        $this->assertSame('12.0000', app(PosShiftService::class)->expectedClosingCash($this->actor, (int) $session->id));
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+    }
+
+    public function test_cash_payment_recovery_after_session_close_preserves_historical_cash_out(): void
+    {
+        $device = PosDevice::factory()->create(['location_id' => $this->branch->id]);
+        $session = PosSession::factory()->create([
+            'pos_device_id' => $device->id,
+            'location_id' => $this->branch->id,
+            'opened_by' => $this->actor->id,
+            'cash_treasury_account_id' => $this->cash->id,
+            'opening_cash' => '12.0000',
+        ]);
+        $payment = $this->payments->post($this->actor, $this->draft(['amount' => '10.0000']));
+        app(PosShiftService::class)->close($this->actor, (int) $session->id, [
+            'counted_cash' => '2.0000',
+            'tender_counts' => [],
+        ], (string) Str::uuid7());
+
+        $this->payments->recover($this->actor, $payment, (string) Str::uuid7(), 'Verified supplier repayment', 'RECOVERY-001');
+
+        $this->assertSame('void', $payment->fresh()->status);
+        $this->assertSame('2.0000', $session->fresh()->expected_cash);
+        $this->assertSame('2.0000', app(PosShiftService::class)->expectedClosingCash($this->actor, (int) $session->id));
+        $this->assertDatabaseCount('pos_cash_movements', 1);
+        $this->assertSame('100.0001', $this->treasury->balance($this->actor, $this->cash));
+    }
+
+    public function test_cash_payment_is_rejected_if_its_drawer_is_already_closing(): void
+    {
+        $device = PosDevice::factory()->create(['location_id' => $this->branch->id]);
+        $session = PosSession::factory()->create([
+            'pos_device_id' => $device->id,
+            'location_id' => $this->branch->id,
+            'opened_by' => $this->actor->id,
+            'cash_treasury_account_id' => $this->cash->id,
+            'status' => 'closing',
+            'closing_started_at' => now(),
+        ]);
+        $payment = $this->draft(['amount' => '10.0000']);
+
+        $this->invalid(fn () => $this->payments->post($this->actor, $payment));
+
+        $this->assertSame('draft', $payment->fresh()->status);
+        $this->assertSame('closing', $session->fresh()->status);
+        $this->assertSame('100.0001', $this->treasury->balance($this->actor, $this->cash));
+        $this->assertDatabaseCount('pos_cash_movements', 0);
+    }
+
+    public function test_configured_card_wallet_and_other_methods_use_provider_settlement_accounts(): void
+    {
+        $provider = TreasuryAccount::factory()->create([
+            'type' => 'provider_settlement',
+            'ownership' => 'location',
+            'location_id' => $this->branch->id,
+            'created_by' => $this->actor->id,
+        ]);
+        $this->fund($provider, '1000.0000');
+
+        foreach (['card', 'wallet', 'other'] as $type) {
+            $method = PaymentMethod::factory()->create(['type' => $type]);
+            $this->payments->post($this->actor, $this->draft([
+                'amount' => '10.0000',
+                'payment_method_id' => $method->id,
+                'treasury_account_id' => $provider->id,
+            ]));
+        }
+
+        $this->assertSame('970.0000', $this->treasury->balance($this->actor, $provider));
     }
 
     public function test_insufficient_funds_leave_draft_and_no_orphan_movement(): void
@@ -366,6 +545,19 @@ class VendorTreasurySettlementTest extends TestCase
         $transfer = PaymentMethod::factory()->create(['type' => 'bank_transfer', 'requires_reference' => true]);
         $inactiveMethod = PaymentMethod::factory()->create(['type' => 'cash', 'is_active' => false]);
         $card = PaymentMethod::factory()->create(['type' => 'card']);
+        $wallet = PaymentMethod::factory()->create(['type' => 'wallet']);
+        $this->assertSame([], VendorPaymentResource::sourceOptions($wallet->id));
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        Livewire::test(CreateVendorPayment::class)
+            ->assertFormFieldExists('payment_method_id', fn (Select $field): bool => array_key_exists($wallet->id, $field->getOptions()))
+            ->set('data.payment_method_id', $wallet->id)
+            ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => ! $field->isRequired());
+        $provider = TreasuryAccount::factory()->create([
+            'type' => 'provider_settlement',
+            'ownership' => 'location',
+            'location_id' => $this->branch->id,
+            'created_by' => $admin->id,
+        ]);
         $options = VendorPaymentResource::sourceOptions($this->method->id);
         foreach ([$this->cash, $central, $branchCash] as $account) {
             $this->assertArrayHasKey($account->id, $options);
@@ -373,18 +565,26 @@ class VendorTreasurySettlementTest extends TestCase
         $this->assertArrayNotHasKey($bank->id, $options);
         $this->assertArrayNotHasKey($inactive->id, $options);
         $this->assertSame([$bank->id], array_keys(VendorPaymentResource::sourceOptions($transfer->id)));
-        foreach ([null, $inactiveMethod->id, $card->id] as $method) {
+        $this->assertSame([$provider->id], array_keys(VendorPaymentResource::sourceOptions($card->id)));
+        $this->assertSame([$provider->id], array_keys(VendorPaymentResource::sourceOptions($wallet->id)));
+        foreach ([null, $inactiveMethod->id] as $method) {
             $this->assertSame([], VendorPaymentResource::sourceOptions($method));
         }
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(CreateVendorPayment::class)->assertFormFieldIsDisabled('treasury_account_id')
+            ->assertFormFieldExists('payment_method_id', fn (Select $field): bool => array_key_exists($card->id, $field->getOptions())
+                && array_key_exists($wallet->id, $field->getOptions()))
             ->set('data.payment_method_id', $this->method->id)->assertFormFieldIsEnabled('treasury_account_id')
+            ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => $field->isRequired())
             ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => array_key_exists($central->id, $field->getOptions()))
             ->set('data.treasury_account_id', $central->id)->set('data.location_id', $warehouse->id)
             ->assertFormSet(['treasury_account_id' => null])->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => array_key_exists($central->id, $field->getOptions()))
             ->set('data.treasury_account_id', $central->id)->set('data.external_reference', 'OLD-REFERENCE')
-            ->set('data.payment_method_id', $transfer->id)->assertFormSet(['treasury_account_id' => null, 'external_reference' => null])
-            ->assertFormFieldExists('external_reference', fn (TextInput $field): bool => $field->isRequired())->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => array_keys($field->getOptions()) === [$bank->id]);
+            ->set('data.payment_method_id', $transfer->id)->assertFormSet(['treasury_account_id' => $bank->id, 'external_reference' => null])
+            ->assertFormFieldExists('external_reference', fn (TextInput $field): bool => $field->isRequired())
+            ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => ! $field->isRequired())
+            ->set('data.treasury_account_id', null)->assertFormSet(['treasury_account_id' => null])
+            ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => array_keys($field->getOptions()) === [$bank->id]);
     }
 
     public function test_source_options_never_grant_cross_location_spending_without_operating_permission(): void

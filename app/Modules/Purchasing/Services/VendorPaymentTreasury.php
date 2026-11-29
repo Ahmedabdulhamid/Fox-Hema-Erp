@@ -4,6 +4,8 @@ namespace App\Modules\Purchasing\Services;
 
 use App\Filament\RequestDisplayData;
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\Payments\Services\CustomerTreasury;
 use App\Modules\Payments\Services\PaymentMethods;
 use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Treasury\Models\TreasuryAccount;
@@ -19,6 +21,17 @@ class VendorPaymentTreasury
 
     public function __construct(private readonly TreasuryAccess $access, private readonly PaymentMethods $methods) {}
 
+    /** @return list<string> */
+    public function compatibleAccountTypes(PaymentMethod $method): array
+    {
+        $accountTypes = app(CustomerTreasury::class)->compatibleAccountTypes($method);
+        if ($method->type === 'cash') {
+            $accountTypes[] = 'central_cashbox';
+        }
+
+        return $accountTypes;
+    }
+
     public static function isRecovering(): bool
     {
         return self::$recovering > 0;
@@ -28,13 +41,11 @@ class VendorPaymentTreasury
     {
         $account = TreasuryAccount::whereKey($accountId)->lockForUpdate()->first();
         if ($account === null || ! $account->is_active || $account->currency !== 'EGP') {
-            throw ValidationException::withMessages(['treasury_account_id' => 'Select an active EGP Treasury source account.']);
+            throw ValidationException::withMessages(['treasury_account_id' => __('vendor_payments.invalid_source')]);
         }
         $method = $this->methods->resolve($methodId, $reference);
-        $supported = ($method->type === 'cash' && in_array($account->type, ['branch_cashbox', 'central_cashbox'], true))
-            || ($method->type === 'bank_transfer' && $account->type === 'bank');
-        if (! $supported) {
-            throw ValidationException::withMessages(['treasury_account_id' => 'Use cash with a branch/central cashbox or bank transfer with a bank account. This settlement mechanism is unsupported.']);
+        if (! in_array($account->type, $this->compatibleAccountTypes($method), true)) {
+            throw ValidationException::withMessages(['treasury_account_id' => __('vendor_payments.incompatible_source')]);
         }
         $this->access->operation($actor, TreasuryPermissions::CREATE, $account->location_id);
         if ($posting) {

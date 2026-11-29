@@ -4,6 +4,7 @@ namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Tables;
 
 use App\Filament\ReadModelCache;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\Purchasing\Filament\PurchaseOrderExcelActions;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Services\PurchaseOrderService;
@@ -59,7 +60,7 @@ class PurchaseOrdersTable
                 }
             }
         }))->recordAction(null)->recordActions([ViewAction::make(), EditAction::make(), ...self::lifecycleActions()])
-            ->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
+            ->toolbarActions(PurchaseOrderExcelActions::bulkActions())->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 
     public static function dates(string $column = 'order_date'): Filter

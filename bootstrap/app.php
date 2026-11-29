@@ -5,6 +5,7 @@ use App\Http\Middleware\BindPosOfflineContext;
 use App\Http\Middleware\SetLocale;
 use App\Modules\AccessManagement\Http\Middleware\EnsureModuleActive;
 use App\Modules\AccessManagement\Http\Middleware\ResetLocationPermissionContext;
+use App\Modules\MasterData\Services\MasterDataManager;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -20,6 +21,12 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withSchedule(function (Schedule $schedule): void {
         $schedule->command('backups:automation')->everyMinute()->withoutOverlapping(10);
+        $schedule->call(function (): void {
+            app(MasterDataManager::class)->recoverExpiredLeases();
+        })->everyMinute()->name('master-data-lease-recovery')->withoutOverlapping(10);
+        $schedule->call(function (): void {
+            app(MasterDataManager::class)->purgeExpired();
+        })->daily()->name('master-data-retention-cleanup')->withoutOverlapping(10);
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias(['module.active' => EnsureModuleActive::class]);

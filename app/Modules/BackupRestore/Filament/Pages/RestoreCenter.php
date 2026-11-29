@@ -84,6 +84,14 @@ class RestoreCenter extends BackupPage
             ->get(['id', 'uuid', 'backup_run_id', 'status', 'created_at', 'completed_at', 'failure_code', 'verification_findings']);
     }
 
+    #[Computed]
+    public function hasActiveVerification(): bool
+    {
+        return $this->verificationRuns->contains(
+            fn (BackupRestoreRun $run): bool => in_array($run->status, ['requested', 'verifying'], true)
+        );
+    }
+
     /** @return array<string, string> */
     #[Computed]
     public function displayNames(): array

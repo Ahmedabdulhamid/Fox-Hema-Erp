@@ -23,11 +23,11 @@ class PaymentMethod extends Model
 
     public const TYPES = ['cash', 'bank_transfer', 'card', 'wallet', 'other'];
 
-    protected $fillable = ['code', 'name', 'type', 'is_active', 'requires_reference', 'available_in_pos', 'sort_order'];
+    protected $fillable = ['code', 'name', 'type', 'is_active', 'requires_reference', 'available_in_pos', 'surcharge_enabled', 'surcharge_type', 'surcharge_value', 'sort_order'];
 
     protected function casts(): array
     {
-        return ['is_active' => 'boolean', 'requires_reference' => 'boolean', 'available_in_pos' => 'boolean', 'sort_order' => 'integer'];
+        return ['is_active' => 'boolean', 'requires_reference' => 'boolean', 'available_in_pos' => 'boolean', 'surcharge_enabled' => 'boolean', 'surcharge_value' => 'decimal:4', 'sort_order' => 'integer'];
     }
 
     /** Allocate the identity inside the same transaction as the new method. */

@@ -12,6 +12,7 @@ use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Services\SalesAccess;
 use App\Modules\Sales\Services\SalesPermissions;
 use App\Modules\Treasury\Services\TreasuryService;
+use Brick\Math\BigDecimal;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
@@ -36,7 +37,7 @@ class CustomerPayments
             $link = CustomerInvoiceAccount::where('sales_invoice_id', $invoice->id)->lockForUpdate()->first();
             $payment = $this->createDraft($actor, $data + ['customer_id' => $link?->customer_id], $key, $invoice, $posContext);
             $payment = $this->post($actor, $payment);
-            app(CustomerAllocations::class)->allocate($actor, $payment, $invoice, $payment->amount, $key);
+            app(CustomerAllocations::class)->allocate($actor, $payment, $invoice, $payment->base_amount ?? $payment->amount, $key);
 
             return $payment;
         }, 3);
@@ -48,13 +49,14 @@ class CustomerPayments
             $access = app(CustomerAccess::class);
             $access->lock();
             $access->key($key);
-            $allowed = ['customer_id', 'payment_method_id', 'treasury_account_id', 'amount', 'payment_date', 'external_reference', 'notes'];
+            $allowed = ['customer_id', 'payment_method_id', 'treasury_account_id', 'amount', 'base_amount', 'surcharge_amount', 'surcharge_type', 'surcharge_value', 'payment_date', 'external_reference', 'notes'];
             if (array_diff(array_keys($data), $allowed) !== []) {
                 $access->invalid('payment', 'Unsupported customer payment fields.');
             }
-            $data = array_replace(['customer_id' => null, 'treasury_account_id' => null, 'external_reference' => null, 'notes' => null], $data);
+            $data = array_replace(['customer_id' => null, 'treasury_account_id' => null, 'external_reference' => null, 'notes' => null, 'base_amount' => null, 'surcharge_amount' => 0, 'surcharge_type' => null, 'surcharge_value' => null], $data);
             Validator::make($data, ['customer_id' => [$invoice === null ? 'required' : 'nullable', 'integer'], 'payment_method_id' => ['required', 'integer'], 'treasury_account_id' => ['nullable', 'integer'],
-                'payment_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'], 'external_reference' => ['nullable', 'string', 'max:191'], 'notes' => ['nullable', 'string', 'max:16000']], [], __('payments.validation_attributes'))->validate();
+                'payment_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'], 'external_reference' => ['nullable', 'string', 'max:191'], 'notes' => ['nullable', 'string', 'max:16000'],
+                'surcharge_type' => ['nullable', 'in:fixed,percentage'], 'surcharge_value' => ['nullable', 'numeric', 'gte:0']], [], __('payments.validation_attributes'))->validate();
             $customer = ($data['customer_id'] ?? null) === null ? null : Customer::whereKey($data['customer_id'])->lockForUpdate()->firstOrFail();
             if ($invoice !== null) {
                 $invoice = SalesInvoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
@@ -73,6 +75,14 @@ class CustomerPayments
                 $data[$field] = $data[$field] === null ? null : (int) $data[$field];
             }
             $data['amount'] = app(PaymentMoney::class)->normalize($data['amount'] ?? null, 'EGP');
+            $data['base_amount'] = app(PaymentMoney::class)->normalize($data['base_amount'] ?? $data['amount'], 'EGP');
+            $data['surcharge_amount'] = BigDecimal::of($data['surcharge_amount'] ?? 0)->isZero() ? '0.0000' : app(PaymentMoney::class)->normalize($data['surcharge_amount'], 'EGP');
+            if (! BigDecimal::of($data['base_amount'])->plus($data['surcharge_amount'])->isEqualTo($data['amount'])) {
+                $access->invalid('amount', 'Payment amount must equal its base amount plus surcharge.');
+            }
+            if ($posContext === null && (! BigDecimal::of($data['surcharge_amount'])->isZero() || ! BigDecimal::of($data['base_amount'])->isEqualTo($data['amount']))) {
+                $access->invalid('surcharge_amount', 'Payment surcharges are controlled by POS checkout.');
+            }
             $payload = $data + ['location_id' => $location, 'direction' => 'in', 'currency' => 'EGP', 'source_document_type' => $invoice === null ? null : 'sales_invoice', 'source_document_reference' => $invoice?->uuid];
             if ($posContext !== null) {
                 if ($invoice === null) {

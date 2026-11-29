@@ -34,17 +34,24 @@ class PaymentMethods
             $access->authorize($actor, PaymentsPermissions::VIEW);
             $access->authorize($actor, PaymentsPermissions::MANAGE_METHODS);
             $method = $method === null ? new PaymentMethod : PaymentMethod::whereKey($method->id)->lockForUpdate()->firstOrFail();
-            $allowed = ['name', 'type', 'is_active', 'requires_reference', 'available_in_pos', 'sort_order'];
+            $allowed = ['name', 'type', 'is_active', 'requires_reference', 'available_in_pos', 'surcharge_enabled', 'surcharge_type', 'surcharge_value', 'sort_order'];
             if (array_diff(array_keys($data), $allowed) !== []) {
                 throw ValidationException::withMessages(['method' => __('payment_methods.validation.protected')]);
             }
-            $values = array_replace(['is_active' => true, 'requires_reference' => false, 'available_in_pos' => true, 'sort_order' => 0], $method->exists ? $method->only($allowed) : [], $data);
+            $values = array_replace(['is_active' => true, 'requires_reference' => false, 'available_in_pos' => true, 'surcharge_enabled' => false, 'surcharge_type' => null, 'surcharge_value' => 0, 'sort_order' => 0], $method->exists ? $method->only($allowed) : [], $data);
             if ($values['type'] === 'cash') {
                 $values['requires_reference'] = false;
+                $values['surcharge_enabled'] = false;
+            }
+            if (! $values['surcharge_enabled']) {
+                $values['surcharge_type'] = null;
+                $values['surcharge_value'] = 0;
             }
             $validated = Validator::make($values, [
                 'name' => ['required', 'string', 'max:150'], 'type' => ['required', Rule::in(PaymentMethod::TYPES)],
                 'is_active' => ['required', 'boolean'], 'requires_reference' => ['required', 'boolean'], 'available_in_pos' => ['required', 'boolean'],
+                'surcharge_enabled' => ['required', 'boolean'], 'surcharge_type' => ['nullable', 'required_if:surcharge_enabled,true', Rule::in(['fixed', 'percentage'])],
+                'surcharge_value' => ['required', 'numeric', 'decimal:0,4', 'min:0', Rule::when($values['surcharge_type'] === 'percentage', ['max:100'])],
                 'sort_order' => ['required', 'integer', 'min:0', 'max:4294967295'],
             ], __('payment_methods.validation.rules'), __('payment_methods.fields'))->validate();
             if ($method->exists && $validated['type'] !== $method->type) {

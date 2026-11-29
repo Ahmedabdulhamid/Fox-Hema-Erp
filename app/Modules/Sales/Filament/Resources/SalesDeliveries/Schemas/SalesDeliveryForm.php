@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesDeliveries\Schemas;
 
+use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\Products\Filament\CommercialSelectors;
 use App\Modules\Products\Filament\ProductLinePreview;
@@ -58,6 +59,7 @@ class SalesDeliveryForm
                             return ProductLinePreview::byKeys($order->items()->getQuery(), $ids)->with(['variant.images', 'variant.product.images'])->get()->keyBy('id');
                         }, 'variant'),
                         TextInput::make('quantity')->label(__('Delivery draft quantity'))->required()->default('1')
+                            ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
                             ->type('number')->step('0.0001')->minValue('0.0001')->inputMode('decimal'),
                     ]),
             ]),

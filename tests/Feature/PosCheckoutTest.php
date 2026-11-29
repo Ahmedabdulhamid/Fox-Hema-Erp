@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Http\Middleware\BindPosOfflineContext;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\Module;
+use App\Modules\AccessManagement\Models\Role;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\LocationContext;
@@ -13,6 +14,7 @@ use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
 use App\Modules\Discounts\Models\Discount;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Services\InventoryPermissions;
+use App\Modules\Inventory\Services\StockReplenishmentWorkflow;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentMethod;
@@ -22,6 +24,7 @@ use App\Modules\POS\Filament\Pages\PosTerminal;
 use App\Modules\POS\Filament\Resources\PosSessions\Pages\ListPosSessions;
 use App\Modules\POS\Models\PosSession;
 use App\Modules\POS\Models\PosTransaction;
+use App\Modules\POS\Models\StockReplenishmentRequest;
 use App\Modules\POS\Services\LocalOfflineSaleRecovery;
 use App\Modules\POS\Services\PosAccess;
 use App\Modules\POS\Services\PosCheckoutService;
@@ -33,6 +36,7 @@ use App\Modules\POS\Services\PosOfflineSaleSyncService;
 use App\Modules\POS\Services\PosPermissions;
 use App\Modules\POS\Services\PosShiftService;
 use App\Modules\POS\Services\PosTerminalCatalog;
+use App\Modules\POS\Services\StockReplenishmentRequests;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Category;
 use App\Modules\Products\Models\Color;
@@ -40,11 +44,13 @@ use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
 use App\Modules\Purchasing\Models\Supplier;
+use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
 use App\Modules\Purchasing\Services\PurchaseOrderService;
 use App\Modules\Purchasing\Services\PurchaseReceiptService;
 use App\Modules\Purchasing\Services\PurchasingPermissions;
 use App\Modules\Sales\Models\SalesInvoice;
+use App\Modules\Sales\Services\SalesLinePricing;
 use App\Modules\Sales\Services\SalesPermissions;
 use App\Modules\Treasury\Models\TreasuryAccount;
 use App\Modules\Treasury\Services\TreasuryPermissions;
@@ -52,6 +58,8 @@ use App\Modules\Treasury\Services\TreasuryService;
 use Closure;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -178,6 +186,53 @@ class PosCheckoutTest extends TestCase
             $this->assertArrayHasKey('client_transaction_id', $exception->errors());
         }
         $this->assertSame($beforeReplay, $this->snapshot());
+    }
+
+    public function test_recent_history_uses_invoice_snapshots_and_batched_relationship_queries(): void
+    {
+        $this->variant->product()->update(['name' => 'Historical POS product']);
+        $this->variant->update(['sku' => 'HISTORY-SKU']);
+
+        $checkout = app(PosCheckoutService::class);
+        $firstTransaction = $checkout->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $firstInvoiceItem = $firstTransaction->salesInvoice->items()->firstOrFail();
+        $productNameAtSale = $firstInvoiceItem->commercial_snapshot['product_name'];
+        $skuAtSale = $firstInvoiceItem->commercial_snapshot['sku'];
+
+        $this->variant->product()->update(['name' => 'Changed catalog product']);
+        $this->variant->update(['sku' => 'CURRENT-SKU']);
+
+        $terminal = new PosTerminal;
+        $terminal->locationId = (int) $this->branch->id;
+        $queryCount = 0;
+        DB::listen(function (QueryExecuted $query) use (&$queryCount): void {
+            if (str_starts_with(strtolower(ltrim($query->sql)), 'select')) {
+                $queryCount++;
+            }
+        });
+
+        $oneInvoiceHistory = $terminal->recentTransactions();
+        $oneInvoiceQueryCount = $queryCount;
+        $this->assertCount(1, $oneInvoiceHistory);
+        $firstInvoiceHistory = collect($oneInvoiceHistory)->firstWhere('invoice_number', $firstTransaction->salesInvoice->invoice_number);
+        $this->assertNotNull($firstInvoiceHistory);
+        $this->assertSame($productNameAtSale, $firstInvoiceHistory['items'][0]['product_name']);
+        $this->assertSame($skuAtSale, $firstInvoiceHistory['items'][0]['sku']);
+
+        for ($sale = 0; $sale < 2; $sale++) {
+            $checkout->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        }
+
+        $queryCount = 0;
+        $severalInvoicesHistory = $terminal->recentTransactions();
+        $severalInvoicesQueryCount = $queryCount;
+
+        $this->assertCount(3, $severalInvoicesHistory);
+        $this->assertLessThanOrEqual(
+            $oneInvoiceQueryCount + 1,
+            $severalInvoicesQueryCount,
+            "History query count grew from {$oneInvoiceQueryCount} to {$severalInvoicesQueryCount} for three invoices.",
+        );
     }
 
     public function test_offline_sale_sync_posts_once_and_retries_without_duplicate_financial_or_inventory_records(): void
@@ -724,6 +779,66 @@ class PosCheckoutTest extends TestCase
         $this->assertDatabaseCount('pos_transactions', 0);
     }
 
+    public function test_terminal_adds_the_selected_variant_to_the_cart(): void
+    {
+        $size = Size::factory()->create(['is_active' => true]);
+        $color = Color::factory()->create(['is_active' => true]);
+        $otherVariant = ProductVariant::factory()->create([
+            'product_id' => $this->variant->product_id,
+            'size_id' => $size->id,
+            'color_id' => $color->id,
+            'sku' => 'POS-CART-SKU',
+            'barcode' => 'POS-CART-BARCODE',
+            'is_active' => true,
+        ]);
+        StockBalance::create([
+            'variant_id' => $otherVariant->id,
+            'location_id' => $this->branch->id,
+            'quantity_on_hand' => '4',
+            'quantity_reserved' => '0',
+            'quantity_available' => '4',
+        ]);
+
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id, (int) $this->variant->id)
+            ->call('addProduct', (int) $this->variant->product_id, (int) $otherVariant->id)
+            ->assertHasNoErrors()
+            ->assertSet('cart', [
+                $this->variant->id => ['quantity' => 1, 'discount_id' => null],
+                $otherVariant->id => ['quantity' => 1, 'discount_id' => null],
+            ])
+            ->assertSet('cartQuote.total_amount', '200.0000');
+
+        $items = collect($terminal->get('cartQuote.items'))->keyBy('variant_id');
+        $this->assertCount(2, $items);
+        $this->assertSame('POS-CART-SKU', $items->get($otherVariant->id)['sku']);
+        $this->assertSame('POS-CART-BARCODE', $items->get($otherVariant->id)['barcode']);
+        $this->assertSame($size->name, $items->get($otherVariant->id)['size']);
+        $this->assertSame($color->name, $items->get($otherVariant->id)['color']);
+
+        $this->assertDatabaseCount('pos_transactions', 0);
+    }
+
+    public function test_terminal_quantity_input_validates_whole_units_and_available_stock(): void
+    {
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id, (int) $this->variant->id)
+            ->call('setQuantity', (int) $this->variant->id, '5')
+            ->assertHasNoErrors()
+            ->assertSet('cart.'.$this->variant->id.'.quantity', '5')
+            ->assertSet('cartQuote.total_amount', '500.0000');
+
+        $terminal->call('setQuantity', (int) $this->variant->id, '11')
+            ->assertHasErrors(['cart.'.$this->variant->id.'.quantity'])
+            ->assertSet('cart.'.$this->variant->id.'.quantity', '5');
+
+        $terminal->call('setQuantity', (int) $this->variant->id, '1.5')
+            ->assertHasErrors(['quantity'])
+            ->assertSet('cart.'.$this->variant->id.'.quantity', '5');
+
+        $this->assertDatabaseCount('pos_transactions', 0);
+    }
+
     public function test_offline_return_sync_creates_only_an_idempotent_draft_and_rechecks_permissions(): void
     {
         $sale = app(PosCheckoutService::class)->checkout(
@@ -814,6 +929,310 @@ class PosCheckoutTest extends TestCase
         $this->assertDatabaseCount('sales_returns', 1);
     }
 
+    public function test_offline_catalog_variant_query_growth_and_payload_are_measured(): void
+    {
+        $this->variant->product()->update([
+            'name' => 'Z Catalog Existing',
+            'has_fixed_selling_price' => true,
+            'sale_price' => '100.0000',
+        ]);
+        $queries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$queries): void {
+            $sql = strtolower(preg_replace('/[`"\[\]]/', '', trim($query->sql)));
+            $sql = preg_replace('/\s+/', ' ', $sql);
+            $sql = preg_replace('/\bin \(\d+(?:,\s*\d+)*\)/', 'in (?)', $sql);
+            $queries[] = [
+                'fingerprint' => hash('sha256', $sql),
+                'sql' => $sql,
+                'time_ms' => $query->time,
+            ];
+        });
+
+        $catalogService = app(PosTerminalCatalog::class);
+        $measureCatalog = function (Closure $generateCatalog) use (&$queries): array {
+            $queries = [];
+            memory_reset_peak_usage();
+            $startingMemory = memory_get_usage(true);
+            $startedAt = hrtime(true);
+            $catalog = $generateCatalog();
+            $wallTimeMs = (hrtime(true) - $startedAt) / 1_000_000;
+            $peakMemory = memory_get_peak_usage(true);
+            $variantQueries = array_values(array_filter($queries, static fn (array $query): bool => str_contains($query['sql'], 'from product_variants where product_variants.id = ')
+                || str_contains($query['sql'], 'from product_variants where product_variants.id in (')));
+            $productQueries = array_values(array_filter($queries, static fn (array $query): bool => str_contains($query['sql'], 'from products where products.id in (')));
+            $variantFingerprints = array_count_values(array_column($variantQueries, 'fingerprint'));
+            $productFingerprints = array_count_values(array_column($productQueries, 'fingerprint'));
+            $repeatedExecutions = static fn (array $fingerprints): int => array_sum(array_map(
+                static fn (int $count): int => max(0, $count - 1),
+                $fingerprints,
+            ));
+
+            return [
+                'payload' => $catalog,
+                'product_count' => count($catalog['items']),
+                'variant_count' => array_sum(array_map(
+                    static fn (array $product): int => count($product['variants']),
+                    $catalog['items'],
+                )),
+                'query_count' => count($queries),
+                'variant_lookup_queries' => count($variantQueries),
+                'product_eager_queries' => count($productQueries),
+                'repeated_variant_queries' => $repeatedExecutions($variantFingerprints),
+                'repeated_product_queries' => $repeatedExecutions($productFingerprints),
+                'sql_time_ms' => array_sum(array_column($queries, 'time_ms')),
+                'wall_time_ms' => $wallTimeMs,
+                'peak_memory_bytes' => $peakMemory,
+                'peak_memory_delta_bytes' => max(0, $peakMemory - $startingMemory),
+                'payload_sha256' => hash('sha256', json_encode($catalog, JSON_THROW_ON_ERROR)),
+                'variant_fingerprints' => array_keys($variantFingerprints),
+                'product_fingerprints' => array_keys($productFingerprints),
+            ];
+        };
+        $runThreeMeasurements = fn (Closure $generateCatalog): array => array_map(
+            fn (int $measurement): array => $measureCatalog($generateCatalog),
+            range(1, 3),
+        );
+        $generateCurrentCatalog = fn (): array => $catalogService->offlineCatalogPage($this->actor, (int) $this->branch->id, 1);
+        $queryProductPageMethod = new \ReflectionMethod($catalogService, 'queryProductPage');
+        $queryProductPageMethod->setAccessible(true);
+        $eligibleTaxIdsMethod = new \ReflectionMethod($catalogService, 'eligibleTaxIds');
+        $eligibleTaxIdsMethod->setAccessible(true);
+        $generateLegacyCatalog = function () use ($catalogService, $queryProductPageMethod, $eligibleTaxIdsMethod): array {
+            app(PosAccess::class)->authorize($this->actor, PosPermissions::CHECKOUT, (int) $this->branch->id);
+            $legacyCatalog = $queryProductPageMethod->invoke($catalogService, (int) $this->branch->id, [
+                'search' => '',
+                'category_id' => null,
+                'brand_id' => null,
+                'size_id' => null,
+                'color_id' => null,
+            ], 1, 50, false);
+            $taxIdsByProduct = $eligibleTaxIdsMethod->invoke($catalogService, array_column($legacyCatalog['items'], 'id'));
+
+            foreach ($legacyCatalog['items'] as &$product) {
+                foreach ($product['variants'] as &$variant) {
+                    $model = ProductVariant::with('product')->findOrFail($variant['id']);
+                    $details = app(SalesLinePricing::class)->line($model, [
+                        'quantity' => '1.0000',
+                        'tax_ids' => $taxIdsByProduct[$product['id']] ?? [],
+                    ]);
+                    $variant['price'] = app(PurchaseOrderCalculator::class)->decimal($details['unit_price'], 'catalog.price');
+                    $variant['taxes'] = array_map(fn (array $tax): array => [
+                        'id' => (int) $tax['id'],
+                        'type' => $tax['type'],
+                        'price_inclusion' => $tax['price_inclusion'],
+                        'rate' => app(PurchaseOrderCalculator::class)->decimal($tax['rate'], 'catalog.tax'),
+                    ], $details['commercial_snapshot']['taxes']);
+                }
+                unset($variant);
+            }
+            unset($product);
+
+            return $legacyCatalog;
+        };
+        $smallCatalogRuns = $runThreeMeasurements($generateCurrentCatalog);
+        $smallLegacyRuns = $runThreeMeasurements($generateLegacyCatalog);
+
+        $categoryId = (int) $this->variant->product->category_id;
+        $alpha = Product::factory()->create([
+            'name' => 'A Catalog',
+            'category_id' => $categoryId,
+            'status' => 'active',
+            'is_active' => true,
+            'has_fixed_selling_price' => true,
+            'sale_price' => '25.0000',
+        ]);
+        $alphaFirstVariant = ProductVariant::factory()->create([
+            'product_id' => $alpha->id,
+            'sku' => 'A-CATALOG-01',
+            'sale_price' => '12.3400',
+            'is_active' => true,
+        ]);
+        $alphaSecondVariant = ProductVariant::factory()->create([
+            'product_id' => $alpha->id,
+            'sku' => 'A-CATALOG-02',
+            'sale_price' => '15.0000',
+            'is_active' => true,
+        ]);
+        $this->configureSalesPricing($alphaFirstVariant, '5.0000', '7.5000');
+        StockBalance::query()->create([
+            'variant_id' => $alphaFirstVariant->id,
+            'location_id' => $this->branch->id,
+            'quantity_on_hand' => '7.0000',
+            'quantity_reserved' => '2.0000',
+            'quantity_available' => '5.0000',
+        ]);
+
+        $beta = Product::factory()->create([
+            'name' => 'B Unknown Size',
+            'category_id' => $categoryId,
+            'status' => 'active',
+            'is_active' => true,
+            'has_fixed_selling_price' => false,
+            'sale_price' => '99.0000',
+        ]);
+        ProductVariant::factory()->create([
+            'product_id' => $beta->id,
+            'sku' => 'B-CATALOG-01',
+            'sale_price' => '18.5000',
+            'is_active' => true,
+        ]);
+        ProductVariant::factory()->create([
+            'product_id' => $beta->id,
+            'sku' => 'B-CATALOG-02',
+            'sale_price' => '19.5000',
+            'is_active' => true,
+        ]);
+        $unallocatedVariant = ProductVariant::factory()->create([
+            'product_id' => $beta->id,
+            'sku' => 'B-CATALOG-UNALLOCATED',
+            'is_active' => true,
+        ]);
+        DB::table('product_variants')
+            ->where('id', $unallocatedVariant->id)
+            ->update(['unallocated_product_id' => $alpha->id]);
+
+        $largeCatalogRuns = $runThreeMeasurements($generateCurrentCatalog);
+        $largeLegacyRuns = $runThreeMeasurements($generateLegacyCatalog);
+        $smallCatalog = $smallCatalogRuns[0]['payload'];
+        $largeCatalog = $largeCatalogRuns[0]['payload'];
+
+        $this->assertSame($smallCatalog, $smallLegacyRuns[0]['payload']);
+        $this->assertSame($largeCatalog, $largeLegacyRuns[0]['payload']);
+        $this->assertSame($smallLegacyRuns[0]['payload'], $smallLegacyRuns[1]['payload']);
+        $this->assertSame($smallLegacyRuns[0]['payload'], $smallLegacyRuns[2]['payload']);
+        $this->assertSame($largeLegacyRuns[0]['payload'], $largeLegacyRuns[1]['payload']);
+        $this->assertSame($largeLegacyRuns[0]['payload'], $largeLegacyRuns[2]['payload']);
+        $this->assertSame($smallCatalog, $smallCatalogRuns[1]['payload']);
+        $this->assertSame($smallCatalog, $smallCatalogRuns[2]['payload']);
+        $this->assertSame($largeCatalog, $largeCatalogRuns[1]['payload']);
+        $this->assertSame($largeCatalog, $largeCatalogRuns[2]['payload']);
+        $this->assertCount(1, $smallCatalog['items']);
+        $this->assertSame('100.0000', $smallCatalog['items'][0]['variants'][0]['price']);
+        $this->assertSame('10.0000', $smallCatalog['items'][0]['variants'][0]['available']);
+        $this->assertSame(['A Catalog', 'B Unknown Size', 'Z Catalog Existing'], array_column($largeCatalog['items'], 'name'));
+        $this->assertSame(3, $largeCatalog['total']);
+        $this->assertSame(1, $largeCatalog['page']);
+        $this->assertSame(1, $largeCatalog['last_page']);
+
+        $alphaPayload = $largeCatalog['items'][0];
+        $this->assertSame([
+            (int) $alphaFirstVariant->id,
+            (int) $alphaSecondVariant->id,
+        ], array_column($alphaPayload['variants'], 'id'));
+        $this->assertSame(['A-CATALOG-01', 'A-CATALOG-02'], array_column($alphaPayload['variants'], 'sku'));
+        $this->assertSame(['25.0000', '25.0000'], array_column($alphaPayload['variants'], 'price'));
+        $this->assertSame(['5.0000', '0.0000'], array_column($alphaPayload['variants'], 'available'));
+        $this->assertSame('5.0000', $alphaPayload['discounts'][0]['value']);
+        $this->assertSame('7.5000', $alphaPayload['variants'][0]['taxes'][0]['rate']);
+
+        $betaPayload = $largeCatalog['items'][1];
+        $this->assertSame(['18.5000', '19.5000'], array_column($betaPayload['variants'], 'price'));
+        $this->assertSame(['0.0000', '0.0000'], array_column($betaPayload['variants'], 'available'));
+        $this->assertNotContains((int) $unallocatedVariant->id, array_column($betaPayload['variants'], 'id'));
+        $this->assertNull($betaPayload['variants'][0]['size']);
+        $this->assertStringStartsWith('B Unknown Size', $betaPayload['variants'][0]['label']);
+        $this->assertSame(5, array_sum(array_map(
+            static fn (array $product): int => count($product['variants']),
+            $largeCatalog['items'],
+        )));
+
+        $summarize = static function (array $runs): array {
+            $median = static function (string $metric) use ($runs): float {
+                $values = array_column($runs, $metric);
+                sort($values, SORT_NUMERIC);
+
+                return (float) $values[intdiv(count($values), 2)];
+            };
+
+            return [
+                'product_count' => $runs[0]['product_count'],
+                'variant_count' => $runs[0]['variant_count'],
+                'query_count' => $runs[0]['query_count'],
+                'variant_lookup_queries' => $runs[0]['variant_lookup_queries'],
+                'product_eager_queries' => $runs[0]['product_eager_queries'],
+                'repeated_variant_queries' => $runs[0]['repeated_variant_queries'],
+                'repeated_product_queries' => $runs[0]['repeated_product_queries'],
+                'sql_time_ms_median' => $median('sql_time_ms'),
+                'catalog_wall_time_ms_median' => $median('wall_time_ms'),
+                'peak_memory_bytes_max' => max(array_column($runs, 'peak_memory_bytes')),
+                'peak_memory_delta_bytes_max' => max(array_column($runs, 'peak_memory_delta_bytes')),
+                'payload_sha256' => $runs[0]['payload_sha256'],
+                'variant_fingerprints' => $runs[0]['variant_fingerprints'],
+                'product_fingerprints' => $runs[0]['product_fingerprints'],
+            ];
+        };
+
+        fwrite(STDERR, 'POS_CATALOG_MEASUREMENTS '.json_encode([
+            'one_variant' => [
+                'before' => $summarize($smallLegacyRuns),
+                'after' => $summarize($smallCatalogRuns),
+            ],
+            'five_variants' => [
+                'before' => $summarize($largeLegacyRuns),
+                'after' => $summarize($largeCatalogRuns),
+            ],
+        ], JSON_THROW_ON_ERROR).PHP_EOL);
+
+        $this->assertSame([1], array_values(array_unique(array_column($smallLegacyRuns, 'variant_lookup_queries'))));
+        $this->assertSame([1], array_values(array_unique(array_column($smallLegacyRuns, 'product_eager_queries'))));
+        $this->assertSame([5], array_values(array_unique(array_column($largeLegacyRuns, 'variant_lookup_queries'))));
+        $this->assertSame([5], array_values(array_unique(array_column($largeLegacyRuns, 'product_eager_queries'))));
+        $this->assertSame([1], array_values(array_unique(array_column($smallCatalogRuns, 'variant_lookup_queries'))));
+        $this->assertSame([0], array_values(array_unique(array_column($smallCatalogRuns, 'product_eager_queries'))));
+        $this->assertSame([1], array_values(array_unique(array_column($largeCatalogRuns, 'variant_lookup_queries'))));
+        $this->assertSame([0], array_values(array_unique(array_column($largeCatalogRuns, 'product_eager_queries'))));
+        $this->assertSame(22, $smallLegacyRuns[0]['query_count']);
+        $this->assertSame(38, $largeLegacyRuns[0]['query_count']);
+        $this->assertSame(21, $smallCatalogRuns[0]['query_count']);
+        $this->assertSame(29, $largeCatalogRuns[0]['query_count']);
+        $this->assertSame(16, $largeLegacyRuns[0]['query_count'] - $smallLegacyRuns[0]['query_count']);
+        $this->assertSame(8, $largeCatalogRuns[0]['query_count'] - $smallCatalogRuns[0]['query_count']);
+    }
+
+    public function test_offline_catalog_throws_when_a_serialized_variant_is_missing(): void
+    {
+        $missingVariant = ProductVariant::factory()->create([
+            'product_id' => $this->variant->product_id,
+            'sku' => 'MISSING-CATALOG-VARIANT',
+            'is_active' => true,
+        ]);
+        $missingVariantId = (int) $missingVariant->id;
+        $variantDeleted = false;
+        DB::listen(static function (QueryExecuted $query) use (&$variantDeleted, $missingVariantId): void {
+            $sql = strtolower(preg_replace('/[`"\[\]]/', '', trim($query->sql)));
+            if (! $variantDeleted && str_starts_with($sql, 'select') && str_contains($sql, ' from taxes ')) {
+                $variantDeleted = true;
+                DB::table('product_variants')->where('id', $missingVariantId)->delete();
+            }
+        });
+
+        try {
+            app(PosTerminalCatalog::class)->offlineCatalogPage($this->actor, (int) $this->branch->id, 1);
+            $this->fail('A variant missing after catalog serialization was silently skipped.');
+        } catch (ModelNotFoundException $exception) {
+            $this->assertSame(ProductVariant::class, $exception->getModel());
+            $this->assertContains($missingVariantId, $exception->getIds());
+        }
+
+        $this->assertTrue($variantDeleted, 'The fixture must remove the variant between page serialization and model loading.');
+    }
+
+    public function test_offline_catalog_rejects_an_unassigned_branch(): void
+    {
+        $unassignedBranch = Location::create([
+            'name' => 'Unassigned catalog branch',
+            'type' => 'branch',
+            'is_active' => true,
+        ]);
+
+        try {
+            app(PosTerminalCatalog::class)->offlineCatalogPage($this->actor, (int) $unassignedBranch->id, 1);
+            $this->fail('The POS catalog was returned for a branch outside the actor scope.');
+        } catch (HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+    }
+
     public function test_offline_catalog_is_scoped_and_supplies_configured_payment_methods(): void
     {
         $terminal = Livewire::test(PosTerminal::class);
@@ -891,27 +1310,243 @@ class PosCheckoutTest extends TestCase
         $this->assertSame($before, $this->snapshot());
     }
 
-    public function test_checkout_rejects_multiple_tenders_even_when_methods_are_configured(): void
+    public function test_manual_discount_and_split_payment_surcharge_are_snapshotted_and_reconciled(): void
     {
-        $card = PaymentMethod::factory()->create(['type' => 'card', 'requires_reference' => true, 'available_in_pos' => true]);
+        $card = PaymentMethod::factory()->create([
+            'type' => 'card',
+            'requires_reference' => true,
+            'available_in_pos' => true,
+            'surcharge_enabled' => true,
+            'surcharge_type' => 'percentage',
+            'surcharge_value' => '1.0000',
+        ]);
         $this->shift->update(['status' => 'closed', 'closed_at' => now()]);
         app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $card->id, null);
         $this->shift = app(PosShiftService::class)->open($this->actor, (int) $this->shift->pos_device_id,
             (int) $this->cash->id, '0', (string) Str::uuid7());
+        $splitTerminal = Livewire::test(PosTerminal::class)
+            ->set('cartQuote.total_amount', '2500.0000')
+            ->set('tenders', [
+                $this->method->id => ['amount' => '1500', 'external_reference' => ''],
+                $card->id => ['amount' => '1000', 'external_reference' => 'CARD-123'],
+            ]);
+        $this->assertSame('10.0000', $splitTerminal->instance()->checkoutTotals()['surcharge']);
+        $this->assertSame('10.0000', $splitTerminal->instance()->checkoutTotals()['method_surcharges'][$card->id]);
+
         $payload = $this->payload();
+        $payload['manual_discount_type'] = 'fixed';
+        $payload['manual_discount_value'] = '20';
         $payload['tenders'] = [
             ['payment_method_id' => $this->method->id, 'amount' => '40'],
-            ['payment_method_id' => $card->id, 'amount' => '60', 'external_reference' => 'CARD-123'],
+            ['payment_method_id' => $card->id, 'amount' => '40', 'external_reference' => 'CARD-123'],
+            ['payment_method_id' => $card->id, 'amount' => '0.0000', 'external_reference' => ''],
         ];
         $payload['cash_received'] = '40';
+        $invalidPayload = $payload;
+        $invalidPayload['tenders'][2]['amount'] = '-0.01';
+        $beforeInvalidCheckout = $this->snapshot();
+
+        try {
+            app(PosCheckoutService::class)->checkout(
+                $this->actor,
+                (int) $this->shift->id,
+                (string) Str::uuid7(),
+                $invalidPayload,
+            );
+            $this->fail('Checkout accepted a negative tender amount.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('tenders.2.amount', $exception->errors());
+        }
+
+        $this->assertSame($beforeInvalidCheckout, $this->snapshot());
+        $transaction = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $payload);
+
+        $this->assertSame('80.0000', $transaction->salesInvoice->total_amount);
+        $this->assertSame('20.0000', $transaction->result_payload['manual_discount_amount']);
+        $this->assertSame(
+            '20.0000',
+            $transaction->salesInvoice->items()->sole()->commercial_snapshot['order_pricing']['order_discount_amount'],
+        );
+        $this->assertSame('0.4000', $transaction->result_payload['surcharge_amount']);
+        $this->assertSame('80.4000', $transaction->result_payload['payable_amount']);
+        $this->assertSame('20.0000', $transaction->salesOrder->items()->sole()->commercial_snapshot['order_discount_amount']);
+        $this->assertSame('40.0000', app(TreasuryService::class)->balance($this->actor, $this->cash));
+        $this->assertDatabaseCount('payments', 2);
+        $this->assertDatabaseHas('payments', [
+            'payment_method_id' => $card->id,
+            'base_amount' => '40.0000',
+            'surcharge_amount' => '0.4000',
+            'amount' => '40.4000',
+        ]);
+        $this->assertSame('80.0000', (string) DB::table('payment_allocations')->sum('amount'));
+    }
+
+    public function test_fixed_payment_surcharge_is_shown_calculated_once_and_refreshed_for_pos(): void
+    {
+        $this->variant->product()->update(['sale_price' => '2500']);
+        $wallet = PaymentMethod::factory()->create([
+            'type' => 'wallet',
+            'requires_reference' => true,
+            'available_in_pos' => true,
+            'surcharge_enabled' => true,
+            'surcharge_type' => 'fixed',
+            'surcharge_value' => '50.0000',
+        ]);
+        app(PosDeviceManagement::class)->configurePaymentMethod(
+            $this->actor,
+            $this->shift->posDevice,
+            (int) $wallet->id,
+            null,
+        );
+
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id)
+            ->call('openCheckout');
+        $this->assertSame([
+            $this->method->id => ['amount' => '2500.0000', 'external_reference' => ''],
+        ], $terminal->instance()->tenders);
+        $this->assertSame('2500.0000', $terminal->instance()->cashReceived);
+        $options = collect($terminal->instance()->checkoutMethods());
+        $walletOption = $options->firstWhere('id', (int) $wallet->id);
+        $this->assertSame(true, $walletOption['surcharge_enabled']);
+        $this->assertSame('fixed', $walletOption['surcharge_type']);
+        $this->assertSame('50.0000', $walletOption['surcharge_value']);
+
+        $terminal->call('selectPaymentMethod', (int) $wallet->id);
+        $this->assertSame([
+            $wallet->id => ['amount' => '2500.0000', 'external_reference' => ''],
+        ], $terminal->instance()->tenders);
+        $this->assertSame('0.00', $terminal->instance()->cashReceived);
+        $this->assertSame('50.0000', $terminal->instance()->checkoutTotals()['surcharge']);
+        $terminal->set('tenders.'.$wallet->id.'.amount', '-1');
+        $this->assertFalse($terminal->instance()->checkoutTotals()['fully_allocated']);
+        $terminal->set('tenders.'.$wallet->id.'.amount', '2500.0000');
+        $terminal->assertSee(__('pos.payment.surcharge_rule', [
+            'type' => __('pos.discount_types.fixed'),
+            'value' => '50',
+        ]));
+
+        $terminal->set('tenders.'.$wallet->id.'.external_reference', 'WALLET-FIXED-50');
+        $totals = $terminal->instance()->checkoutTotals();
+        $this->assertSame('50.0000', $totals['surcharge']);
+        $this->assertSame('50.0000', $totals['method_surcharges'][$wallet->id]);
+        $this->assertSame('2550.0000', $totals['payable']);
+        $terminal->assertSee('50.00')->assertSee('2550.00');
+
+        $terminal->call('checkout')->assertHasNoErrors();
+        $transaction = PosTransaction::query()->where('pos_session_id', $this->shift->id)->sole();
+        $this->assertSame('2500.0000', $transaction->salesInvoice->total_amount);
+        $this->assertSame('50.0000', $transaction->result_payload['surcharge_amount']);
+        $this->assertSame('2550.0000', $transaction->result_payload['payable_amount']);
+        $payment = Payment::query()->where('pos_transaction_id', $transaction->id)->sole();
+        $this->assertSame('fixed', $payment->surcharge_type);
+        $this->assertSame('50.0000', $payment->surcharge_value);
+        $this->assertSame('50.0000', $payment->surcharge_amount);
+        $this->assertSame('2500.0000', $payment->base_amount);
+        $this->assertSame('2550.0000', $payment->amount);
+        $this->assertSame('2500.0000', (string) DB::table('payment_allocations')->sum('amount'));
+
+        $wallet->update(['surcharge_value' => '75.0000']);
+        $refreshedMethods = collect($terminal->instance()->offlineCatalogPage(1)['payment_methods']);
+        $this->assertSame('75.0000', $refreshedMethods->firstWhere('id', (int) $wallet->id)['surcharge_value']);
+    }
+
+    public function test_add_payment_method_allocates_only_the_remaining_amount_and_calculates_cash_change(): void
+    {
+        $this->variant->product()->update(['sale_price' => '100']);
+        $card = PaymentMethod::factory()->create([
+            'type' => 'card',
+            'requires_reference' => true,
+            'available_in_pos' => true,
+            'surcharge_enabled' => true,
+            'surcharge_type' => 'percentage',
+            'surcharge_value' => '1.0000',
+        ]);
+        app(PosDeviceManagement::class)->configurePaymentMethod(
+            $this->actor,
+            $this->shift->posDevice,
+            (int) $card->id,
+            null,
+        );
+
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id)
+            ->call('openCheckout')
+            ->set('tenders.'.$this->method->id.'.amount', '40')
+            ->call('beginAddPaymentMethod')
+            ->set('pendingPaymentMethodId', (int) $card->id)
+            ->call('addPaymentMethod');
+
+        $this->assertSame('40.0000', $terminal->instance()->tenders[$this->method->id]['amount']);
+        $this->assertSame('60.0000', $terminal->instance()->tenders[$card->id]['amount']);
+        $this->assertSame('100.0000', $terminal->instance()->checkoutTotals()['allocated']);
+        $this->assertSame('0.0000', $terminal->instance()->checkoutTotals()['remaining']);
+        $this->assertSame('0.6000', $terminal->instance()->checkoutTotals()['surcharge']);
+
+        $terminal->set('tenders.'.$card->id.'.external_reference', 'CARD-SPLIT-001')
+            ->set('cashReceived', '50');
+        $this->assertSame('10.0000', $terminal->instance()->checkoutTotals()['cash_change']);
+        $terminal->call('checkout')->assertHasNoErrors();
+
+        $transaction = PosTransaction::query()->where('pos_session_id', $this->shift->id)->sole();
+        $this->assertSame('10.0000', $transaction->result_payload['cash_change']);
+        $this->assertSame('100.0000', (string) DB::table('payment_allocations')->sum('amount'));
+        $this->assertSame('0.6000', $transaction->result_payload['surcharge_amount']);
+    }
+
+    public function test_fixed_manual_discount_cash_checkout_posts_and_replays_with_the_same_operation_key(): void
+    {
+        $this->variant->product()->update(['sale_price' => '2500']);
+        $payload = $this->payload();
+        $payload['manual_discount_type'] = 'fixed';
+        $payload['manual_discount_value'] = '500';
+        $payload['tenders'][0]['amount'] = '2000';
+        $payload['cash_received'] = '2000';
+        $key = (string) Str::uuid7();
+        $checkout = app(PosCheckoutService::class);
+        $transaction = $checkout->checkout($this->actor, (int) $this->shift->id, $key, $payload);
+
+        $this->assertSame('2000.0000', $transaction->salesInvoice->total_amount);
+        $this->assertSame('500.0000', $transaction->result_payload['manual_discount_amount']);
+        $this->assertSame($transaction->payload_hash, $checkout->payloadFingerprint($payload));
+        $payment = Payment::query()->where('pos_transaction_id', $transaction->id)->sole();
+        $this->assertSame('2000.0000', $payment->base_amount);
+        $this->assertSame('2000.0000', $payment->amount);
+
+        $replay = $checkout->checkout($this->actor, (int) $this->shift->id, $key, $payload);
+        $this->assertSame($transaction->id, $replay->id);
+
+        $changedPayload = $payload;
+        $changedPayload['manual_discount_value'] = '400';
+        $changedPayload['tenders'][0]['amount'] = '2100';
+        $changedPayload['cash_received'] = '2100';
+        try {
+            $checkout->checkout($this->actor, (int) $this->shift->id, $key, $changedPayload);
+            $this->fail('A changed checkout payload reused a completed operation key.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('client_transaction_id', $exception->errors());
+        }
+
+        $this->assertDatabaseCount('pos_transactions', 1);
+        $this->assertDatabaseCount('sales_invoices', 1);
+        $this->assertDatabaseCount('payments', 1);
+    }
+
+    #[TestWith(['fixed', '101'])]
+    #[TestWith(['percentage', '101'])]
+    #[TestWith(['fixed', '-1'])]
+    public function test_manual_discount_rejects_negative_or_excess_values_without_writes(string $type, string $value): void
+    {
+        $payload = $this->payload();
+        $payload['manual_discount_type'] = $type;
+        $payload['manual_discount_value'] = $value;
         $before = $this->snapshot();
 
         try {
             app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $payload);
-            $this->fail('A split payment was accepted.');
+            $this->fail('An invalid manual discount was accepted.');
         } catch (ValidationException $exception) {
-            $this->assertArrayHasKey('tenders', $exception->errors());
-            $this->assertSame(__('pos.validation.single_payment_method'), $exception->errors()['tenders'][0]);
+            $this->assertArrayHasKey('manual_discount_value', $exception->errors());
         }
 
         $this->assertSame($before, $this->snapshot());
@@ -990,10 +1625,11 @@ class PosCheckoutTest extends TestCase
         $terminal->call('checkout')->assertHasErrors(['cart'])
             ->assertSet('cartQuote.total_amount', $total)->assertSet('showCheckout', false)->assertSet('tenders', []);
         $this->assertDatabaseCount('pos_transactions', 0);
+        $this->assertSame($key, $terminal->get('clientTransactionId'));
         $terminal->call('openCheckout')->assertSet('tenders.'.$this->method->id.'.amount', $total)
             ->call('checkout')->assertHasNoErrors();
         $transaction = PosTransaction::firstOrFail();
-        $this->assertSame($key, $transaction->client_transaction_id);
+        $this->assertNotSame($key, $transaction->client_transaction_id);
         $this->assertSame($total, $transaction->salesInvoice->total_amount);
         $this->assertDatabaseCount('payments', 1);
     }
@@ -1013,6 +1649,31 @@ class PosCheckoutTest extends TestCase
             'location_id' => $this->branch->id, 'quantity_available' => '0']);
         $terminal->call('checkout')->assertHasNoErrors()->assertSet('receiptUuid', $transaction->uuid);
         $this->assertDatabaseCount('pos_transactions', 1);
+        $this->assertDatabaseCount('payments', 1);
+    }
+
+    public function test_terminal_reconciles_a_committed_sale_after_the_checkout_payload_changes(): void
+    {
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id)
+            ->call('openCheckout');
+        $key = $terminal->get('clientTransactionId');
+        $transaction = app(PosCheckoutService::class)->checkout(
+            $this->actor,
+            (int) $this->shift->id,
+            $key,
+            $this->payload(),
+        );
+
+        $terminal->set('cart', [
+            $this->variant->id => ['quantity' => '2', 'discount_id' => null],
+        ])->call('checkout')
+            ->assertHasNoErrors()
+            ->assertSet('receiptUuid', $transaction->uuid)
+            ->assertSet('cart', []);
+
+        $this->assertDatabaseCount('pos_transactions', 1);
+        $this->assertDatabaseCount('sales_invoices', 1);
         $this->assertDatabaseCount('payments', 1);
     }
 
@@ -1229,7 +1890,7 @@ class PosCheckoutTest extends TestCase
             }
             if ($method === 'checkout') {
                 $html = implode('', $response->json('components.0.effects.islandFragments'));
-                $this->assertStringContainsString('x-on:click="window.print()"', $html);
+                $this->assertStringContainsString('data-pos-print-receipt', $html);
                 $this->assertStringNotContainsString('wire:click="printReceipt"', $html);
                 $this->assertStringContainsString('fox-pos-recent', $html);
             }
@@ -1376,7 +2037,14 @@ class PosCheckoutTest extends TestCase
         $transaction = PosTransaction::firstOrFail();
         $key = $terminal->get('clientTransactionId');
         $terminal->assertSet('receiptUuid', $transaction->uuid);
-        $this->assertStringContainsString($transaction->salesInvoice->invoice_number, implode('', $terminal->effects['islandFragments']));
+        $terminal->assertSee(__('pos.receipt.quantity_total'))
+            ->assertSee(__('pos.receipt.paid_amount'))
+            ->assertSee(__('pos.receipt.line_discount'))
+            ->assertSee(__('pos.receipt.order_discount'));
+        $receiptHtml = implode('', $terminal->effects['islandFragments']);
+        $this->assertStringContainsString($transaction->salesInvoice->invoice_number, $receiptHtml);
+        $this->assertStringContainsString('data-pos-print-receipt', $receiptHtml);
+        $this->assertStringNotContainsString('class="fox-pos-receipt-product-image"', $receiptHtml);
         $terminal->call('printReceipt')->assertDispatched('pos-print-receipt')
             ->call('startNewSale')->assertSet('receiptUuid', null);
         $this->assertNotSame($key, $terminal->get('clientTransactionId'));
@@ -1384,5 +2052,97 @@ class PosCheckoutTest extends TestCase
             ->call('openCheckout')->call('checkout')->assertHasNoErrors();
         $this->assertDatabaseCount('pos_transactions', 2);
         $this->assertDatabaseCount('payments', 2);
+    }
+
+    public function test_out_of_stock_variant_can_be_requested_without_becoming_saleable(): void
+    {
+        DB::table('stock_balances')->where('variant_id', $this->variant->id)->where('location_id', $this->branch->id)
+            ->update(['quantity_on_hand' => '0.0000', 'quantity_reserved' => '0.0000', 'quantity_available' => '0.0000']);
+        $movementCount = DB::table('stock_movements')->count();
+        $catalog = app(PosTerminalCatalog::class)->productPage($this->actor, (int) $this->branch->id, [
+            'search' => '', 'category_id' => null, 'brand_id' => null, 'size_id' => null, 'color_id' => null,
+        ], 1);
+
+        $this->assertSame('0.0000', $catalog['items'][0]['variants'][0]['available']);
+        try {
+            app(PosTerminalCatalog::class)->cartSelection($this->actor, (int) $this->branch->id, (int) $this->variant->product_id, (int) $this->variant->id);
+            $this->fail('An out-of-stock variant must not be added to a sale.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('cart', $exception->errors());
+        }
+
+        $manager = User::factory()->create(['is_active' => true]);
+        $manager->locations()->attach($this->branch);
+        $managerRole = Role::create([
+            'name' => 'stock_request_manager',
+            'guard_name' => 'web',
+            'location_id' => $this->branch->id,
+        ]);
+        $managerRole->givePermissionTo(InventoryPermissions::REPLENISHMENT_REQUESTS_LIST);
+        $manager->assignRole($managerRole);
+
+        $terminal = Livewire::test(PosTerminal::class)->call('openStockRequest', (int) $this->variant->product_id, (int) $this->variant->id)
+            ->assertSet('showStockRequest', true)
+            ->set('stockRequestQuantity', '3')
+            ->set('stockRequestNotes', 'Restock this variant')
+            ->call('submitStockRequest')
+            ->assertHasNoErrors()
+            ->assertSet('showStockRequest', false);
+        $this->assertDatabaseCount('pos_stock_replenishment_requests', 1);
+        $request = StockReplenishmentRequest::query()->sole();
+        $this->assertSame((int) $this->branch->id, (int) $request->location_id);
+        $this->assertSame((int) $this->actor->id, (int) $request->requested_by);
+        $this->assertSame((int) $this->variant->id, (int) $request->variant_id);
+        $this->assertSame('0.0000', $request->available_quantity);
+        $this->assertSame('3.0000', $request->requested_quantity);
+        $this->assertSame('pending', $request->status);
+        $this->assertSame($movementCount, DB::table('stock_movements')->count());
+        $this->assertSame(1, $manager->notifications()->count());
+
+        $key = (string) Str::uuid7();
+        $first = app(StockReplenishmentRequests::class)->create(
+            $this->actor,
+            (int) $this->shift->id,
+            (int) $this->variant->id,
+            '1',
+            null,
+            $key,
+        );
+        $replay = app(StockReplenishmentRequests::class)->create(
+            $this->actor,
+            (int) $this->shift->id,
+            (int) $this->variant->id,
+            '1',
+            null,
+            $key,
+        );
+        $this->assertSame($first->id, $replay->id);
+        $this->assertDatabaseCount('pos_stock_replenishment_requests', 2);
+        $this->assertSame(2, $manager->notifications()->count());
+
+        app(StockReplenishmentWorkflow::class)->approve($this->actor, (int) $request->id, '3');
+        $this->assertDatabaseHas('pos_stock_replenishment_requests', ['id' => $request->id, 'status' => 'approved']);
+    }
+
+    #[TestWith(['2.1'])]
+    #[TestWith(['1.0004'])]
+    public function test_stock_replenishment_request_rejects_fractional_quantities(string $quantity): void
+    {
+        try {
+            app(StockReplenishmentRequests::class)->create(
+                $this->actor,
+                (int) $this->shift->id,
+                (int) $this->variant->id,
+                $quantity,
+                null,
+                (string) Str::uuid7(),
+            );
+
+            $this->fail('A fractional stock replenishment quantity was accepted.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('requested_quantity', $exception->errors());
+        }
+
+        $this->assertDatabaseCount('pos_stock_replenishment_requests', 0);
     }
 }

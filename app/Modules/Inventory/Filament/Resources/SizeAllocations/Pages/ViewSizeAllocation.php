@@ -2,12 +2,12 @@
 
 namespace App\Modules\Inventory\Filament\Resources\SizeAllocations\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Inventory\Filament\Resources\SizeAllocations\SizeAllocationResource;
 use App\Modules\Inventory\Services\SizeAllocationService;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Notifications\Notification;
-use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;

@@ -2,9 +2,9 @@
 
 namespace App\Modules\Taxes\Filament\Resources\Taxes\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Taxes\Filament\Resources\Taxes\TaxResource;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewTax extends ViewRecord
 {

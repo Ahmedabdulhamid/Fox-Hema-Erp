@@ -240,7 +240,14 @@ class SalesInvoiceService
             $this->invalid('Select between one and 200 distinct posted delivery lines.');
         }
         $this->eligible($order);
-        $orderItems = $order->items()->with(['variant.product', 'variant.size', 'variant.color'])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $orderItems = $order->items()->with([
+            'variant.product.images' => fn ($images) => $images->whereNull('product_variant_id')
+                ->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order'),
+            'variant.images' => fn ($images) => $images->where('disk', 'public')
+                ->orderByDesc('is_primary')->orderBy('sort_order'),
+            'variant.size',
+            'variant.color',
+        ])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $deliveries = $order->deliveries()->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $deliveryItems = SalesDeliveryItem::whereIn('sales_delivery_id', $deliveries->keys())->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $requestedItems = $deliveryItems->only(array_column($input, 'sales_delivery_item_id'));
@@ -314,6 +321,8 @@ class SalesInvoiceService
             $line['line_total'] = $this->calculator->decimal((string) BigDecimal::of($line['subtotal'])->minus($line['discount_amount'])->plus($line['tax_amount']), 'line_total');
             $line['commercial_snapshot'] = ['product_name' => $source->variant->product?->name, 'sku' => $source->variant->sku,
                 'size' => $source->variant->size?->name, 'color' => $source->variant->color?->name,
+                'variant_image' => $source->variant->images->first()?->path,
+                'product_image' => $source->variant->product?->images->first()?->path,
                 'delivery_number' => $delivery->delivery_number, 'delivered_quantity' => $deliveryItem->quantity,
                 'order_quantity' => $source->quantity, 'order_subtotal' => $source->subtotal,
                 'order_discount' => $source->discount_amount, 'order_tax' => $source->tax_amount,

@@ -1,0 +1,19 @@
+@import 'tailwindcss/utilities' source(none);
+@import '../commercial-lines.css';
+@import '../order-forms.css';
+
+@source '../../../../../app/Modules/Sales/Filament/**/*';
+@source '../../../../../app/Modules/Purchasing/Filament/**/*';
+@source '../../../../../app/Modules/Payments/Filament/**/*';
+@source '../../../../../app/Modules/Treasury/Filament/**/*';
+@source '../../../../../app/Modules/Taxes/Filament/**/*';
+@source '../../../../../app/Modules/Discounts/Filament/**/*';
+@source '../../../../views/sales/**/*';
+@source '../../../../views/purchasing/**/*';
+@source '../../../../views/components/commercial-*.blade.php';
+@source '../../../../views/components/credit-note-*.blade.php';
+@source '../../../../views/components/document-overview.blade.php';
+@source '../../../../views/components/financial-summary.blade.php';
+@source '../../../../views/components/profitability-*.blade.php';
+@source '../../../../views/components/sales-invoice-line-identity.blade.php';
+

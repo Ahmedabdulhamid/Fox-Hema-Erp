@@ -2,11 +2,11 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\Suppliers\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Purchasing\Filament\Resources\Suppliers\SupplierResource;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
 use App\Modules\Purchasing\Services\SupplierFinancialOverview;
 use Filament\Actions\Action;
-use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Validation\ValidationException;
 use Livewire\WithPagination;
 

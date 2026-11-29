@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Filament\Resources\CustomerRefunds\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Payments\Filament\CustomerPaymentMutation;
 use App\Modules\Payments\Filament\CustomerSettlementActions;
 use App\Modules\Payments\Filament\Resources\CustomerRefunds\CustomerRefundResource;
@@ -10,7 +11,6 @@ use App\Modules\Payments\Services\PaymentsPermissions;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewCustomerRefund extends ViewRecord
 {

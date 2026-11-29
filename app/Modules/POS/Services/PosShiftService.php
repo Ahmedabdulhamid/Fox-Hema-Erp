@@ -630,7 +630,23 @@ class PosShiftService
                 $query->where('operations.status', '!=', 'posted')
                     ->orWhere('operations.account_id', '!=', $session->cash_treasury_account_id)
                     ->orWhere('operations.amount', '!=', DB::raw('movements.amount'))
-                    ->orWhere('operations.type', '!=', DB::raw("CASE WHEN movements.direction = 'in' THEN 'cash_deposit' ELSE 'cash_withdrawal' END"))
+                    ->orWhere(function ($query): void {
+                        $query->where('operations.type', '!=', DB::raw("CASE WHEN movements.direction = 'in' THEN 'cash_deposit' ELSE 'cash_withdrawal' END"))
+                            ->where(function ($query): void {
+                                $query->where('operations.type', '!=', 'payment_disbursement')
+                                    ->orWhereNull('operations.vendor_payment_id')
+                                    ->orWhere('movements.movement_type', '!=', 'cash_out')
+                                    ->orWhere('movements.direction', '!=', 'out')
+                                    ->orWhereNotExists(fn ($payments) => $payments->selectRaw('1')
+                                        ->from('vendor_payments')
+                                        ->whereColumn('vendor_payments.id', 'operations.vendor_payment_id')
+                                        ->whereColumn('vendor_payments.uuid', 'operations.source_reference')
+                                        ->whereColumn('vendor_payments.treasury_account_id', 'operations.account_id')
+                                        ->whereColumn('vendor_payments.amount', 'operations.amount')
+                                        ->whereColumn('vendor_payments.currency', 'operations.currency')
+                                        ->whereIn('vendor_payments.status', ['posted', 'void']));
+                            });
+                    })
                     ->orWhereNotExists(fn ($entries) => $entries->selectRaw('1')
                         ->from('treasury_entries')
                         ->whereColumn('treasury_entries.operation_id', 'operations.id')

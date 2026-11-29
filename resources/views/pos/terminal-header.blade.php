@@ -1,7 +1,7 @@
 <header class="fox-pos-toolbar">
     <div class="fox-pos-heading">
-        <span class="fox-pos-brand-mark" aria-hidden="true">@svg('heroicon-o-shopping-bag')</span>
-        <div><strong dir="ltr">FOX &amp; HEMA</strong><h1>{{ __('pos.terminal_heading') }}</h1></div>
+        <span class="fox-pos-brand-mark" aria-hidden="true"><img src="{{ $branding['logo_url'] }}" alt="" /></span>
+        <div><strong dir="ltr">{{ $branding['business_name'] }}</strong><h1>{{ __('pos.terminal_heading') }}</h1></div>
     </div>
     <nav class="fox-pos-header-actions" aria-label="{{ __('pos.ui.navigation') }}">
         <div class="fox-pos-connection">

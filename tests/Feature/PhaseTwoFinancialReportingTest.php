@@ -302,7 +302,7 @@ class PhaseTwoFinancialReportingTest extends TestCase
         $layer = $this->layer($variant, '149.9849');
         $this->assertSame('49.9950', (string) app(FifoLayerValue::class)->remaining($layer));
         Livewire::test(VariantInventoryValuationPanel::class, ['variantId' => $variant->id, 'productId' => $variant->product_id])
-            ->assertSee('EGP 50.00')->assertDontSee('EGP 49.99');
+            ->assertSee('EGP 50')->assertDontSee('EGP 49.99');
     }
 
     public function test_empty_customer_and_fully_consumed_fifo_have_zero_balances(): void

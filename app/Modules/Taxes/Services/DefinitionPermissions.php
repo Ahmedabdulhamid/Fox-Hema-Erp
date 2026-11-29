@@ -11,6 +11,8 @@ class DefinitionPermissions
             foreach (['view', 'create', 'update', 'delete', 'assign'] as $operation) {
                 $permissions[] = $module.'.'.$operation;
             }
+            $permissions[] = $module.'.import';
+            $permissions[] = $module.'.export';
         }
 
         return $permissions;

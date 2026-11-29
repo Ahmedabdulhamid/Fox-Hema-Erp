@@ -12,6 +12,8 @@ use App\Modules\Payments\Services\CustomerFinancials;
 use App\Modules\Payments\Services\PaymentsPermissions;
 use App\Modules\Products\Filament\MasterDetail;
 use App\Modules\Sales\Models\SalesInvoice;
+use App\Modules\Sales\Models\SalesInvoiceItem;
+use Brick\Math\BigDecimal;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\RepeatableEntry\TableColumn;
 use Filament\Infolists\Components\TextEntry;
@@ -41,15 +43,28 @@ class SalesInvoiceInfolist
                 TextEntry::make('postedBy.name')->label(__('invoices.posted_by')),
                 TextEntry::make('cancelled_at')->label(__('invoices.cancelled_at'))->dateTime(),
                 TextEntry::make('cancelledBy.name')->label(__('invoices.cancelled_by')),
+                TextEntry::make('items_quantity')->label(__('invoices.quantity_total'))
+                    ->state(fn (SalesInvoice $record): string => (string) $record->items->reduce(
+                        fn (BigDecimal $total, SalesInvoiceItem $item): BigDecimal => $total->plus($item->quantity),
+                        BigDecimal::zero(),
+                    )->toScale(4)),
             ]),
             Section::make(__('invoices.items'))->schema([
                 RepeatableEntry::make('items')->label(__('invoices.items'))->columnSpanFull()->extraAttributes(['class' => 'erp-document-evidence fox-master-detail-table'])
                     ->table(array_map(fn (string $label): TableColumn => TableColumn::make(__($label))->wrapHeader(),
-                        ['Product', 'Variant', 'Quantity', 'Unit price', 'Line total', 'View Details']))->schema([
-                            TextEntry::make('commercial_snapshot.product_name')->formatStateUsing(fn ($state, $record) => view('components.product-line-identity', ['variant' => $record->variant, 'title' => $state]))->label(__('invoices.product')),
-                            View::make('components.variant-summary')->viewData(fn ($record): array => ['variant' => $record->variant]),
+                        ['invoices.product', 'invoices.sku', 'invoices.color', 'invoices.size', 'invoices.quantity', 'invoices.unit_price', 'invoices.line_discount', 'invoices.order_discount', 'invoices.tax', 'invoices.total', 'View Details']))->schema([
+                            View::make('components.sales-invoice-line-identity')->viewData(fn ($record): array => ['item' => $record]),
+                            TextEntry::make('sku')->label(__('invoices.sku'))->state(fn (SalesInvoiceItem $record): ?string => $record->commercial_snapshot['sku'] ?? $record->variant?->sku),
+                            TextEntry::make('color')->label(__('invoices.color'))->state(fn (SalesInvoiceItem $record): ?string => $record->commercial_snapshot['color'] ?? $record->variant?->color?->name),
+                            TextEntry::make('size')->label(__('invoices.size'))->state(fn (SalesInvoiceItem $record): ?string => $record->commercial_snapshot['size'] ?? $record->variant?->size?->name),
                             TextEntry::make('quantity')->label(__('invoices.invoiced')),
                             TextEntry::make('unit_price')->label(__('invoices.unit_price')),
+                            TextEntry::make('line_discount')->label(__('invoices.line_discount'))
+                                ->state(fn (SalesInvoiceItem $record): string => (string) BigDecimal::of($record->discount_amount)
+                                    ->minus(self::orderDiscount($record))->toScale(4)),
+                            TextEntry::make('order_discount')->label(__('invoices.order_discount'))
+                                ->state(fn (SalesInvoiceItem $record): string => self::orderDiscount($record)),
+                            TextEntry::make('tax_amount')->label(__('invoices.tax')),
                             TextEntry::make('line_total')->label(__('invoices.total')),
                             MasterDetail::entry(fn (): array => self::lineDetails()),
                         ]),
@@ -59,6 +74,14 @@ class SalesInvoiceInfolist
                 TextEntry::make('discount_amount')->label(__('invoices.discount')),
                 TextEntry::make('tax_amount')->label(__('invoices.tax')),
                 TextEntry::make('total_amount')->label(__('invoices.grand_total')),
+                TextEntry::make('pos_payment_surcharge')->label(__('invoices.payment_surcharge'))
+                    ->visible(fn (SalesInvoice $record): bool => $record->posTransaction !== null)
+                    ->state(fn (SalesInvoice $record): string => $record->posTransaction?->result_payload['surcharge_amount'] ?? '0.0000'),
+                TextEntry::make('pos_paid_amount')->label(__('invoices.paid_amount'))
+                    ->visible(fn (SalesInvoice $record): bool => $record->posTransaction !== null)
+                    ->state(fn (SalesInvoice $record): string => $record->posTransaction?->result_payload['payable_amount']
+                        ?? $record->posTransaction?->result_payload['paid_amount']
+                        ?? $record->total_amount),
             ]),
             TextEntry::make('customer_settlement')->label(__('payments.invoice_payments'))
                 ->visible(fn ($record) => CustomerSettlementActions::can(PaymentsPermissions::VIEW, (int) $record->location_id))
@@ -85,6 +108,7 @@ class SalesInvoiceInfolist
                     TextEntry::make('payment_number')->label(__('payments.fields.payment_number')),
                     TextEntry::make('paymentMethod.name')->label(__('payments.fields.payment_method_id')),
                     TextEntry::make('amount')->label(__('payments.fields.amount')),
+                    TextEntry::make('surcharge_amount')->label(__('invoices.payment_surcharge'))->default('0.0000'),
                     TextEntry::make('payment_date')->label(__('payments.fields.payment_date'))->date(),
                     TextEntry::make('refunded_amount')->label(__('payments.refunded_amount'))->default('0.0000'),
                     TextEntry::make('external_reference')->label(__('payments.fields.external_reference')),
@@ -97,10 +121,13 @@ class SalesInvoiceInfolist
     {
         return [
             Section::make(__('Product'))->columns(['default' => 1, 'sm' => 2])->schema([
-                TextEntry::make('commercial_snapshot.product_name')->formatStateUsing(fn ($state, $record) => view('components.product-line-identity', ['variant' => $record->variant, 'title' => $state]))->label(__('invoices.product')),
-                TextEntry::make('commercial_snapshot.sku')->label(__('invoices.sku')),
-                TextEntry::make('commercial_snapshot.size')->label(__('invoices.size')),
-                TextEntry::make('commercial_snapshot.color')->label(__('invoices.color')),
+                View::make('components.sales-invoice-line-identity')->viewData(fn ($record): array => ['item' => $record]),
+                TextEntry::make('sku')->label(__('invoices.sku'))
+                    ->state(fn (SalesInvoiceItem $record): ?string => $record->commercial_snapshot['sku'] ?? $record->variant?->sku),
+                TextEntry::make('size')->label(__('invoices.size'))
+                    ->state(fn (SalesInvoiceItem $record): ?string => $record->commercial_snapshot['size'] ?? $record->variant?->size?->name),
+                TextEntry::make('color')->label(__('invoices.color'))
+                    ->state(fn (SalesInvoiceItem $record): ?string => $record->commercial_snapshot['color'] ?? $record->variant?->color?->name),
             ]),
             Section::make(__('Delivery details'))->columns(['default' => 1, 'sm' => 2])->schema([
                 TextEntry::make('commercial_snapshot.delivery_number')->label(__('invoices.delivery_line')),
@@ -111,9 +138,21 @@ class SalesInvoiceInfolist
                 TextEntry::make('unit_price')->label(__('invoices.unit_price')),
                 TextEntry::make('subtotal')->label(__('invoices.subtotal')),
                 TextEntry::make('discount_amount')->label(__('invoices.discount')),
+                TextEntry::make('line_discount')->label(__('invoices.line_discount'))
+                    ->state(fn (SalesInvoiceItem $record): string => (string) BigDecimal::of($record->discount_amount)
+                        ->minus(self::orderDiscount($record))->toScale(4)),
+                TextEntry::make('order_discount')->label(__('invoices.order_discount'))
+                    ->state(fn (SalesInvoiceItem $record): string => self::orderDiscount($record)),
                 TextEntry::make('tax_amount')->label(__('invoices.tax')),
                 TextEntry::make('line_total')->label(__('invoices.total')),
             ]),
         ];
+    }
+
+    private static function orderDiscount(SalesInvoiceItem $item): string
+    {
+        return (string) ($item->commercial_snapshot['order_pricing']['order_discount_amount']
+            ?? $item->commercial_snapshot['order_discount_amount']
+            ?? '0.0000');
     }
 }

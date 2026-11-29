@@ -1,6 +1,7 @@
 <?php
 
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\POS\Services\PosShiftService;
 use App\Modules\Purchasing\Models\VendorBill;
 use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Purchasing\Services\VendorPaymentAllocationService;
@@ -33,6 +34,13 @@ try {
             'location_id' => (int) getenv('VP_LOCATION'), 'payment_method_id' => (int) getenv('VP_METHOD'),
             'treasury_account_id' => (int) getenv('VP_ACCOUNT'), 'payment_date' => '2026-10-24', 'amount' => $operation === 'conflict' && getenv('VP_WORKER') === '1' ? '2' : '100'], getenv('VP_KEY')),
         'post' => $payments->post($actor, VendorPayment::findOrFail((int) getenv('VP_PAYMENT'))),
+        'post-and-close' => getenv('VP_WORKER') === '0'
+            ? $payments->post($actor, VendorPayment::findOrFail((int) getenv('VP_PAYMENT')))
+            : app(PosShiftService::class)->close($actor, (int) getenv('VP_SESSION'), [
+                'counted_cash' => getenv('VP_CASH_COUNT'),
+                'tender_counts' => [],
+                'difference_reason' => getenv('VP_DIFFERENCE_REASON'),
+            ], getenv('VP_KEY')),
         'allocate' => app(VendorPaymentAllocationService::class)->allocate($actor, VendorPayment::findOrFail((int) getenv('VP_PAYMENT')),
             VendorBill::findOrFail((int) getenv('VP_BILL')), '100', getenv('VP_KEY')),
         'reverse' => $payments->recover($actor, VendorPayment::findOrFail((int) getenv('VP_PAYMENT')), getenv('VP_KEY'), 'Concurrent correction', 'Verified concurrent test recovery'),

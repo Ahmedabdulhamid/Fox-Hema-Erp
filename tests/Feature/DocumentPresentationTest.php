@@ -64,14 +64,14 @@ class DocumentPresentationTest extends TestCase
             $this->assertArrayHasKey($order->uuid, $results);
             $this->assertStringContainsString('Document Customer', $results[$order->uuid]);
             $this->assertStringContainsString($this->documentBranch->name, $results[$order->uuid]);
-            $this->assertStringContainsString('100.0000 EGP', $results[$order->uuid]);
+            $this->assertStringContainsString('EGP 100', $results[$order->uuid]);
             $this->assertFalse(DocumentPresentation::containsUuid($results[$order->uuid]));
         }
         $line = $delivery->items()->first();
         $lines = $selectors->lines($this->documentActor, 'return', $order->uuid, $delivery->delivery_number);
         $this->assertArrayHasKey($line->uuid, $lines);
         $this->assertStringContainsString($delivery->delivery_number, $lines[$line->uuid]);
-        $this->assertStringContainsString('10.0000', $lines[$line->uuid]);
+        $this->assertStringContainsString(__('documents.remaining').': 10', $lines[$line->uuid]);
 
         $page = Livewire::test(CreateSalesInvoice::class)->assertSuccessful();
         $field = collect($page->instance()->form->getFlatFields(withHidden: true))

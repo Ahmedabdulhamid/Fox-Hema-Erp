@@ -2,11 +2,11 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesDeliveries\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
 use App\Modules\Sales\Filament\Resources\SalesDeliveries\SalesDeliveryResource;
 use App\Modules\Sales\Filament\SalesDeliveryActions;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewSalesDelivery extends ViewRecord
 {

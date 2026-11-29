@@ -22,24 +22,31 @@ class CommercialLineCalculator
         $base = $this->calculator->line(['quantity' => $input['quantity'] ?? null, 'unit_price' => $input['unit_price'] ?? null], $prefix);
         $definitions = app(CommercialDefinitions::class);
         $discount = $definitions->discount($variant->product, $usage, $input, $prefix, $supplierId);
-        $discountAmount = '0.0000';
+        $configuredDiscountAmount = '0.0000';
         $usesFixedAdjustment = false;
         if ($discount !== null) {
             if ($discount->is_stackable) {
                 $this->invalid($prefix.'discount_id', 'Stackable discounts require an agreed calculation policy.');
             }
             if ($discount->type === 'fixed') {
-                $discountAmount = $this->calculator->decimal($discount->value, $prefix.'discount_id');
+                $configuredDiscountAmount = $this->calculator->decimal($discount->value, $prefix.'discount_id');
                 $usesFixedAdjustment = true;
             } elseif ($discount->type === 'percentage') {
                 $this->percentage($discount->value, $prefix.'discount_id');
-                $discountAmount = (string) BigDecimal::of($base['subtotal'])->multipliedBy($discount->value)->dividedBy('100', 4, RoundingMode::HalfUp);
+                $configuredDiscountAmount = (string) BigDecimal::of($base['subtotal'])->multipliedBy($discount->value)->dividedBy('100', 4, RoundingMode::HalfUp);
             } else {
                 $this->invalid($prefix.'discount_id', 'The configured discount type is not supported.');
             }
-            if (BigDecimal::of($discountAmount)->isGreaterThan($base['subtotal'])) {
+            if (BigDecimal::of($configuredDiscountAmount)->isGreaterThan($base['subtotal'])) {
                 $this->invalid($prefix.'discount_id', 'Discount cannot exceed the line subtotal.');
             }
+        }
+        $orderDiscountAmount = array_key_exists('order_discount_amount', $input)
+            ? $this->calculator->decimal($input['order_discount_amount'], $prefix.'order_discount_amount')
+            : '0.0000';
+        $discountAmount = (string) BigDecimal::of($configuredDiscountAmount)->plus($orderDiscountAmount)->toScale(4);
+        if (BigDecimal::of($discountAmount)->isGreaterThan($base['subtotal'])) {
+            $this->invalid($prefix.'order_discount_amount', 'Order discount cannot exceed the remaining line amount.');
         }
         $taxable = (string) BigDecimal::of($base['subtotal'])->minus($discountAmount);
         $taxAmount = BigDecimal::zero();
@@ -94,7 +101,8 @@ class CommercialLineCalculator
         $snapshot = ['version' => 1, 'policy' => $policy,
             'unit_price' => $result['unit_price'], 'quantity' => $result['quantity'], 'subtotal' => $result['subtotal'],
             'taxable_amount' => $taxable, 'discount' => $discount === null ? null : ['id' => $discount->id, 'code' => $discount->code,
-                'name' => $discount->name, 'type' => $discount->type, 'value' => $discount->value, 'amount' => $discountAmount],
+                'name' => $discount->name, 'type' => $discount->type, 'value' => $discount->value, 'amount' => $configuredDiscountAmount],
+            'order_discount_amount' => $orderDiscountAmount,
             'taxes' => $taxes, 'discount_amount' => $result['discount_amount'], 'tax_amount' => $result['tax_amount'],
             'line_total' => $result['line_total']];
         if ($includeTaxUsage) {

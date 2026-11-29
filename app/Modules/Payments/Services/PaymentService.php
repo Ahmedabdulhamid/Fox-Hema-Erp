@@ -94,7 +94,9 @@ class PaymentService
             $this->money->normalize($payment->amount, $payment->currency);
             $payload = $payment->only(['location_id', 'payment_method_id', 'direction', 'amount', 'currency', 'external_reference', 'source_document_type', 'source_document_reference', 'notes']);
             if ($payment->isSettlementReceipt()) {
-                $payload += $payment->only(['customer_id', 'treasury_account_id']);
+                $payload += $payment->only([
+                    'customer_id', 'treasury_account_id', 'base_amount', 'surcharge_amount', 'surcharge_type', 'surcharge_value',
+                ]);
                 $payload['payment_date'] = $payment->payment_date->format('Y-m-d');
             }
             if ($payment->pos_session_id !== null || $payment->pos_transaction_id !== null) {

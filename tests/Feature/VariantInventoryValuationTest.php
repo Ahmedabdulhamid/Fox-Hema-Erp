@@ -125,9 +125,9 @@ class VariantInventoryValuationTest extends TestCase
         app(LocationContext::class)->setFor($this->actor, $this->location->id);
         $before = $this->snapshot();
         $panel = Livewire::test(VariantInventoryValuationPanel::class, $this->panel())
-            ->assertSet('locationId', (string) $this->location->id)->assertSee('EGP 200.00')->assertSee('EGP 10,000.00')
-            ->assertSee('EGP 2,000.00')->assertSee('EGP 2,500.00')->assertDontSee('50.0000');
-        $panel->set('locationId', (string) $other->id)->assertSee('12.5')->assertSee('EGP 350.00')->assertDontSee('EGP 10,000.00');
+            ->assertSet('locationId', (string) $this->location->id)->assertSee('EGP 200')->assertSee('EGP 10,000')
+            ->assertSee('EGP 2,000')->assertSee('EGP 2,500')->assertDontSee('50.0000');
+        $panel->set('locationId', (string) $other->id)->assertSee('12.5')->assertSee('EGP 350')->assertDontSee('EGP 10,000');
         $this->assertSame($before, $this->snapshot());
     }
 
@@ -135,7 +135,7 @@ class VariantInventoryValuationTest extends TestCase
     {
         Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('Not valued');
         $this->stock($this->location, '0', '0', '0');
-        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('EGP 0.00')->assertDontSee('Not valued');
+        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('EGP 0')->assertDontSee('Not valued');
         StockBalance::where('variant_id', $this->variant->id)->update(['quantity_on_hand' => '1', 'quantity_available' => '1']);
         Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('Inventory quantities or FIFO values disagree.');
     }
@@ -155,7 +155,7 @@ class VariantInventoryValuationTest extends TestCase
         $this->assertSame(10, $data['layers']->perPage());
         $this->assertSame('2050.0000', $data['fifo_value']);
         Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->set('locationId', (string) $this->location->id)
-            ->assertSee('10.25')->assertSee('EGP 2,050.00')->assertDontSee('9,876');
+            ->assertSee('10.25')->assertSee('EGP 2,050')->assertDontSee('9,876');
         $this->assertSame($before, $this->snapshot());
     }
 
@@ -167,10 +167,10 @@ class VariantInventoryValuationTest extends TestCase
         $current = InventoryStandardCostRevision::factory()->create(['standard_cost_id' => $master->id, 'new_cost' => '175.123456', 'effective_at' => now()->subDay()]);
         InventoryStandardCostRevision::factory()->create(['standard_cost_id' => $master->id, 'new_cost' => '999', 'effective_at' => now()->addDay()]);
         $before = $this->snapshot();
-        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('EGP 175.12')->assertDontSee('EGP 999.00');
+        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('EGP 175.123456')->assertDontSee('EGP 999');
         $this->assertSame($before, $this->snapshot());
         InventoryStandardCostRevision::factory()->create(['standard_cost_id' => $master->id, 'new_cost' => '180', 'effective_at' => $current->effective_at]);
-        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('Conflicting standard-cost revisions')->assertDontSee('EGP 175.12');
+        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('Conflicting standard-cost revisions')->assertDontSee('EGP 175.123456');
     }
 
     private function scoped(): User
@@ -191,7 +191,7 @@ class VariantInventoryValuationTest extends TestCase
         $other = Location::create(['name' => 'Secret warehouse', 'type' => 'warehouse']);
         $user = $this->scoped();
         $panel = Livewire::test(VariantInventoryValuationPanel::class, $this->panel())
-            ->assertDontSee('Secret warehouse')->assertDontSee('EGP 2,000.00');
+            ->assertDontSee('Secret warehouse')->assertDontSee('EGP 2,000');
         $this->assertSame([$this->location->id], app(VariantInventoryValuation::class)->locations($user)->pluck('id')->all());
         $panel->set('locationId', (string) $other->id)->assertForbidden();
     }
@@ -224,7 +224,7 @@ class VariantInventoryValuationTest extends TestCase
         $manager = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $this->variant->product, 'pageClass' => ViewProduct::class])
             ->mountAction(TestAction::make('inventoryValuation')->table($this->variant))
             ->assertActionMounted(TestAction::make('inventoryValuation')->table($this->variant));
-        $this->assertStringContainsString('EGP 200.00', $manager->instance()->getMountedAction()->getModalContent()->render());
+        $this->assertStringContainsString('EGP 200', $manager->instance()->getMountedAction()->getModalContent()->render());
         $this->assertSame($before, $this->snapshot());
     }
 
@@ -276,7 +276,7 @@ class VariantInventoryValuationTest extends TestCase
         foreach (['en', 'ar'] as $locale) {
             app()->setLocale($locale);
             $this->withSession(['locale' => $locale]);
-            Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee(__('Inventory Valuation'))->assertSee('12.5')->assertSee('EGP 200.00')->assertDontSee('12.5000');
+            Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee(__('Inventory Valuation'))->assertSee('12.5')->assertSee('EGP 200')->assertDontSee('12.5000');
         }
     }
 
@@ -307,14 +307,14 @@ class VariantInventoryValuationTest extends TestCase
         Module::where('code', 'inventory')->update(['is_active' => true]);
         Location::query()->update(['is_active' => false]);
         Livewire::test(VariantInventoryValuationPanel::class, $this->panel())
-            ->assertSee('No authorized inventory locations are available.')->assertDontSee('EGP 2,000.00');
+            ->assertSee('No authorized inventory locations are available.')->assertDontSee('EGP 2,000');
     }
 
     public function test_standard_missing_revision_and_identical_ties_use_receipt_selection_rules(): void
     {
         InventoryValuationSetting::where('category_id', $this->variant->product->category_id)->update(['costing_method' => 'standard']);
         $master = InventoryStandardCost::factory()->create(['variant_id' => $this->variant->id, 'standard_cost' => '999']);
-        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('No effective standard-cost revision')->assertDontSee('EGP 999.00');
+        Livewire::test(VariantInventoryValuationPanel::class, $this->panel())->assertSee('No effective standard-cost revision')->assertDontSee('EGP 999');
         $effective = now()->subHour();
         InventoryStandardCostRevision::factory()->create(['standard_cost_id' => $master->id, 'new_cost' => '200', 'effective_at' => $effective]);
         $latest = InventoryStandardCostRevision::factory()->create(['standard_cost_id' => $master->id, 'new_cost' => '200', 'effective_at' => $effective]);

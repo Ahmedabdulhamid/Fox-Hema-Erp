@@ -2,12 +2,12 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\Suppliers\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\Purchasing\Filament\Resources\Suppliers\SupplierResource;
 use App\Modules\Purchasing\Filament\Resources\Suppliers\Tables\SuppliersTable;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewSupplier extends ViewRecord
 {

@@ -206,7 +206,7 @@
                     </div>
                     <div class="reporting-summary-list__row">
                         <span class="reporting-summary-list__label">{{ __('reporting.tables.incomplete_quantity') }}</span>
-                        <strong class="reporting-summary-list__value" dir="ltr">{{ number_format($report['closing']['totals']['missing_quantity'] ?? 0) }}</strong>
+                        <strong class="reporting-summary-list__value" dir="ltr">{{ \App\Models\QuantityFormatter::format($report['closing']['totals']['missing_quantity'] ?? 0) }}</strong>
                     </div>
                     @if ($report['costs'])
                         <div class="reporting-summary-list__row">

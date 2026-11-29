@@ -1,0 +1,297 @@
+/* Premium administration presentation. The POS terminal has its own isolated UI. */
+.fi-page:not(:has([data-pos-terminal])) {
+    --fox-control-height: 2.65rem;
+    --fox-elevated-shadow: 0 1rem 2.5rem rgb(15 23 42 / 10%), 0 .15rem .5rem rgb(15 23 42 / 6%);
+}
+
+/* Record identity and detail-page composition. */
+.fox-premium-record-page .fi-header {
+    position: relative;
+    padding: 1rem 1.1rem;
+    border: 1px solid var(--fox-border);
+    border-radius: var(--fox-radius);
+    background: var(--fox-surface);
+    box-shadow: var(--fox-shadow);
+}
+.fox-premium-record-page .fi-header > div:first-child { min-width: min(100%, 24rem); }
+.fox-premium-record-page .fi-header-heading { font-size: inherit; line-height: inherit; }
+.fox-record-heading { display: flex; align-items: center; gap: .8rem; min-width: 0; }
+.fox-record-heading-icon {
+    position: relative;
+    display: grid;
+    flex: 0 0 2.85rem;
+    width: 2.85rem;
+    height: 2.85rem;
+    place-items: center;
+    border: 1px solid color-mix(in srgb, var(--fox-primary) 18%, var(--fox-border));
+    border-radius: .7rem;
+    background: var(--fox-primary-soft);
+    color: var(--fox-primary-dark);
+}
+.fox-record-heading-icon svg { width: 1.35rem; height: 1.35rem; }
+.fox-record-heading-copy { display: grid; min-width: 0; gap: .12rem; }
+.fox-record-eyebrow {
+    color: var(--fox-muted);
+    font-size: .68rem;
+    font-weight: 700;
+    letter-spacing: .075em;
+    line-height: 1.25;
+    text-transform: uppercase;
+}
+.fox-record-title {
+    overflow: hidden;
+    color: var(--fox-ink);
+    font-size: clamp(1.15rem, 1.7vw, 1.5rem);
+    font-weight: 780;
+    letter-spacing: -.025em;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+.fox-record-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin-block-start: .55rem; }
+.fox-record-meta-item { display: inline-flex; min-width: 0; align-items: center; gap: .35rem; color: var(--fox-muted); font-size: .73rem; }
+.fox-record-meta-item > span { font-weight: 600; }
+.fox-record-meta-item bdi { max-width: 24rem; overflow: hidden; color: var(--fox-ink); font-weight: 680; text-overflow: ellipsis; }
+.fox-record-status { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .5rem; border-radius: 999px; font-size: .7rem; font-weight: 700; }
+.fox-record-status > span { width: .38rem; height: .38rem; border-radius: 50%; background: currentColor; }
+.fox-record-status.is-success { background: color-mix(in srgb, var(--fox-success) 12%, var(--fox-surface)); color: var(--fox-success); }
+.fox-record-status.is-warning { background: color-mix(in srgb, var(--fox-warning) 13%, var(--fox-surface)); color: var(--fox-warning); }
+.fox-record-status.is-danger { background: color-mix(in srgb, var(--fox-danger) 11%, var(--fox-surface)); color: var(--fox-danger); }
+.fox-record-status.is-neutral { background: var(--fox-canvas); color: var(--fox-muted); }
+.fox-premium-record-page .fi-header-actions-ctn { margin-inline-start: auto; }
+.fox-premium-record-page .fi-header-actions { justify-content: flex-end; }
+.fox-premium-record-page .fi-section { box-shadow: none; }
+.fox-premium-record-page .fi-section-content { container-type: inline-size; }
+.fox-premium-record-page .fi-in-entry:not(.fi-in-repeatable):not(.fi-in-image) { gap: .25rem; }
+.fox-premium-record-page .fi-in-entry-label { letter-spacing: .01em; }
+.fox-premium-record-page .fi-in-text-item { font-weight: 560; }
+.fox-record-configuration .fi-sc:not(:has(.fi-section)) {
+    max-width: 58rem;
+    padding: 1rem;
+    border: 1px solid var(--fox-border);
+    border-radius: var(--fox-radius);
+    background: var(--fox-surface);
+    box-shadow: var(--fox-shadow);
+}
+.fox-record-transaction .fox-financial-summary,
+.fox-record-treasury .fox-financial-summary { position: sticky; inset-block-start: calc(var(--topbar-height) + 1rem); }
+.fox-payment-method-overview .fi-section-content { min-height: 9rem; }
+.fox-payment-method-availability .fi-section-content { display: grid; align-content: center; min-height: 9rem; }
+.fox-payment-method-surcharge { border-inline-start: .2rem solid var(--fox-primary); }
+.fox-payment-method-surcharge .fi-section-content { background: color-mix(in srgb, var(--fox-primary) 2.5%, var(--fox-surface)); }
+.fox-payment-method-surcharge .fox-numeric .fi-in-text-item { color: var(--fox-primary-dark); font-size: 1rem; font-weight: 780; }
+
+/* Preline tooltip is intentionally used only for the record identity glyph. */
+.hs-tooltip-content {
+    position: absolute;
+    z-index: 80;
+    inset-block-end: calc(100% + .45rem);
+    inset-inline-start: 50%;
+    visibility: hidden;
+    width: max-content;
+    max-width: 14rem;
+    padding: .35rem .5rem;
+    border: 1px solid var(--fox-border);
+    border-radius: .4rem;
+    background: var(--fox-sidebar);
+    color: var(--fox-sidebar-text);
+    font-size: .68rem;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-50%) translateY(.2rem);
+    transition: opacity .12s ease, transform .12s ease, visibility .12s;
+}
+.hs-tooltip.show .hs-tooltip-content,
+.hs-tooltip:hover .hs-tooltip-content { visibility: visible; opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* Native Filament combobox: premium visuals, unchanged state and keyboard behavior. */
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-select .fi-input-wrp { min-height: var(--fox-control-height); }
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-btn,
+.fi-page:not(:has([data-pos-terminal])) select.fi-select-input { min-height: calc(var(--fox-control-height) - 3px); padding-block: .55rem; font-size: .84rem; }
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-btn[aria-expanded='true'] {
+    background-color: color-mix(in srgb, var(--fox-primary) 3%, var(--fox-input-background));
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input .fi-dropdown-panel {
+    z-index: 70;
+    max-height: min(22rem, 50vh);
+    margin-block-start: .35rem;
+    overflow: hidden auto;
+    border-color: color-mix(in srgb, var(--fox-input-border) 55%, var(--fox-border));
+    border-radius: .7rem;
+    background: var(--fox-surface);
+    box-shadow: var(--fox-elevated-shadow);
+    overscroll-behavior: contain;
+    scrollbar-color: var(--fox-input-border) transparent;
+    scrollbar-width: thin;
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-search-ctn {
+    padding: .55rem;
+    border-block-end: 1px solid var(--fox-border);
+    background: color-mix(in srgb, var(--fox-surface) 96%, transparent);
+    backdrop-filter: blur(10px);
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-search-ctn::before {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: 50%;
+    inset-inline-start: 1.15rem;
+    width: .9rem;
+    height: .9rem;
+    border: 1.5px solid var(--fox-muted);
+    border-radius: 50%;
+    content: '';
+    opacity: .75;
+    pointer-events: none;
+    transform: translateY(-58%);
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-search-ctn::after {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: calc(50% + .32rem);
+    inset-inline-start: 1.88rem;
+    width: .34rem;
+    height: 1.5px;
+    background: var(--fox-muted);
+    content: '';
+    opacity: .75;
+    pointer-events: none;
+    transform: rotate(45deg);
+    transform-origin: left center;
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-search-ctn .fi-input {
+    min-height: 2.35rem;
+    padding-inline: 2.25rem .7rem;
+    border: 1px solid var(--fox-input-border);
+    border-radius: .5rem;
+    background: var(--fox-input-background);
+    color: var(--fox-ink);
+    font-size: .8rem;
+    outline: none;
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-search-ctn .fi-input:focus {
+    border-color: var(--fox-input-focus);
+    box-shadow: 0 0 0 2px var(--fox-input-ring);
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-dropdown-list { padding: .3rem; }
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-option {
+    min-height: 2.4rem;
+    align-items: center;
+    padding: .48rem .65rem;
+    border-radius: .45rem;
+    color: var(--fox-ink);
+    font-size: .82rem;
+    line-height: 1.45;
+    transition: background-color .1s ease, color .1s ease;
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-option:hover,
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-option.fi-selected { background: var(--fox-primary-soft); color: var(--fox-primary-dark); }
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-option[aria-selected='true'] { font-weight: 680; }
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-option[aria-selected='true']::after {
+    flex: 0 0 .42rem;
+    width: .42rem;
+    height: .42rem;
+    margin-inline-start: auto;
+    border-radius: 50%;
+    background: var(--fox-primary);
+    content: '';
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-option-group .fi-dropdown-header {
+    padding: .55rem .65rem .35rem;
+    color: var(--fox-muted);
+    font-size: .68rem;
+    font-weight: 750;
+    letter-spacing: .055em;
+    text-transform: uppercase;
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-value-badges-ctn { gap: .3rem; }
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-value-badges-ctn .fi-badge {
+    min-height: 1.65rem;
+    border: 1px solid color-mix(in srgb, var(--fox-primary) 16%, var(--fox-border));
+    background: var(--fox-primary-soft);
+    color: var(--fox-primary-dark);
+    font-weight: 650;
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-select-input-message {
+    min-height: 5rem;
+    place-content: center;
+    color: var(--fox-muted);
+    text-align: center;
+}
+
+/* Forms, repeaters, uploads, and action surfaces. */
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-component-ctn { gap: 1.1rem; }
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-field-wrp { min-width: 0; }
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-field-wrp-label { margin-block-end: .35rem; }
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-repeater-items { counter-reset: fox-repeater-item; }
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-repeater-item { counter-increment: fox-repeater-item; overflow: clip; }
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-repeater-item-header::before {
+    display: grid;
+    flex: 0 0 1.55rem;
+    width: 1.55rem;
+    height: 1.55rem;
+    place-items: center;
+    border-radius: .4rem;
+    background: var(--fox-primary-soft);
+    color: var(--fox-primary-dark);
+    content: counter(fox-repeater-item);
+    font-size: .68rem;
+    font-weight: 750;
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-repeater-add .fi-btn { border-style: dashed; }
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-file-upload .filepond--panel-root {
+    border: 1px dashed var(--fox-input-border);
+    border-radius: .7rem;
+    background: var(--fox-canvas);
+}
+.fi-page:not(:has([data-pos-terminal])) .fi-fo-file-upload .filepond--drop-label { color: var(--fox-muted); }
+.fi-page:not(:has([data-pos-terminal])) .fi-form-actions { padding-block-start: .35rem; }
+
+/* Enterprise tables: compact, scannable, and numerically stable. */
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-ctn { overflow: clip; }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-header { background: var(--fox-surface); }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-search-field { min-width: min(100%, 18rem); }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-header-cell-sort-btn:focus-visible { outline: 2px solid var(--fox-input-focus); outline-offset: 2px; }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-row { transition: background-color .1s ease; }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-row .fi-ta-text-item-label { line-height: 1.45; }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-row .fi-ta-cell:nth-child(2) .fi-ta-text-item-label { color: var(--fox-ink); font-weight: 650; }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-empty-state-icon-ctn { background: var(--fox-primary-soft); color: var(--fox-primary-dark); }
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-filters-above-content-ctn,
+.fi-page:not(:has([data-pos-terminal])) .fi-ta-filters-below-content-ctn { border-color: var(--fox-border); background: var(--fox-canvas); }
+
+/* Dialogs and slide-overs stay within the viewport and preserve dropdown layering. */
+.fi-page:not(:has([data-pos-terminal])) .fi-modal-close-overlay { background: rgb(8 19 35 / 52%); backdrop-filter: blur(2px); }
+.fi-modal-window { max-width: min(var(--width), calc(100vw - 1.25rem)); max-height: calc(100dvh - 1.25rem); }
+.fi-modal-header-heading { color: var(--fox-ink); font-weight: 750; letter-spacing: -.015em; }
+.fi-modal-description { color: var(--fox-muted); line-height: 1.6; }
+.fi-modal-content { overscroll-behavior: contain; }
+.fi-modal .fi-select-input .fi-dropdown-panel { z-index: 90; }
+
+/* Loading, empty, and motion preferences. */
+.fi-page:not(:has([data-pos-terminal])) .fi-skeleton {
+    background: linear-gradient(90deg, var(--fox-canvas), color-mix(in srgb, var(--fox-primary) 5%, var(--fox-surface)), var(--fox-canvas));
+    background-size: 200% 100%;
+    animation: fox-premium-skeleton 1.25s ease-in-out infinite;
+}
+@keyframes fox-premium-skeleton { to { background-position: -200% 0; } }
+
+@media (max-width: 767px) {
+    .fox-premium-record-page .fi-header { align-items: stretch; padding: .85rem; }
+    .fox-premium-record-page .fi-header-actions-ctn { width: 100%; margin-inline-start: 0; }
+    .fox-premium-record-page .fi-header-actions { justify-content: flex-start; }
+    .fox-record-heading-icon { flex-basis: 2.5rem; width: 2.5rem; height: 2.5rem; }
+    .fox-record-meta { gap: .35rem .6rem; }
+    .fox-record-meta-item:has(bdi) { max-width: 100%; }
+    .fox-record-transaction .fox-financial-summary,
+    .fox-record-treasury .fox-financial-summary { position: static; }
+    .fi-page:not(:has([data-pos-terminal])) .fi-select-input .fi-dropdown-panel { max-height: min(19rem, 45dvh); }
+}
+
+[dir='rtl'] .fox-record-eyebrow { letter-spacing: 0; }
+[dir='rtl'] .fi-select-input-search-ctn::after { transform: rotate(135deg); transform-origin: right center; }
+
+@media (prefers-reduced-motion: reduce) {
+    .hs-tooltip-content,
+    .fi-page:not(:has([data-pos-terminal])) .fi-select-input-option,
+    .fi-page:not(:has([data-pos-terminal])) .fi-ta-row { transition: none; }
+    .fi-page:not(:has([data-pos-terminal])) .fi-skeleton { animation: none; }
+}

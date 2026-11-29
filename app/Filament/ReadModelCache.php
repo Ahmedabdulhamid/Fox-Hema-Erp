@@ -128,6 +128,15 @@ class ReadModelCache
         if (! config('read_cache.enabled')) {
             return;
         }
+        $connection ??= DB::connection();
+        if ($connection->transactionLevel() > 0) {
+            $connection->afterCommit(function () use ($group, $connection): void {
+                $this->invalidate($group, $connection);
+            });
+
+            return;
+        }
+
         $this->invalidate($group, $connection);
     }
 

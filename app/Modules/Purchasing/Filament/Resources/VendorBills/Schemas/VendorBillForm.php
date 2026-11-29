@@ -89,7 +89,7 @@ class VendorBillForm
                         }),
                         TextInput::make('description')->label(__('Product / Variant'))->required()->maxLength(255)->columnSpanFull(),
                         TextInput::make('quantity')->label(__('Quantity to bill'))->required()->inputMode('decimal')->live(onBlur: true)
-                            ->formatStateUsing(fn ($state): ?string => $state === null ? null : QuantityFormatter::format($state))
+                            ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
                             ->afterStateUpdated(function ($state, Get $get, Set $set): void {
                                 $allocations = $get('allocations') ?? [];
                                 if (count($allocations) === 1) {
@@ -112,7 +112,7 @@ class VendorBillForm
                             Hidden::make('purchase_receipt_item_id')->required(),
                             Text::make(fn (Get $get): string => self::receiptSummary($get))->columnSpanFull(),
                             TextInput::make('quantity')->label(__('Matched quantity'))->required()->inputMode('decimal')->live(onBlur: true)
-                                ->formatStateUsing(fn ($state): ?string => $state === null ? null : QuantityFormatter::format($state)),
+                                ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
                         ]),
                     ]),
                 Text::make(fn (Get $get): string => self::preview($get, true)),

@@ -10,6 +10,7 @@ use App\Modules\Payments\Services\PaymentMoney;
 use App\Modules\POS\Models\PosCashMovement;
 use App\Modules\POS\Models\PosDevice;
 use App\Modules\POS\Models\PosSession;
+use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Treasury\Models\TreasuryAccount;
 use App\Modules\Treasury\Models\TreasuryOperation;
 use App\Modules\Treasury\Services\TreasuryService;
@@ -27,6 +28,70 @@ class PosCashMovementService
     public static function isPosting(int $movementId): bool
     {
         return isset(self::$posting[$movementId]);
+    }
+
+    public function recordVendorPaymentCashOut(
+        User $actor,
+        PosSession $session,
+        VendorPayment $payment,
+        TreasuryOperation $operation,
+    ): PosCashMovement {
+        if ($session->status !== 'open' || $session->closing_started_at !== null || $session->closed_at !== null
+            || (int) $session->cash_treasury_account_id !== (int) $payment->treasury_account_id
+            || $payment->status !== 'posted' || $payment->voided_at !== null
+            || $operation->status !== 'posted' || $operation->type !== 'payment_disbursement'
+            || (int) $operation->vendor_payment_id !== (int) $payment->id
+            || (int) $operation->account_id !== (int) $session->cash_treasury_account_id
+            || $operation->amount !== $payment->amount || $operation->currency !== $payment->currency
+            || $operation->source_type !== 'vendor_payment' || $operation->source_reference !== $payment->uuid
+            || $payment->idempotency_key === null || (int) $operation->created_by !== (int) $actor->id
+            || (int) $payment->posted_by !== (int) $actor->id) {
+            $this->invalid('payment', __('vendor_payments.cash_movement_evidence_mismatch'));
+        }
+
+        $fingerprint = hash('sha256', json_encode([
+            'session_id' => (int) $session->id,
+            'vendor_payment_id' => (int) $payment->id,
+            'treasury_operation_id' => (int) $operation->id,
+            'amount' => $payment->amount,
+            'actor_id' => (int) $actor->id,
+        ], JSON_THROW_ON_ERROR));
+
+        $existing = PosCashMovement::query()
+            ->where('treasury_operation_id', $operation->id)
+            ->lockForUpdate()
+            ->first();
+        if ($existing === null) {
+            $existing = PosCashMovement::query()
+                ->where('idempotency_key', $payment->idempotency_key)
+                ->lockForUpdate()
+                ->first();
+        }
+        if ($existing !== null) {
+            if (! hash_equals((string) $existing->payload_fingerprint, $fingerprint)
+                || (int) $existing->pos_session_id !== (int) $session->id
+                || (int) $existing->treasury_operation_id !== (int) $operation->id
+                || $existing->movement_type !== 'cash_out' || $existing->direction !== 'out'
+                || $existing->amount !== $payment->amount) {
+                $this->invalid('payment', __('vendor_payments.cash_movement_evidence_mismatch'));
+            }
+
+            return $existing;
+        }
+
+        return PosCashMovement::create([
+            'reference_number' => $payment->payment_number,
+            'idempotency_key' => $payment->idempotency_key,
+            'payload_fingerprint' => $fingerprint,
+            'treasury_operation_id' => $operation->id,
+            'pos_session_id' => $session->id,
+            'movement_type' => 'cash_out',
+            'direction' => 'out',
+            'amount' => $payment->amount,
+            'reason' => __('vendor_payments.cash_movement_reason', ['number' => $payment->payment_number]),
+            'created_by' => $actor->id,
+            'occurred_at' => $operation->posted_at,
+        ]);
     }
 
     public function post(

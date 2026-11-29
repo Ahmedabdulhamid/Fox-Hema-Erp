@@ -1,0 +1,15 @@
+@import 'tailwindcss/utilities' source(none);
+@import '../inventory.css';
+@import '../allocation-status.css';
+@import '../inventory-insights.css';
+@import '../master-detail.css';
+
+@source '../../../../../app/Modules/Inventory/Filament/**/*';
+@source '../../../../../app/Modules/StockTransfer/Filament/**/*';
+@source '../../../../../app/Modules/InventoryCosting/Filament/**/*';
+@source '../../../../views/inventory/**/*';
+@source '../../../../views/stock-transfers/**/*';
+@source '../../../../views/components/allocation-*.blade.php';
+@source '../../../../views/components/inventory-*.blade.php';
+@source '../../../../views/components/size-allocation-*.blade.php';
+

@@ -2,8 +2,8 @@
 
 namespace App\Modules\AccessManagement\Filament\Resources\SecurityEvents\Pages;
 
+use App\Filament\Pages\PremiumViewRecord as ViewRecord;
 use App\Modules\AccessManagement\Filament\Resources\SecurityEvents\AuthEventResource;
-use Filament\Resources\Pages\ViewRecord;
 
 class ViewAuthEvent extends ViewRecord
 {

@@ -12,7 +12,11 @@ return [
         'requires_reference' => 'Requires transaction reference',
         'sort_order' => 'Sort order',
         'available_in_pos' => 'Available in POS',
+        'surcharge_enabled' => 'Enable POS surcharge',
+        'surcharge_type' => 'Surcharge type',
+        'surcharge_value' => 'Surcharge value',
     ],
+    'surcharge_types' => ['fixed' => 'Fixed amount', 'percentage' => 'Percentage'],
     'types' => [
         'cash' => 'Cash',
         'bank_transfer' => 'Bank transfer',
@@ -31,6 +35,11 @@ return [
     'type_help' => 'The type cannot change after creation. Create another method when a different type is needed.',
     'available_in_pos_help' => 'When enabled, this payment method can be assigned to POS devices.',
     'status_help' => 'Deactivation prevents new use. Historical payment references are preserved.',
+    'detail' => [
+        'overview' => 'Method overview',
+        'availability' => 'Availability & controls',
+        'surcharge' => 'Surcharge configuration',
+    ],
     'actions' => [
         'create' => 'Create payment method',
         'view' => 'View',

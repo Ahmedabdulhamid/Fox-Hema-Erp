@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Models\MoneyFormatter;
+use App\Models\PercentageFormatter;
 use App\Models\QuantityFormatter;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -16,8 +17,9 @@ class QuantityFormatterTest extends TestCase
             ['20.0000', '20'], ['50.0000', '50'], ['12.5000', '12.5'], ['10.2500', '10.25'],
             ['3.1250', '3.125'], ['0.0000', '0'], ['-5.5000', '-5.5'], ['0.0001', '0.0001'],
             [null, '—'], [0, '0'], ['-0.0000', '0'], ['00012.5000', '12.5'],
-            ['999999999999999999999999.1234567890123456789000', '999999999999999999999999.1234567890123456789'],
+            ['999999999999999999999999.1234567890123456789000', '999,999,999,999,999,999,999,999.1234567890123456789'],
             ['0.00000000000000000001', '0.00000000000000000001'],
+            ['1000.0000', '1,000'], ['-1500000.2500', '-1,500,000.25'],
         ];
     }
 
@@ -33,14 +35,37 @@ class QuantityFormatterTest extends TestCase
         QuantityFormatter::format('1e-4');
     }
 
+    public function test_input_formatting_removes_only_trailing_zeros_without_grouping(): void
+    {
+        $this->assertSame('5', QuantityFormatter::formatInput('5.0000'));
+        $this->assertSame('0', QuantityFormatter::formatInput('0.0000'));
+        $this->assertSame('1000', QuantityFormatter::formatInput('1000.0000'));
+        $this->assertSame('5.25', QuantityFormatter::formatInput('5.2500'));
+        $this->assertSame('-5.25', QuantityFormatter::formatInput('-5.2500'));
+        $this->assertNull(QuantityFormatter::formatInput(null));
+    }
+
     public function test_money_formatting_is_separate_and_does_not_mutate_input(): void
     {
         $value = '12345678901234.123456';
-        $this->assertSame('EGP 12,345,678,901,234.12', MoneyFormatter::format($value));
+        $this->assertSame('EGP 12,345,678,901,234.123456', MoneyFormatter::format($value));
         $this->assertSame('12345678901234.123456', $value);
-        $this->assertSame('EGP 200.00', MoneyFormatter::format('200.000000'));
+        $this->assertSame('EGP 200', MoneyFormatter::format('200.000000'));
         $this->assertSame('EGP -5.50', MoneyFormatter::format('-5.5000'));
+        $this->assertSame('EGP 2,500.50', MoneyFormatter::format('2500.5000'));
+        $this->assertSame('EGP 0', MoneyFormatter::format('0.0000'));
+        $this->assertSame('EGP -1,500', MoneyFormatter::format('-1500.0000'));
+        $this->assertSame('EGP 1.000000001', MoneyFormatter::precise('1.0000000010'));
         $this->assertSame('—', MoneyFormatter::format(null));
+    }
+
+    public function test_percentage_formatting_trims_only_unnecessary_zeros(): void
+    {
+        $this->assertSame('14%', PercentageFormatter::format('14.00'));
+        $this->assertSame('10.5%', PercentageFormatter::format('10.50'));
+        $this->assertSame('12.25%', PercentageFormatter::format('12.25'));
+        $this->assertSame('0%', PercentageFormatter::format('0.00'));
+        $this->assertSame('—', PercentageFormatter::format(null));
     }
 
     public function test_binary_floats_are_rejected(): void

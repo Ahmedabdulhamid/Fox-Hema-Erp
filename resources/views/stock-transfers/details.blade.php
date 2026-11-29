@@ -15,7 +15,7 @@
                 <thead><tr><th class="text-start">{{ __('Product variant') }}</th><th class="text-end">{{ __('Requested quantity') }}</th></tr></thead>
                 <tbody>
                     @foreach ($record->items as $item)
-                        <tr><td>{{ $item->variant->product->name }} — {{ $item->variant->sku }}</td><td class="text-end">{{ $item->requested_quantity }}</td></tr>
+                        <tr><td>{{ $item->variant->product->name }} — {{ $item->variant->sku }}</td><td class="text-end"><bdi>{{ \App\Models\QuantityFormatter::format($item->requested_quantity) }}</bdi></td></tr>
                     @endforeach
                 </tbody>
             </table>
@@ -33,7 +33,7 @@
                             <td>{{ $movement->variant->product->name }} — {{ $movement->variant->sku }}</td>
                             <td>{{ $movement->location->name }}</td>
                             <td>{{ __(ucwords(str_replace('_', ' ', $movement->type->value))) }}</td>
-                            <td class="text-end">{{ $movement->quantity }}</td>
+                            <td class="text-end"><bdi>{{ \App\Models\QuantityFormatter::format($movement->quantity) }}</bdi></td>
                             <td>{{ $movement->created_at?->format('Y-m-d H:i') }}</td>
                         </tr>
                     @empty
