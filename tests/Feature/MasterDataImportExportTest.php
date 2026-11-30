@@ -173,6 +173,36 @@ class MasterDataImportExportTest extends TestCase
         }
     }
 
+    public function test_employee_template_repeated_generation_replaces_the_existing_archive(): void
+    {
+        $template = app(MasterDataEmployeeTemplate::class);
+        $path = tempnam(sys_get_temp_dir(), 'master-data-repeat-template-');
+        $this->assertNotFalse($path);
+
+        try {
+            for ($generation = 1; $generation <= 3; $generation++) {
+                $template->write($this->actor, 'brands', $path, $generation % 2 === 0 ? 'ar' : 'en');
+
+                $this->assertGreaterThan(0, filesize($path));
+                $zip = new \ZipArchive;
+                $this->assertTrue($zip->open($path) === true);
+                $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
+                $stylesXml = $zip->getFromName('xl/styles.xml');
+                $this->assertTrue($zip->close());
+                $this->assertIsString($sheetXml);
+                $this->assertIsString($stylesXml);
+
+                $sheet = new \DOMDocument;
+                $styles = new \DOMDocument;
+                $this->assertTrue($sheet->loadXML($sheetXml, LIBXML_NONET));
+                $this->assertTrue($styles->loadXML($stylesXml, LIBXML_NONET));
+            }
+        } finally {
+            @unlink($path);
+            @unlink($path.'.lock');
+        }
+    }
+
     public function test_all_seven_canonical_import_and_export_paths_execute(): void
     {
         $samples = [
@@ -639,6 +669,60 @@ class MasterDataImportExportTest extends TestCase
             $this->assertNotSame($first->id, $second->id);
         } finally {
             @unlink($path);
+        }
+    }
+
+    public function test_sequential_brand_workbooks_with_the_same_filename_keep_distinct_source_content(): void
+    {
+        $manager = app(MasterDataManager::class);
+        $workbookA = tempnam(sys_get_temp_dir(), 'brands-a-');
+        $workbookB = tempnam(sys_get_temp_dir(), 'brands-b-');
+        $this->assertNotFalse($workbookA);
+        $this->assertNotFalse($workbookB);
+
+        try {
+            $writer = new Writer;
+            $writer->openToFile($workbookA);
+            $writer->addRow(Row::fromValues(MasterDataManager::HEADERS['brands']));
+            foreach (['Nike', 'Pauma', 'Adidas'] as $name) {
+                $writer->addRow(Row::fromValues(['', $name, '', 'true']));
+            }
+            $writer->close();
+
+            $writer = new Writer;
+            $writer->openToFile($workbookB);
+            $writer->addRow(Row::fromValues(MasterDataManager::HEADERS['brands']));
+            foreach (['New Balance', 'Reebok', 'Skechers', 'ASICS', 'Converse', 'Vans', 'Fila', 'Under Armour', 'Salomon', 'Hoka'] as $name) {
+                $writer->addRow(Row::fromValues(['', $name, '', 'true']));
+            }
+            $writer->close();
+
+            $hashA = hash_file('sha256', $workbookA);
+            $hashB = hash_file('sha256', $workbookB);
+            $this->assertIsString($hashA);
+            $this->assertIsString($hashB);
+            $this->assertNotSame($hashA, $hashB);
+
+            $fileA = new UploadedFile($workbookA, 'brands.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+            $operationA = $manager->submitImport($this->actor, 'brands', $fileA, 'create_or_update');
+            $manager->runImport($operationA->id);
+            $operationA->refresh();
+            $this->assertSame($hashA, $operationA->source_hash);
+            $this->assertSame($hashA, hash_file('sha256', $manager->importPath($operationA)));
+
+            $fileB = new UploadedFile($workbookB, 'brands.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+            $operationB = $manager->submitImport($this->actor, 'brands', $fileB, 'create_or_update');
+            $manager->runImport($operationB->id);
+            $operationB->refresh();
+            $this->assertSame($hashB, $operationB->source_hash);
+            $this->assertSame($hashB, hash_file('sha256', $manager->importPath($operationB)));
+            $this->assertSame(10, $operationB->successful_rows);
+            $this->assertSame(10, Brand::query()->whereIn('name', [
+                'New Balance', 'Reebok', 'Skechers', 'ASICS', 'Converse', 'Vans', 'Fila', 'Under Armour', 'Salomon', 'Hoka',
+            ])->count());
+        } finally {
+            @unlink($workbookA);
+            @unlink($workbookB);
         }
     }
 

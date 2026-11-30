@@ -129,47 +129,73 @@ class MasterDataEmployeeTemplate
         if (! in_array($locale, ['ar', 'en'], true)) {
             throw new RuntimeException(__('master_data.invalid_locale'));
         }
-        $fields = $this->fields($actor, $resource, $locale);
-        $headers = array_column($fields, 'label');
-        $headers[] = 'record_identity';
-        $writer = new Writer;
-        $writer->openToFile($path);
+        $lock = @fopen($path.'.lock', 'c');
+        if ($lock === false) {
+            throw new RuntimeException('Cannot lock generated template.');
+        }
+        $temporary = tempnam(dirname($path), 'master-data-template-');
+        if ($temporary === false) {
+            fclose($lock);
+            throw new RuntimeException('Cannot allocate generated template.');
+        }
         try {
-            $sheet = $writer->getCurrentSheet();
-            $sheet->setName(__('master_data.template_sheet', [], $locale));
-            $sheet->setSheetView((new SheetView)->setFreezeRow(2)->setRightToLeft($locale === 'ar'));
-            foreach ($fields as $index => $field) {
-                $sheet->setColumnWidth($field['width'], $index + 1);
+            if (! flock($lock, LOCK_EX)) {
+                throw new RuntimeException('Cannot lock generated template.');
             }
-            $sheet->setColumnWidth(20, count($fields) + 1);
-            $headerStyle = (new Style)->setFontBold()->setFontColor('FFFFFF')->setBackgroundColor('008C74')->setShouldWrapText();
-            $writer->addRow($this->row($headers, $headerStyle));
+            $fields = $this->fields($actor, $resource, $locale);
+            $headers = array_column($fields, 'label');
+            $headers[] = 'record_identity';
+            $writer = new Writer;
+            $writer->openToFile($temporary);
+            try {
+                $sheet = $writer->getCurrentSheet();
+                $sheet->setName(__('master_data.template_sheet', [], $locale));
+                $sheet->setSheetView((new SheetView)->setFreezeRow(2)->setRightToLeft($locale === 'ar'));
+                foreach ($fields as $index => $field) {
+                    $sheet->setColumnWidth($field['width'], $index + 1);
+                }
+                $sheet->setColumnWidth(20, count($fields) + 1);
+                $headerStyle = (new Style)->setFontBold()->setFontColor('FFFFFF')->setBackgroundColor('008C74')->setShouldWrapText();
+                $writer->addRow($this->row($headers, $headerStyle));
 
-            $writer->addNewSheetAndMakeItCurrent()->setName(__('master_data.instructions_sheet', [], $locale))->setColumnWidth(110, 1);
-            $writer->getCurrentSheet()->setSheetView((new SheetView)->setRightToLeft($locale === 'ar'));
-            foreach ($this->instructions($resource, $fields, $locale) as $instruction) {
-                $writer->addRow($this->row([$instruction]));
-            }
+                $writer->addNewSheetAndMakeItCurrent()->setName(__('master_data.instructions_sheet', [], $locale))->setColumnWidth(110, 1);
+                $writer->getCurrentSheet()->setSheetView((new SheetView)->setRightToLeft($locale === 'ar'));
+                foreach ($this->instructions($resource, $fields, $locale) as $instruction) {
+                    $writer->addRow($this->row([$instruction]));
+                }
 
-            $references = $this->referenceLists($fields);
-            if ($references === []) {
-                $references = ['List0' => ['']];
+                $references = $this->referenceLists($fields);
+                if ($references === []) {
+                    $references = ['List0' => ['']];
+                }
+                $writer->addNewSheetAndMakeItCurrent()->setName(__('master_data.references_sheet', [], $locale))->setIsVisible(false);
+                $writer->getCurrentSheet()->setSheetView((new SheetView)->setRightToLeft($locale === 'ar'));
+                $referenceHeaders = array_keys($references);
+                $writer->addRow($this->row($referenceHeaders));
+                $maximum = max([1, ...array_map('count', $references)]);
+                foreach (range(0, $maximum - 1) as $row) {
+                    $writer->addRow($this->row(array_map(
+                        fn (array $values): string => (string) ($values[$row] ?? ''),
+                        array_values($references),
+                    )));
+                }
+            } finally {
+                $writer->close();
             }
-            $writer->addNewSheetAndMakeItCurrent()->setName(__('master_data.references_sheet', [], $locale))->setIsVisible(false);
-            $writer->getCurrentSheet()->setSheetView((new SheetView)->setRightToLeft($locale === 'ar'));
-            $referenceHeaders = array_keys($references);
-            $writer->addRow($this->row($referenceHeaders));
-            $maximum = max([1, ...array_map('count', $references)]);
-            foreach (range(0, $maximum - 1) as $row) {
-                $writer->addRow($this->row(array_map(
-                    fn (array $values): string => (string) ($values[$row] ?? ''),
-                    array_values($references),
-                )));
+            $this->decorate($temporary, $fields, $references, $locale);
+            if (! is_file($temporary) || filesize($temporary) === false || filesize($temporary) < 1) {
+                throw new RuntimeException('Generated template is empty.');
+            }
+            if (! @rename($temporary, $path)) {
+                throw new RuntimeException('Cannot publish generated template.');
             }
         } finally {
-            $writer->close();
+            flock($lock, LOCK_UN);
+            fclose($lock);
+            if (is_file($temporary)) {
+                @unlink($temporary);
+            }
         }
-        $this->decorate($path, $fields, $references, $locale);
     }
 
     public function writeExport(User $actor, string $resource, string $path, string $locale, iterable $records): void
@@ -493,8 +519,19 @@ class MasterDataEmployeeTemplate
         }
         try {
             $workbook = new \DOMDocument;
-            if (! $workbook->loadXML((string) $zip->getFromName('xl/workbook.xml'), LIBXML_NONET)) {
+            $workbookXml = $zip->getFromName('xl/workbook.xml');
+            if (! is_string($workbookXml) || $workbookXml === '' || ! $workbook->loadXML($workbookXml, LIBXML_NONET)) {
                 throw new RuntimeException('Cannot read generated workbook metadata.');
+            }
+            $sheet = new \DOMDocument;
+            $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            if (! is_string($sheetXml) || $sheetXml === '' || ! $sheet->loadXML($sheetXml, LIBXML_NONET)) {
+                throw new RuntimeException('Cannot read generated import sheet.');
+            }
+            $styles = new \DOMDocument;
+            $stylesXml = $zip->getFromName('xl/styles.xml');
+            if (! is_string($stylesXml) || $stylesXml === '' || ! $styles->loadXML($stylesXml, LIBXML_NONET)) {
+                throw new RuntimeException('Cannot read generated workbook styles.');
             }
             $namespace = $workbook->documentElement->namespaceURI;
             $names = $workbook->getElementsByTagNameNS($namespace, 'definedNames')->item(0);
@@ -519,11 +556,6 @@ class MasterDataEmployeeTemplate
                     $referenceSheet = str_replace("'", "''", __('master_data.references_sheet', [], $locale));
                     $list->appendChild($workbook->createTextNode("'".$referenceSheet."'!$".$column.'$2:$'.$column.'$'.$last));
                     $names->appendChild($list);
-                }
-
-                $sheet = new \DOMDocument;
-                if (! $sheet->loadXML((string) $zip->getFromName('xl/worksheets/sheet1.xml'), LIBXML_NONET)) {
-                    throw new RuntimeException('Cannot read generated import sheet.');
                 }
                 $sheetNamespace = $sheet->documentElement->namespaceURI;
                 $validations = $sheet->getElementsByTagNameNS($sheetNamespace, 'dataValidations')->item(0);
@@ -591,7 +623,6 @@ class MasterDataEmployeeTemplate
                 if ($isNewValidations) {
                     $sheet->documentElement->insertBefore($validations, $before);
                 }
-                $zip->addFromString('xl/worksheets/sheet1.xml', $sheet->saveXML());
                 if ($field['type'] === 'list') {
                     $listIndex++;
                 }
@@ -600,14 +631,8 @@ class MasterDataEmployeeTemplate
             if ($names->parentNode === null) {
                 $workbook->documentElement->insertBefore($names, $calculation);
             }
-            $zip->addFromString('xl/workbook.xml', $workbook->saveXML());
-
-            $hidden = new \DOMDocument;
-            if (! $hidden->loadXML((string) $zip->getFromName('xl/worksheets/sheet1.xml'), LIBXML_NONET)) {
-                throw new RuntimeException('Cannot read generated import sheet metadata.');
-            }
-            $xpath = new \DOMXPath($hidden);
-            $column = $hidden->createElementNS($hidden->documentElement->namespaceURI, 'col');
+            $xpath = new \DOMXPath($sheet);
+            $column = $sheet->createElementNS($sheet->documentElement->namespaceURI, 'col');
             $column->setAttribute('min', (string) (count($fields) + 1));
             $column->setAttribute('max', (string) (count($fields) + 1));
             $column->setAttribute('hidden', '1');
@@ -625,22 +650,40 @@ class MasterDataEmployeeTemplate
                 $headerRow->setAttribute('ht', '38');
                 $headerRow->setAttribute('customHeight', '1');
             }
-            $zip->addFromString('xl/worksheets/sheet1.xml', $hidden->saveXML());
-            $this->applyColumnFormats($zip, $fields);
+            $this->applyColumnFormats($styles, $sheet, $fields);
+
+            $modifications = [
+                'xl/workbook.xml' => $workbook->saveXML(),
+                'xl/worksheets/sheet1.xml' => $sheet->saveXML(),
+                'xl/styles.xml' => $styles->saveXML(),
+            ];
+            foreach ($modifications as $entry => $xml) {
+                if (! is_string($xml) || $xml === '') {
+                    throw new RuntimeException('Cannot serialize generated workbook entry: '.$entry);
+                }
+                if ($zip->locateName($entry) === false) {
+                    throw new RuntimeException('Generated workbook entry is missing: '.$entry);
+                }
+                if ($zip->addFromString($entry, $xml) !== true) {
+                    throw new RuntimeException('Cannot write generated workbook entry: '.$entry);
+                }
+            }
+            if ($zip->close() !== true) {
+                throw new RuntimeException('Cannot finalize generated workbook.');
+            }
+            $zip = null;
         } finally {
-            $zip->close();
+            if ($zip instanceof ZipArchive) {
+                $zip->close();
+            }
         }
     }
 
     /**
      * @param  list<array{key: string, label: string, required: bool|string, type: string, default: string, width: float, options: list<string>, values: list<string>}>  $fields
      */
-    private function applyColumnFormats(ZipArchive $zip, array $fields): void
+    private function applyColumnFormats(\DOMDocument $styles, \DOMDocument $sheet, array $fields): void
     {
-        $styles = new \DOMDocument;
-        if (! $styles->loadXML((string) $zip->getFromName('xl/styles.xml'), LIBXML_NONET)) {
-            throw new RuntimeException('Cannot read generated workbook styles.');
-        }
         $namespace = $styles->documentElement->namespaceURI;
         $cellXfs = $styles->getElementsByTagNameNS($namespace, 'cellXfs')->item(0);
         if (! $cellXfs instanceof \DOMElement) {
@@ -692,12 +735,6 @@ class MasterDataEmployeeTemplate
             $cellXfs->appendChild($xf);
         }
         $cellXfs->setAttribute('count', (string) $cellXfs->getElementsByTagNameNS($namespace, 'xf')->length);
-        $zip->addFromString('xl/styles.xml', $styles->saveXML());
-
-        $sheet = new \DOMDocument;
-        if (! $sheet->loadXML((string) $zip->getFromName('xl/worksheets/sheet1.xml'), LIBXML_NONET)) {
-            throw new RuntimeException('Cannot read generated import sheet.');
-        }
         $xpath = new \DOMXPath($sheet);
         $columns = $xpath->query('//*[local-name()="cols"]')->item(0);
         if (! $columns instanceof \DOMElement) {
@@ -747,7 +784,6 @@ class MasterDataEmployeeTemplate
             }
             $columns->appendChild($column);
         }
-        $zip->addFromString('xl/worksheets/sheet1.xml', $sheet->saveXML());
     }
 
     private function columnName(int $index): string
