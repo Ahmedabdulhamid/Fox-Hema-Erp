@@ -26,6 +26,7 @@ use App\Modules\Purchasing\Services\SupplierService;
 use App\Modules\Taxes\Models\Tax;
 use App\Modules\Taxes\Services\DefinitionAccess;
 use App\Modules\Taxes\Services\TaxManager;
+use App\Support\SharedPrivateStorage;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -464,7 +465,7 @@ class MasterDataManager
     {
         abort_unless(isset(self::HEADERS[$resource]), 404);
         abort_unless(in_array($locale, ['ar', 'en'], true), 422);
-        $directory = $this->privateDirectory('templates');
+        $directory = $this->privateDirectory('templates', 'create');
         $path = $directory.'/'.$resource.'-'.$locale.'-template.xlsx';
         app(MasterDataEmployeeTemplate::class)->write($actor, $resource, $path, $locale);
         $this->restrictFilePermissions($path);
@@ -575,7 +576,7 @@ class MasterDataManager
         $operationCreated = false;
         $processingStage = 'private_upload_storage';
         try {
-            $this->privateDirectory('imports');
+            $this->privateDirectory('imports', 'create');
             if (! $disk->putFileAs($directory, $file, $uuid.'.'.$extension)) {
                 throw new RuntimeException('Cannot store the source workbook.');
             }
@@ -876,7 +877,7 @@ class MasterDataManager
         try {
             $this->authorizeJob($operation);
             $path = $this->importPath($operation);
-            if (! is_file($path)) {
+            if (! is_file($path) || ! is_readable($path)) {
                 $this->fail($operation, __('master_data.missing_source'));
 
                 return;
@@ -1642,6 +1643,7 @@ class MasterDataManager
         $temporary = '';
         try {
             $this->authorizeJob($operation);
+            $this->privateDirectory('exports', 'create');
             $path = $this->exportPath($operation);
             $temporary = $path.'.'.$token.'.tmp';
             $query = self::RESOURCES[$operation->resource]::query()->reorder()->orderBy('id');
@@ -1826,19 +1828,19 @@ class MasterDataManager
         ]);
     }
 
-    public function importPath(MasterDataOperation $operation): string
+    public function importPath(MasterDataOperation $operation, string $access = 'traverse'): string
     {
-        return $this->privateDirectory('imports').DIRECTORY_SEPARATOR.$operation->uuid.'.xlsx';
+        return $this->privateDirectory('imports', $access).DIRECTORY_SEPARATOR.$operation->uuid.'.xlsx';
     }
 
-    public function exportPath(MasterDataOperation $operation): string
+    public function exportPath(MasterDataOperation $operation, string $access = 'traverse'): string
     {
-        return $this->privateDirectory('exports').'/'.$operation->uuid.'.xlsx';
+        return $this->privateDirectory('exports', $access).'/'.$operation->uuid.'.xlsx';
     }
 
     public function errorPath(MasterDataOperation $operation): string
     {
-        $path = $this->privateDirectory('reports').'/'.$operation->uuid.'-errors.xlsx';
+        $path = $this->privateDirectory('reports', 'create').'/'.$operation->uuid.'-errors.xlsx';
         $writer = new Writer;
         $writer->openToFile($path);
         $writer->addRow(Row::fromValues(['row_number', 'status', 'message']));
@@ -1868,9 +1870,9 @@ class MasterDataManager
                         continue;
                     }
                     $paths = [
-                        $this->exportPath($operation),
-                        $this->importPath($operation),
-                        $this->privateDirectory('reports').'/'.$operation->uuid.'-errors.xlsx',
+                        $this->exportPath($operation, 'manage'),
+                        $this->importPath($operation, 'manage'),
+                        $this->privateDirectory('reports', 'manage').'/'.$operation->uuid.'-errors.xlsx',
                     ];
                     foreach ($paths as $path) {
                         if (is_file($path) && ! unlink($path)) {
@@ -1912,34 +1914,18 @@ class MasterDataManager
 
     private function restrictFilePermissions(string $path): void
     {
-        if (PHP_OS_FAMILY !== 'Windows' && ! chmod($path, 0640)) {
-            throw new RuntimeException('Cannot restrict master data file permissions.');
-        }
+        app(SharedPrivateStorage::class)->restrictFile($path);
     }
 
-    public function privateDirectory(string $kind): string
+    public function privateDirectory(string $kind, string $access = 'traverse'): string
     {
         abort_unless(in_array($kind, ['imports', 'exports', 'reports', 'templates'], true), 404);
-        $rootPath = Storage::disk('local')->path('');
-        if (! is_dir($rootPath) && ! mkdir($rootPath, 0770, true)) {
-            throw new RuntimeException('Cannot create private master data storage.');
-        }
-        $root = realpath($rootPath);
-        $directory = Storage::disk('local')->path('master-data/'.$kind);
-        if (! is_dir($directory) && ! mkdir($directory, 0770, true)) {
-            throw new RuntimeException('Cannot create master data storage.');
-        }
-        $resolved = realpath($directory);
-        if ($root === false || $resolved === false || ! str_starts_with($resolved, rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)) {
-            throw new RuntimeException('Unsafe master data storage.');
-        }
-        if (PHP_OS_FAMILY !== 'Windows') {
-            if (! chmod($resolved, 0770)) {
-                throw new RuntimeException('Cannot restrict master data directory permissions.');
-            }
-        }
 
-        return $resolved;
+        return app(SharedPrivateStorage::class)->directory(
+            Storage::disk('local')->path(''),
+            'master-data/'.$kind,
+            $access,
+        );
     }
 
     public function isPrivateFile(string $path): bool
@@ -1947,7 +1933,7 @@ class MasterDataManager
         $root = realpath(Storage::disk('local')->path(''));
         $resolved = realpath($path);
 
-        return $root !== false && $resolved !== false && is_file($resolved)
+        return $root !== false && $resolved !== false && ! is_link($path) && is_file($resolved) && is_readable($resolved)
             && str_starts_with($resolved, rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR);
     }
 }

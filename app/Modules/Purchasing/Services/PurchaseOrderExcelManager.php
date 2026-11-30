@@ -10,6 +10,7 @@ use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\PurchaseOrderExcelGroup;
 use App\Modules\Purchasing\Models\PurchaseOrderExcelOperation;
 use App\Modules\Taxes\Models\Tax;
+use App\Support\SharedPrivateStorage;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeInterface;
@@ -59,7 +60,11 @@ class PurchaseOrderExcelManager
                 'selection' => ['submission_date' => now(config('app.timezone'))->toDateString()]]);
         });
         $path = 'purchase-order-excel/imports/'.$operation->uuid.'.xlsx';
-        Storage::disk(config('purchase-order-excel.disk'))->putFileAs('purchase-order-excel/imports', $file, $operation->uuid.'.xlsx');
+        $storedPath = $this->absoluteStoredPath($path, 'create');
+        if (Storage::disk(config('purchase-order-excel.disk'))->putFileAs('purchase-order-excel/imports', $file, $operation->uuid.'.xlsx') === false) {
+            throw new \RuntimeException('Purchase order workbook could not be stored.');
+        }
+        app(SharedPrivateStorage::class)->restrictFile($storedPath);
         $operation->update(['source_path' => $path]);
         RunPurchaseOrderImport::dispatch($operation->id);
 
@@ -85,7 +90,7 @@ class PurchaseOrderExcelManager
         $operation->update(['status' => 'running', 'started_at' => $operation->started_at ?? now()]);
         $actor = User::findOrFail($operation->actor_id);
         $this->authorizeImport($actor);
-        [$headers, $items, $rowNumbers] = $this->read($this->absoluteStoredPath($operation->source_path));
+        [$headers, $items, $rowNumbers] = $this->read($this->absoluteStoredPath($operation->source_path, 'traverse'));
         $operation->update(['total_orders' => count($headers), 'total_items' => array_sum(array_map('count', $items))]);
         $errors = [];
         foreach (array_chunk($headers, (int) config('purchase-order-excel.import_chunk'), true) as $headerChunk) {
@@ -157,7 +162,12 @@ class PurchaseOrderExcelManager
         $locale = in_array($operation->selection['locale'] ?? null, ['ar', 'en'], true)
             ? $operation->selection['locale']
             : 'en';
-        app(PurchaseOrderWorkbook::class)->writeExport($this->absoluteStoredPath($relative), $orders, $locale);
+        $path = $this->absoluteStoredPath($relative, 'create');
+        if (file_exists($path) || is_link($path)) {
+            throw new \RuntimeException('Purchase order export already exists.');
+        }
+        app(PurchaseOrderWorkbook::class)->writeExport($path, $orders, $locale);
+        app(SharedPrivateStorage::class)->restrictFile($path);
         $operation->update(['status' => 'completed', 'result_path' => $relative, 'total_orders' => $total,
             'processed_orders' => $total, 'successful_orders' => $total, 'finished_at' => now()]);
     }
@@ -171,6 +181,14 @@ class PurchaseOrderExcelManager
     {
         $operation->type === 'import' ? $this->authorizeImport($actor) : $this->authorizeExport($actor);
         abort_unless((int) $operation->actor_id === (int) $actor->id || $actor->isGlobalSuperAdmin(), 403);
+    }
+
+    public function downloadPath(string $relative): string
+    {
+        $path = $this->absoluteStoredPath($relative, 'traverse');
+        app(SharedPrivateStorage::class)->assertReadableFile($path);
+
+        return $path;
     }
 
     private function read(string $path): array
@@ -337,19 +355,33 @@ class PurchaseOrderExcelManager
 
     private function absolutePath(string $relative): string
     {
+        $disk = Storage::disk(config('purchase-order-excel.disk'));
+        app(SharedPrivateStorage::class)->directory($disk->path(''), 'purchase-order-excel', 'create');
         $path = storage_path('app/private/purchase-order-excel/'.$relative);
-        if (! is_dir(dirname($path))) {
-            mkdir(dirname($path), 0700, true);
+        $directory = dirname($path);
+        if (is_link($directory) || (! is_dir($directory) && ! @mkdir($directory, 0700, true) && ! is_dir($directory))) {
+            throw new \RuntimeException('Purchase order template storage is unavailable.');
+        }
+        if (! is_writable($directory) || (PHP_OS_FAMILY !== 'Windows' && ! is_executable($directory))) {
+            throw new \RuntimeException('Purchase order template storage is not writable.');
         }
 
         return $path;
     }
 
-    private function absoluteStoredPath(string $relative): string
+    private function absoluteStoredPath(string $relative, string $access): string
     {
-        $path = Storage::disk(config('purchase-order-excel.disk'))->path($relative);
-        if (! is_dir(dirname($path))) {
-            mkdir(dirname($path), 0700, true);
+        $relative = str_replace('\\', '/', $relative);
+        if (! preg_match('/\Apurchase-order-excel\/(?:imports|exports)\/[a-f0-9-]{36}\.xlsx\z/D', $relative)) {
+            throw new \RuntimeException('Unsafe purchase order workbook path.');
+        }
+        $disk = Storage::disk(config('purchase-order-excel.disk'));
+        $directory = app(SharedPrivateStorage::class)->directory($disk->path(''), dirname($relative), $access);
+        $path = $directory.DIRECTORY_SEPARATOR.basename($relative);
+        if ($access === 'traverse') {
+            app(SharedPrivateStorage::class)->assertReadableFile($path);
+        } elseif (file_exists($path) || is_link($path)) {
+            throw new \RuntimeException('Purchase order workbook already exists.');
         }
 
         return $path;

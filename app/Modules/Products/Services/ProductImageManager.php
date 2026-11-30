@@ -8,6 +8,7 @@ use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductImage;
+use App\Support\SharedPrivateStorage;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -114,51 +115,7 @@ class ProductImageManager
 
     private function ensureSharedDirectory(string $root, string $directory): string
     {
-        $resolvedRoot = realpath($root);
-        if ($resolvedRoot === false) {
-            throw new \RuntimeException('Shared media storage is unavailable.');
-        }
-
-        $current = $resolvedRoot;
-        foreach (explode('/', $directory) as $segment) {
-            $parent = $current;
-            $current = $parent.DIRECTORY_SEPARATOR.$segment;
-            if (is_link($current) || (! is_dir($current) && ! mkdir($current, 0770) && ! is_dir($current))) {
-                throw new \RuntimeException('Shared media directory is unavailable.');
-            }
-            $resolved = realpath($current);
-            if ($resolved === false || dirname($resolved) !== $parent) {
-                throw new \RuntimeException('Unsafe media directory.');
-            }
-            $this->ensureSharedDirectoryPermissions($resolved);
-            $current = $resolved;
-        }
-
-        return $current;
-    }
-
-    private function ensureSharedDirectoryPermissions(string $directory): void
-    {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return;
-        }
-
-        clearstatcache(true, $directory);
-        $permissions = fileperms($directory);
-        if ($permissions === false) {
-            throw new \RuntimeException('Shared media directory permissions are unavailable.');
-        }
-        if (($permissions & 0777) === 0770) {
-            return;
-        }
-        if (function_exists('posix_geteuid') && fileowner($directory) !== posix_geteuid()) {
-            throw new \RuntimeException('Shared media directory permissions require owner repair.');
-        }
-
-        $mode = ($permissions & 02000) | 0770;
-        if (! chmod($directory, $mode)) {
-            throw new \RuntimeException('Shared media directory permissions could not be updated.');
-        }
+        return app(SharedPrivateStorage::class)->directory($root, $directory, 'create');
     }
 
     private function cleanupRolledBackUpload(string $path): void

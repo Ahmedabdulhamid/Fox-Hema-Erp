@@ -6,7 +6,6 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\Purchasing\Models\PurchaseOrderExcelOperation;
 use App\Modules\Purchasing\Services\PurchaseOrderExcelManager;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class PurchaseOrderExcelDownloadController extends Controller
@@ -27,7 +26,7 @@ class PurchaseOrderExcelDownloadController extends Controller
         $operation = PurchaseOrderExcelOperation::where('uuid', $uuid)->firstOrFail();
         $manager->authorizeDownload($actor, $operation);
         abort_unless($kind === 'export' && $operation->status === 'completed' && $operation->result_path, 404);
-        $path = Storage::disk(config('purchase-order-excel.disk'))->path($operation->result_path);
+        $path = $manager->downloadPath($operation->result_path);
 
         $locale = in_array($operation->selection['locale'] ?? null, ['ar', 'en'], true)
             ? $operation->selection['locale']

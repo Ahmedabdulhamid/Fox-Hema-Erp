@@ -27,8 +27,8 @@ class ProductExportDownloadController extends Controller
         abort_unless((string) $actor->id === $request->query('actor')
             && (string) (getPermissionsTeamId() ?? 'global') === $request->query('location')
             && hash_equals($export->accessFingerprint($actor), (string) $request->query('access')), 403);
-        $path = $export->archivePath($token);
-        abort_unless(is_file($path) && is_file($path.'.ids'), 404);
+        $path = $export->archivePath($token, 'traverse');
+        abort_unless(is_file($path) && is_readable($path) && is_file($path.'.ids') && is_readable($path.'.ids'), 404);
         $manifest = fopen($path.'.ids', 'rb');
         abort_if($manifest === false, 404);
         try {

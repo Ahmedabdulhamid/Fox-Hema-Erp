@@ -4,6 +4,7 @@ namespace App\Modules\Products\Services;
 
 use App\Modules\Products\Models\ProductImport;
 use App\Modules\Products\Models\ProductImportAsset;
+use App\Support\SharedPrivateStorage;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -11,74 +12,30 @@ use RuntimeException;
 
 class ProductImportStorage
 {
-    public function directory(ProductImport $import): string
+    public function directory(ProductImport $import, string $access = 'manage'): string
     {
         if (! Str::isUuid($import->uuid)) {
             throw new RuntimeException('Invalid import identity.');
         }
-        $root = config('product-import.root');
-        $this->ensureSharedDirectory($root, true, 'Private import storage is unavailable.');
-        $this->ensureSharedPermissions($root);
-        $directory = $root.DIRECTORY_SEPARATOR.$import->uuid;
-        $this->ensureSharedDirectory($directory, true, 'Private import directory is unavailable.');
-        if (! str_starts_with(realpath($directory).DIRECTORY_SEPARATOR, realpath($root).DIRECTORY_SEPARATOR)) {
-            throw new RuntimeException('Unsafe import directory.');
-        }
-        $this->ensureSharedPermissions($directory);
+        $root = rtrim(config('product-import.root'), '/\\');
+        $storage = app(SharedPrivateStorage::class);
+        $root = $storage->directory(dirname($root), basename($root), $access);
 
-        return $directory;
+        return $storage->directory($root, $import->uuid, $access);
     }
 
-    public function path(ProductImport $import, string $name): string
+    public function path(ProductImport $import, string $name, string $access = 'manage'): string
     {
         if (! preg_match('/\A(?:source\.xlsx|[a-f0-9-]{36}\.(?:asset|allocation|intent|xlsx))\z/D', $name)) {
             throw new RuntimeException('Unsafe import filename.');
         }
 
-        return $this->directory($import).DIRECTORY_SEPARATOR.$name;
+        return $this->directory($import, $access).DIRECTORY_SEPARATOR.$name;
     }
 
     public function parserDirectory(ProductImport $import): string
     {
-        $directory = $this->directory($import).DIRECTORY_SEPARATOR.'parser';
-        $this->ensureSharedDirectory($directory, false, 'Private parser directory is unavailable.');
-        if (! str_starts_with(realpath($directory).DIRECTORY_SEPARATOR, realpath($this->directory($import)).DIRECTORY_SEPARATOR)) {
-            throw new RuntimeException('Unsafe parser directory.');
-        }
-        $this->ensureSharedPermissions($directory);
-
-        return $directory;
-    }
-
-    private function ensureSharedDirectory(string $directory, bool $recursive, string $failure): void
-    {
-        if (is_link($directory) || (! is_dir($directory) && ! mkdir($directory, 0770, $recursive) && ! is_dir($directory))) {
-            throw new RuntimeException($failure);
-        }
-    }
-
-    private function ensureSharedPermissions(string $directory): void
-    {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return;
-        }
-
-        clearstatcache(true, $directory);
-        $permissions = fileperms($directory);
-        if ($permissions === false) {
-            throw new RuntimeException('Shared import directory permissions are unavailable.');
-        }
-        if (($permissions & 0777) === 0770) {
-            return;
-        }
-        if (function_exists('posix_geteuid') && fileowner($directory) !== posix_geteuid()) {
-            throw new RuntimeException('Shared import directory permissions require owner repair.');
-        }
-
-        $mode = ($permissions & 02000) | 0770;
-        if (! chmod($directory, $mode)) {
-            throw new RuntimeException('Shared import directory permissions could not be updated.');
-        }
+        return app(SharedPrivateStorage::class)->directory($this->directory($import), 'parser', 'manage');
     }
 
     /** Exclusive writes with a durable flush; the caller retains the immutable upload on retry. */
@@ -124,24 +81,7 @@ class ProductImportStorage
 
     private function ensureSharedFilePermissions(string $path): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return;
-        }
-
-        clearstatcache(true, $path);
-        $permissions = fileperms($path);
-        if ($permissions === false) {
-            throw new RuntimeException('Shared import file permissions are unavailable.');
-        }
-        if (($permissions & 0777) === 0660) {
-            return;
-        }
-        if (function_exists('posix_geteuid') && fileowner($path) !== posix_geteuid()) {
-            throw new RuntimeException('Shared import file permissions require owner repair.');
-        }
-        if (! chmod($path, 0660)) {
-            throw new RuntimeException('Shared import file permissions could not be updated.');
-        }
+        app(SharedPrivateStorage::class)->restrictFile($path, 0660);
     }
 
     public function validateImage(UploadedFile $upload): void
@@ -170,8 +110,9 @@ class ProductImportStorage
         if ((int) $asset->import_id !== (int) $import->id) {
             throw new RuntimeException('Invalid import asset owner.');
         }
-        $path = $this->path($import, $asset->token.'.asset');
-        if (! is_file($path) || ! hash_equals($asset->hash, hash_file('sha256', $path))) {
+        $path = $this->path($import, $asset->token.'.asset', 'traverse');
+        app(SharedPrivateStorage::class)->assertReadableFile($path);
+        if (! hash_equals($asset->hash, hash_file('sha256', $path))) {
             throw new RuntimeException('The staged image is missing or changed.');
         }
 
@@ -180,8 +121,9 @@ class ProductImportStorage
 
     public function assertSource(ProductImport $import): string
     {
-        $path = $this->path($import, 'source.xlsx');
-        if (! is_file($path) || ! hash_equals($import->source_hash, hash_file('sha256', $path))) {
+        $path = $this->path($import, 'source.xlsx', 'traverse');
+        app(SharedPrivateStorage::class)->assertReadableFile($path);
+        if (! hash_equals($import->source_hash, hash_file('sha256', $path))) {
             throw new RuntimeException('The staged workbook is missing or changed.');
         }
 

@@ -9,6 +9,7 @@ use App\Modules\Products\Jobs\RunProductExport;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductExport as ExportRecord;
 use App\Modules\Products\Models\ProductImage;
+use App\Support\SharedPrivateStorage;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -116,48 +117,14 @@ class ProductExport
         }
     }
 
-    public function archivePath(string $token): string
+    public function archivePath(string $token, string $access = 'manage'): string
     {
         abort_unless(Str::isUuid($token), 404);
 
         $disk = Storage::disk('local');
-        $root = realpath($disk->path(''));
-        $directory = $disk->path('product-exports');
-        if ($root === false || is_link($directory)
-            || (! is_dir($directory) && ! mkdir($directory, 0770) && ! is_dir($directory))) {
-            throw new RuntimeException('Cannot create private export storage.');
-        }
-        $resolvedDirectory = realpath($directory);
-        if ($resolvedDirectory === false || dirname($resolvedDirectory) !== $root) {
-            throw new RuntimeException('Unsafe export directory.');
-        }
-        $this->ensureSharedDirectoryPermissions($resolvedDirectory);
+        $directory = app(SharedPrivateStorage::class)->directory($disk->path(''), 'product-exports', $access);
 
-        return $disk->path('product-exports/'.$token.'.zip');
-    }
-
-    private function ensureSharedDirectoryPermissions(string $directory): void
-    {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return;
-        }
-
-        clearstatcache(true, $directory);
-        $permissions = fileperms($directory);
-        if ($permissions === false) {
-            throw new RuntimeException('Shared export directory permissions are unavailable.');
-        }
-        if (($permissions & 0777) === 0770) {
-            return;
-        }
-        if (function_exists('posix_geteuid') && fileowner($directory) !== posix_geteuid()) {
-            throw new RuntimeException('Shared export directory permissions require owner repair.');
-        }
-
-        $mode = ($permissions & 02000) | 0770;
-        if (! chmod($directory, $mode)) {
-            throw new RuntimeException('Shared export directory permissions could not be updated.');
-        }
+        return $directory.DIRECTORY_SEPARATOR.$token.'.zip';
     }
 
     public function accessFingerprint(User $actor): string
@@ -205,9 +172,10 @@ class ProductExport
                 if ($manifest === false) {
                     throw new RuntimeException('Cannot allocate export manifest.');
                 }
-                if (PHP_OS_FAMILY !== 'Windows' && ! chmod($manifestPath, 0640)) {
-                    throw new RuntimeException('Cannot set export manifest permissions.');
-                }
+                app(SharedPrivateStorage::class)->restrictFile($manifestPath);
+            }
+            if (file_exists($path) || is_link($path)) {
+                throw new RuntimeException('Product export archive already exists.');
             }
             if ($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
                 throw new RuntimeException('Cannot open export archive.');
@@ -297,9 +265,7 @@ class ProductExport
                 throw new RuntimeException('Cannot finish export archive.');
             }
             $opened = false;
-            if (PHP_OS_FAMILY !== 'Windows' && ! chmod($path, 0640)) {
-                throw new RuntimeException('Cannot set export archive permissions.');
-            }
+            app(SharedPrivateStorage::class)->restrictFile($path);
         } finally {
             if ($opened) {
                 $zip->close();
