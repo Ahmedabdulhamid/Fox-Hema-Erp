@@ -95,11 +95,20 @@ return [
         'devices' => [
             'manage' => 'Manage POS Devices',
         ],
+        'stock_requests' => [
+            'manage' => 'Manage POS Stock Replenishment Requests',
+        ],
         'stock_explorer' => [
             'view' => 'Access Stock Explorer',
-            'location_view' => 'View Stock in the Current Location',
-            'cross_location_view' => 'View Stock in Permitted Additional Locations',
-            'all_locations_view' => 'View Stock in All Eligible Locations',
+            'location' => [
+                'view' => 'View Stock in the Current Location',
+            ],
+            'cross_location' => [
+                'view' => 'View Stock in Permitted Additional Locations',
+            ],
+            'all_locations' => [
+                'view' => 'View Stock in All Eligible Locations',
+            ],
         ],
         'returns' => 'Manage POS Returns',
         'shifts' => [
@@ -133,6 +142,8 @@ return [
         'colors' => [
             'create' => 'Create Colors',
             'delete' => 'Delete Colors',
+            'export' => 'Export Colors',
+            'import' => 'Import Colors',
             'update' => 'Update Colors',
             'view' => 'View Colors',
         ],
@@ -147,6 +158,8 @@ return [
         'sizes' => [
             'create' => 'Create Sizes',
             'delete' => 'Delete Sizes',
+            'export' => 'Export Sizes',
+            'import' => 'Import Sizes',
             'update' => 'Update Sizes',
             'view' => 'View Sizes',
         ],
@@ -166,6 +179,8 @@ return [
             'cancel' => 'Cancel Purchase Orders',
             'confirm' => 'Confirm Purchase Orders',
             'create' => 'Create Purchase Orders',
+            'export' => 'Export Purchase Orders',
+            'import' => 'Import Purchase Orders',
             'update' => 'Update Purchase Orders',
             'view' => 'View Purchase Orders',
         ],

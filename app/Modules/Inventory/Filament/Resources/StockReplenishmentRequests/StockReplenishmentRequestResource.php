@@ -182,11 +182,13 @@ class StockReplenishmentRequestResource extends Resource
         return $table->columns([
             ImageColumn::make('variant_image_path')->label(__('pos.stock_requests.variant_image'))
                 ->getStateUsing(fn (StockReplenishmentRequest $record): ?string => static::imagePath($record))
-                ->disk('public')->defaultImageUrl(asset('images/product-placeholder.svg'))->imageSize(48),
+                ->disk('public')->defaultImageUrl(asset('images/product-placeholder.svg'))->imageSize(40),
             TextColumn::make('product_name')->label(__('pos.stock_requests.product'))->searchable()->sortable()
-                ->description(fn (StockReplenishmentRequest $record): string => __('SKU').': '.($record->variant?->sku ?? '—'))->wrap(),
-            TextColumn::make('color')->label(__('invoices.color'))->placeholder('—')->toggleable(isToggledHiddenByDefault: true),
-            TextColumn::make('size')->label(__('invoices.size'))->placeholder('—')->toggleable(isToggledHiddenByDefault: true),
+                ->limit(32)->tooltip(fn (mixed $state): ?string => is_string($state) && mb_strlen($state) > 32 ? $state : null)
+                ->description(fn (StockReplenishmentRequest $record): string => collect([
+                    filled($record->color) ? __('invoices.color').': '.$record->color : null,
+                    filled($record->size) ? __('invoices.size').': '.$record->size : null,
+                ])->filter()->implode(' / '))->wrap(),
             TextColumn::make('location.name')->label(__('pos.fields.branch'))->sortable(),
             TextColumn::make('available_quantity')->label(__('pos.stock_requests.available_at_request'))->formatStateUsing(fn ($state): string => QuantityFormatter::format($state))->alignEnd(),
             TextColumn::make('requested_quantity')->label(__('pos.stock_requests.requested_quantity'))->formatStateUsing(fn ($state): string => QuantityFormatter::format($state))->alignEnd(),
@@ -225,7 +227,7 @@ class StockReplenishmentRequestResource extends Resource
                 ->visible(fn (StockReplenishmentRequest $record): bool => $record->status === 'pending'
                     && app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::REPLENISHMENT_REQUESTS_APPROVE, (int) $record->location_id))
                 ->schema([
-                    TextInput::make('approved_quantity')->label(__('pos.stock_requests.approved_quantity'))->required()->numeric()->minValue(0.0001)->step('0.0001')
+                    TextInput::make('approved_quantity')->label(__('pos.stock_requests.approved_quantity'))->required()->inputMode('decimal')->rule('numeric')->minValue(0.0001)->step('0.0001')
                         ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
                         ->maxValue(fn (StockReplenishmentRequest $record): string => $record->requested_quantity),
                     Textarea::make('approval_notes')->label(__('pos.stock_requests.approval_notes'))->maxLength(16000),

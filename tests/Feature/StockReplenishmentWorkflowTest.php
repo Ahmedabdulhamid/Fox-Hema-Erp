@@ -6,6 +6,7 @@ use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistry;
+use App\Modules\Inventory\Filament\Resources\StockReplenishmentRequests\Pages\ListStockReplenishmentRequests;
 use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Inventory\Services\StockReplenishmentFulfillment;
 use App\Modules\Inventory\Services\StockReplenishmentWorkflow;
@@ -17,8 +18,10 @@ use App\Modules\StockTransfer\Models\StockTransferReceipt;
 use App\Modules\StockTransfer\Models\StockTransferReceiptItem;
 use App\Modules\StockTransfer\Models\StockTransferShipment;
 use App\Modules\StockTransfer\Models\StockTransferShipmentItem;
+use Filament\Facades\Filament;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Concerns\RefreshDatabase;
 use Tests\TestCase;
@@ -76,6 +79,18 @@ class StockReplenishmentWorkflowTest extends TestCase
 
         $this->expectException(ValidationException::class);
         app(StockReplenishmentWorkflow::class)->approve($this->inventoryUser, (int) $request->id, '3');
+    }
+
+    public function test_approval_action_modal_mounts_successfully_in_livewire(): void
+    {
+        $request = $this->pendingRequest();
+        $this->actingAs($this->inventoryUser);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+
+        Livewire::test(ListStockReplenishmentRequests::class)
+            ->mountTableAction('approve', $request)
+            ->assertSuccessful()
+            ->assertActionMounted('approve');
     }
 
     public function test_rejection_requires_a_reason_and_cannot_be_processed_twice(): void

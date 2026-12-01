@@ -33,6 +33,7 @@ use App\Modules\Taxes\Services\DefinitionPermissions;
 use App\Modules\Treasury\Services\TreasuryPermissions;
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
@@ -117,6 +118,25 @@ class ModulesPermissionsTest extends TestCase
         $this->assertEqualsCanonicalizing(['master_data'], $unmapped->pluck('code')->all());
         $this->assertSame(0, $unmapped->sum(fn (Module $module) => $module->permissions()->count()));
         $this->assertSame(0, Module::where('is_active', false)->count());
+    }
+
+    public function test_every_registered_module_permission_has_english_and_arabic_translations(): void
+    {
+        foreach (app(ModuleRegistry::class)->implementedPermissions() as $permission) {
+            foreach (['en', 'ar'] as $locale) {
+                $translationKey = 'permissions.'.$permission;
+
+                $this->assertTrue(
+                    Lang::has($translationKey, $locale, false),
+                    "Missing {$locale} translation for {$permission}.",
+                );
+                $this->assertNotSame(
+                    $permission,
+                    Lang::get($translationKey, [], $locale, false),
+                    "Raw permission identifier displayed for {$permission} in {$locale}.",
+                );
+            }
+        }
     }
 
     public function test_registration_restores_location_context_and_maps_future_real_permissions(): void
