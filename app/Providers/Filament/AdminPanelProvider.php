@@ -14,6 +14,7 @@ use App\Modules\AccessManagement\Http\Middleware\ResetLocationPermissionContext;
 use App\Modules\AccessManagement\Http\Middleware\SetLocationPermissionContext;
 use App\Modules\Inventory\Filament\Pages\InventoryOverview;
 use App\Modules\Inventory\Filament\Pages\ProductInventory;
+use App\Modules\POS\Filament\Pages\PosReturns;
 use App\Modules\POS\Filament\Pages\PosStockExplorer;
 use App\Modules\POS\Filament\Pages\PosTerminal;
 use App\Modules\Sales\Filament\Pages\Profitability;
@@ -179,6 +180,7 @@ class AdminPanelProvider extends PanelProvider
                 InventoryOverview::class,
                 ProductInventory::class,
                 PosTerminal::class,
+                PosReturns::class,
                 PosStockExplorer::class,
             ])
             ->discoverResources(in: app_path('Modules/Treasury/Filament/Resources'), for: 'App\Modules\Treasury\Filament\Resources')

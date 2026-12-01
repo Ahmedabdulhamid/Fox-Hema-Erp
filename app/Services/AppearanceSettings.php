@@ -7,6 +7,7 @@ use App\Modules\AccessManagement\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
@@ -14,6 +15,10 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\File;
 use Illuminate\Validation\ValidationException;
+use Predis\CommunicationException;
+use Predis\Connection\Resource\Exception\StreamInitException;
+use Predis\Response\ServerException;
+use RedisException;
 use RuntimeException;
 use Spatie\Permission\PermissionRegistrar;
 use Throwable;
@@ -44,19 +49,28 @@ class AppearanceSettings
 
     public function get(?string $key = null, mixed $default = null): mixed
     {
-        $settings = $this->normalize(Cache::rememberForever(self::CACHE_KEY, function (): array {
-            try {
-                if (! Schema::hasTable('erp_settings')) {
+        try {
+            $cachedSettings = Cache::rememberForever(self::CACHE_KEY, function (): array {
+                try {
+                    if (! Schema::hasTable('erp_settings')) {
+                        return $this->defaults();
+                    }
+
+                    $stored = ErpSetting::query()->find(self::RECORD_KEY)?->value;
+
+                    return $this->normalize(is_array($stored) ? $stored : []);
+                } catch (Throwable) {
                     return $this->defaults();
                 }
+            });
+        } catch (CommunicationException|StreamInitException|ServerException|RedisException $exception) {
+            Log::warning('ERP appearance settings cache unavailable; using defaults.', [
+                'exception' => $exception::class,
+            ]);
+            $cachedSettings = $this->defaults();
+        }
 
-                $stored = ErpSetting::query()->find(self::RECORD_KEY)?->value;
-
-                return $this->normalize(is_array($stored) ? $stored : []);
-            } catch (Throwable) {
-                return $this->defaults();
-            }
-        }));
+        $settings = $this->normalize($cachedSettings);
 
         if ($key === null) {
             return $settings;

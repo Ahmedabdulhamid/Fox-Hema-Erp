@@ -53,7 +53,7 @@
             'branding' => [...$branding, 'logo_url' => $logoUrl, 'receipt_logo_url' => $receiptLogoUrl],
         ])
         @include('pos.shell-status')
-        @include('pos.terminal-navigation')
+        @include('pos.terminal-navigation', ['returnsOffline' => true])
         <section
             class="fox-pos-local-terminal"
             data-pos-local

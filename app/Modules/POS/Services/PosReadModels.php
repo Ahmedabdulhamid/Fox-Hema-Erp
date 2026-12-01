@@ -67,14 +67,9 @@ class PosReadModels
             ])
             ->orderBy('payment_method_id')
             ->get()
-            ->filter(function (PosDevicePaymentMethod $configuration) use ($session, $device): bool {
-                if (! $this->mappingIsActive($configuration, (int) $device->location_id)) {
-                    return false;
-                }
-
-                return $configuration->paymentMethod->type !== 'cash'
-                    || (int) $configuration->treasury_account_id === (int) $session->cash_treasury_account_id;
-            });
+            ->filter(fn (PosDevicePaymentMethod $configuration): bool => $this->mappingIsActive($configuration, (int) $device->location_id)
+                && ($configuration->paymentMethod->type !== 'cash'
+                    || (int) $configuration->treasury_account_id === (int) $session->cash_treasury_account_id));
 
         return $configurations
             ->map(fn (PosDevicePaymentMethod $configuration): array => [

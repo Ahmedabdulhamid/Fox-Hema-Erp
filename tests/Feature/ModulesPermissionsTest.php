@@ -15,6 +15,7 @@ use App\Modules\AccessManagement\Models\Role;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\LocationContext;
 use App\Modules\AccessManagement\Services\ModuleAccess;
+use App\Modules\AccessManagement\Services\ModuleDiscovery;
 use App\Modules\AccessManagement\Services\ModuleRegistry;
 use App\Modules\AccessManagement\Services\PermissionGroups;
 use App\Modules\AccessManagement\Services\RoleAccessManager;
@@ -28,6 +29,7 @@ use App\Modules\Products\Services\ProductPermissions;
 use App\Modules\Purchasing\Services\PurchasingPermissions;
 use App\Modules\Sales\Services\SalesPermissions;
 use App\Modules\StockTransfer\Services\StockTransferPermissions;
+use App\Modules\Taxes\Services\DefinitionPermissions;
 use App\Modules\Treasury\Services\TreasuryPermissions;
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\DB;
@@ -83,7 +85,7 @@ class ModulesPermissionsTest extends TestCase
         $api = Permission::create(['name' => 'api.read', 'guard_name' => 'api']);
         $this->seed(AccessManagementSeeder::class);
         $this->seed(AccessManagementSeeder::class);
-        $this->assertEqualsCanonicalizing(array_keys(ModuleRegistry::MODULES), Module::pluck('code')->all());
+        $this->assertEqualsCanonicalizing(array_keys(app(ModuleDiscovery::class)->modules()), Module::pluck('code')->all());
         $this->assertSame(543, $module->refresh()->sort_order);
         $this->assertSame('Catalog', $module->name);
         $this->assertTrue($module->is_active);
@@ -93,7 +95,7 @@ class ModulesPermissionsTest extends TestCase
         $this->assertTrue($super->permissions()->whereKey($historical)->exists());
         $this->assertFalse($super->permissions()->whereKey($api)->exists());
         $this->assertSame(1 + count(app(ModuleRegistry::class)->implementedPermissions()), $super->permissions()->count());
-        $this->assertSame(0, User::all()->filter->isGlobalSuperAdmin()->count());
+        $this->assertSame(1, User::all()->filter->isGlobalSuperAdmin()->count());
     }
 
     public function test_implemented_permissions_map_to_implemented_modules_only(): void
@@ -102,7 +104,8 @@ class ModulesPermissionsTest extends TestCase
         $this->assertEqualsCanonicalizing(AccessManagementSeeder::PERMISSIONS, $module->permissions->pluck('name')->all());
         $this->assertEqualsCanonicalizing(ProductPermissions::all(), Module::where('code', 'products')->firstOrFail()->permissions->pluck('name')->all());
         foreach (['taxes', 'discounts'] as $code) {
-            $this->assertEqualsCanonicalizing(array_map(fn (string $operation): string => $code.'.'.$operation, ['view', 'create', 'update', 'delete', 'assign']), Module::where('code', $code)->firstOrFail()->permissions->pluck('name')->all());
+            $expected = array_values(array_filter(DefinitionPermissions::all(), fn (string $permission): bool => str_starts_with($permission, $code.'.')));
+            $this->assertEqualsCanonicalizing($expected, Module::where('code', $code)->firstOrFail()->permissions->pluck('name')->all());
         }
         $this->assertEqualsCanonicalizing(InventoryPermissions::all(), Module::where('code', 'inventory')->firstOrFail()->permissions->pluck('name')->all());
         $this->assertEqualsCanonicalizing(PurchasingPermissions::all(), Module::where('code', 'purchasing')->firstOrFail()->permissions->pluck('name')->all());
@@ -110,8 +113,10 @@ class ModulesPermissionsTest extends TestCase
         $this->assertEqualsCanonicalizing(PaymentsPermissions::all(), Module::where('code', 'payments')->firstOrFail()->permissions->pluck('name')->all());
         $this->assertEqualsCanonicalizing(TreasuryPermissions::all(), Module::where('code', 'treasury')->firstOrFail()->permissions->pluck('name')->all());
         $this->assertEqualsCanonicalizing(StockTransferPermissions::all(), Module::where('code', 'stock_transfers')->firstOrFail()->permissions->pluck('name')->all());
-        $this->assertSame(0, Module::whereNotIn('code', ['access_management', 'products', 'taxes', 'discounts', 'inventory', 'purchasing', 'sales', 'payments', 'treasury', 'stock_transfers'])->get()->sum(fn (Module $module) => $module->permissions()->count()));
-        $this->assertSame(count(ModuleRegistry::MODULES) - 1, Module::where('is_active', false)->count());
+        $unmapped = Module::whereNotIn('code', ['access_management', 'products', 'taxes', 'discounts', 'inventory', 'inventory_costing', 'purchasing', 'sales', 'pos', 'payments', 'treasury', 'stock_transfers', 'reporting', 'backup_restore'])->get();
+        $this->assertEqualsCanonicalizing(['master_data'], $unmapped->pluck('code')->all());
+        $this->assertSame(0, $unmapped->sum(fn (Module $module) => $module->permissions()->count()));
+        $this->assertSame(0, Module::where('is_active', false)->count());
     }
 
     public function test_registration_restores_location_context_and_maps_future_real_permissions(): void

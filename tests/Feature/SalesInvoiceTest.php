@@ -542,8 +542,8 @@ class SalesInvoiceTest extends TestCase
         DB::table('document_number_sequences')->where('location_id', $this->branch->id)->where('document_type', 'INV')->update(['last_number' => 0]);
         $second = $this->invoice($delivery);
         $this->assertNotSame($first->invoice_number, $second->invoice_number);
-        $this->assertSame($this->branch->code.'-INV-'.now()->format('Y').'-000001', $first->fresh()->invoice_number);
-        $this->assertSame($this->branch->code.'-INV-'.now()->format('Y').'-000002', $second->invoice_number);
+        $this->assertSame('1', $first->fresh()->invoice_number);
+        $this->assertSame('2', $second->invoice_number);
     }
 
     public function test_historical_matching_corruption_and_unauthorized_creation_fail_closed(): void

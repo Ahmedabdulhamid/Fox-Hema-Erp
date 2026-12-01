@@ -15,10 +15,23 @@ foreach (['APP_ENV' => 'testing', 'DB_CONNECTION' => 'mysql', 'DB_DATABASE' => $
     putenv($key.'='.$value);
     $_ENV[$key] = $_SERVER[$key] = $value;
 }
-$pdo = new PDO('mysql:host='.(getenv('DB_HOST') ?: '127.0.0.1').';port='.(getenv('DB_PORT') ?: '3306'),
-    getenv('DB_USERNAME') ?: 'root', getenv('DB_PASSWORD') ?: '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$host = getenv('DB_HOST') ?: '127.0.0.1';
+$port = getenv('DB_PORT') ?: '33316';
+if (! in_array($host, ['127.0.0.1', 'localhost', '::1'], true) || ! ctype_digit((string) $port)) {
+    throw new LogicException('Purchasing tests require a local isolated MariaDB server.');
+}
+$username = getenv('DB_USERNAME');
+$password = getenv('DB_PASSWORD');
+if (! is_string($username) || $username === '' || $username === 'root') {
+    throw new LogicException('Purchasing tests require a dedicated isolated MariaDB account, not root.');
+}
+$pdo = new PDO('mysql:host='.$host.';port='.$port,
+    $username, is_string($password) ? $password : '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 if (! str_contains((string) $pdo->query('SELECT VERSION()')->fetchColumn(), 'MariaDB')) {
     throw new LogicException('The purchasing integration runner requires MariaDB.');
 }
 $pdo->exec('CREATE DATABASE IF NOT EXISTS `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+register_shutdown_function(static function () use ($pdo, $database): void {
+    $pdo->exec('DROP DATABASE IF EXISTS `'.$database.'`');
+});
 echo 'Isolated MariaDB test schema: '.$database.PHP_EOL;

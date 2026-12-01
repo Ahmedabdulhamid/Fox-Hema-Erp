@@ -10,7 +10,7 @@ class FinancialNumberingConstraints
 {
     private const BASE_TYPES = ['TA', 'TCR', 'TCP', 'TTRF', 'TSP', 'TOB', 'TREV'];
 
-    private const TYPES = [...self::BASE_TYPES, 'TCU', 'TRCPT', 'TALLOC', 'TRFND', 'TPM'];
+    private const TYPES = [...self::BASE_TYPES, 'TCU', 'TRCPT', 'TALLOC', 'TRFND', 'TPM', 'INV'];
 
     private const CONSTRAINTS = ['document_number_sequences' => 'chk_financial_sequence_scope', 'document_numbers' => 'chk_financial_number_scope'];
 

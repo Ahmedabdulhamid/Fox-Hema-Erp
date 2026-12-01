@@ -72,6 +72,7 @@ use App\Modules\Treasury\Observers\TreasuryAccountObserver;
 use App\Modules\Treasury\Observers\TreasuryOperationObserver;
 use App\Modules\Treasury\Policies\TreasuryAccountPolicy;
 use App\Modules\Treasury\Policies\TreasuryOperationPolicy;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
@@ -107,6 +108,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        Event::listen(TransactionRolledBack::class, function (TransactionRolledBack $event): void {
+            app(ReadModelCache::class)->discardPendingInvalidations($event->connection);
+        });
         PosDevice::observe(PosDeviceObserver::class);
         foreach ([
             PosDevice::class,

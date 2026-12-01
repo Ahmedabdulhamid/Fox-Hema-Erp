@@ -2,7 +2,7 @@
 
 return [
     'approval_notice' => 'Approval by another user required',
-    'self_approval_notice' => 'You cannot approve a return you created. Another user with approval permission for the same branch must approve it.',
+    'self_approval_notice' => 'This return was created by you. Approval is only available when you have both the approval and self-approval permissions.',
     'post' => 'Post return', 'post_confirm' => 'Record physical receipt, restock sellable goods, quarantine damaged goods and hold scrap pending disposal.',
     'inspected_by' => 'Inspection recorded by',
     'posted_by' => 'Posted / received by', 'posted_at' => 'Posted at', 'quarantine' => 'Quarantine inventory',
@@ -28,7 +28,7 @@ return [
     'operation_done' => 'Operation completed', 'operation_failed' => 'Operation failed', 'created' => 'Return draft created', 'saved' => 'Draft saved',
     'allocation' => 'Quantities are allocated to original invoices first, then the unbilled portion. No credit or cash refund is created.',
     'unbilled_quantity' => 'Unbilled quantity', 'invoice' => 'Original invoice', 'invoice_allocations' => 'Invoice quantity allocations', 'from' => 'From', 'until' => 'Until',
-    'self_approval' => 'The creator cannot approve their own return, including Global Super Admin.',
+    'self_approval' => 'You need the Approve Own Sales Returns permission to approve this return.',
     'over_return' => 'Requested quantities exceed delivered quantities after approved claims and posted returns.',
     'quantity_evidence_invalid' => 'Return quantity evidence is inconsistent. Review the records.',
     'allocation_invalid' => 'Return allocations conflict with available original invoice quantities. Reload and review the draft.',

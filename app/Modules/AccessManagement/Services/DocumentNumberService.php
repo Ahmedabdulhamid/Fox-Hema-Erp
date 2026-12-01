@@ -3,6 +3,7 @@
 namespace App\Modules\AccessManagement\Services;
 
 use App\Modules\AccessManagement\Models\Location;
+use App\Modules\AccessManagement\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -58,6 +59,9 @@ class DocumentNumberService
         if (DB::transactionLevel() === 0) {
             throw new \LogicException('Document numbering requires the owning document transaction.');
         }
+        if ($type === 'INV') {
+            return $this->allocateGlobal($locationId, $type, $uuid);
+        }
         if (! $this->installed()) {
             throw ValidationException::withMessages(['number' => __('documents.migration_required')]);
         }
@@ -105,6 +109,81 @@ class DocumentNumberService
         ]);
 
         return $number;
+    }
+
+    /** Allocate sales invoices from one branch-independent sequence inside the invoice transaction. */
+    public function allocateGlobal(int $locationId, string $type, string $uuid): string
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new \LogicException('Global document numbering requires the owning document transaction.');
+        }
+        if ($type !== 'INV' || ! Str::isUuid($uuid)) {
+            throw ValidationException::withMessages(['number' => __('documents.invalid_identity')]);
+        }
+        if (! $this->installed()) {
+            throw ValidationException::withMessages(['number' => __('documents.migration_required')]);
+        }
+        ModuleRegistryLock::acquire();
+        $uuid = strtolower($uuid);
+        $existing = DB::table('document_numbers')->where('document_type', $type)->where('document_uuid', $uuid)->lockForUpdate()->first();
+        if ($existing !== null) {
+            if ($existing->location_id !== null && (int) $existing->location_id !== $locationId) {
+                throw ValidationException::withMessages(['number' => __('documents.identity_conflict')]);
+            }
+
+            return $existing->number;
+        }
+        if (DB::table('sales_invoices')->where('uuid', $uuid)->exists()) {
+            throw ValidationException::withMessages(['number' => __('documents.historical_numbering_forbidden')]);
+        }
+        Location::whereKey($locationId)->lockForUpdate()->firstOrFail();
+        DB::table('document_number_sequences')->insertOrIgnore([
+            'location_id' => null, 'document_type' => $type, 'global_scope' => $type,
+            'location_code' => $type, 'last_number' => 0,
+        ]);
+        $sequence = DB::table('document_number_sequences')->where('global_scope', $type)->lockForUpdate()->first();
+        if ($sequence === null) {
+            throw new \LogicException('The global invoice sequence could not be initialized.');
+        }
+        $next = (int) $sequence->last_number;
+        do {
+            if ($next >= 999999999999) {
+                throw ValidationException::withMessages(['number' => __('documents.sequence_exhausted')]);
+            }
+            $number = (string) ++$next;
+        } while ($this->exists($number) || DB::table('sales_invoices')->where('invoice_number', $number)->exists());
+        DB::table('document_number_sequences')->where('id', $sequence->id)->update(['last_number' => $next]);
+        DB::table('document_numbers')->insert([
+            'location_id' => null, 'document_type' => $type, 'document_uuid' => $uuid,
+            'number' => $number, 'sequence_value' => $next, 'created_at' => now(),
+        ]);
+
+        return $number;
+    }
+
+    public function configureInitialInvoiceNumber(User $actor, int $nextNumber): void
+    {
+        abort_unless($actor->isGlobalSuperAdmin(), 403);
+        if ($nextNumber < 1 || $nextNumber > 999999999999) {
+            throw ValidationException::withMessages(['number' => __('documents.sequence_exhausted')]);
+        }
+        if (DB::transactionLevel() === 0) {
+            throw new \LogicException('Invoice sequence configuration requires a transaction.');
+        }
+        ModuleRegistryLock::acquire();
+        DB::table('document_number_sequences')->insertOrIgnore([
+            'location_id' => null, 'document_type' => 'INV', 'global_scope' => 'INV',
+            'location_code' => 'INV', 'last_number' => 0,
+        ]);
+        $sequence = DB::table('document_number_sequences')->where('global_scope', 'INV')->lockForUpdate()->first();
+        if ($sequence === null || DB::table('document_numbers')->where('document_type', 'INV')->whereNull('location_id')->exists()) {
+            throw ValidationException::withMessages(['number' => __('invoices.sequence_already_started')]);
+        }
+        $lastNumber = (int) $sequence->last_number;
+        if ($nextNumber <= $lastNumber) {
+            throw ValidationException::withMessages(['number' => __('invoices.sequence_must_increase')]);
+        }
+        DB::table('document_number_sequences')->where('id', $sequence->id)->update(['last_number' => $nextNumber - 1]);
     }
 
     /** Reuse the registry and locked sequences; central ownership never requires a fabricated location. */

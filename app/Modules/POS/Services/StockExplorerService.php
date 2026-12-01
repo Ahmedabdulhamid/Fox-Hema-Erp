@@ -2,6 +2,7 @@
 
 namespace App\Modules\POS\Services;
 
+use App\Filament\ReadModelCache;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Products\Models\Brand;
@@ -238,8 +239,10 @@ class StockExplorerService
             ->with([
                 'size:id,name',
                 'color:id,name',
-                'images' => fn ($query) => $query->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order'),
-                'stockBalances' => fn ($query) => $query->whereIn('location_id', $locationIds),
+                'images' => fn ($query) => $query->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
+                'stockBalances' => fn ($query) => $query
+                    ->select(['id', 'variant_id', 'location_id', 'quantity_available', 'quantity_on_hand', 'quantity_reserved'])
+                    ->whereIn('location_id', $locationIds),
             ])
             ->orderBy('id')
             ->get(['id', 'uuid', 'product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'is_active', 'unallocated_product_id']);
@@ -347,11 +350,11 @@ class StockExplorerService
     {
         $this->authorizeView($actor, $currentLocationId);
 
-        return [
+        return app(ReadModelCache::class)->remember('pos', ['stock_explorer_filters_v1', $currentLocationId], fn (): array => [
             'brands' => Brand::query()->where('is_active', true)->orderBy('name')->get(['id', 'name'])->map(fn ($row): array => ['id' => (int) $row->id, 'name' => $row->name])->all(),
             'categories' => Category::query()->where('is_active', true)->orderBy('name')->get(['id', 'name'])->map(fn ($row): array => ['id' => (int) $row->id, 'name' => $row->name])->all(),
             'sizes' => Size::query()->where('is_active', true)->orderBy('name')->get(['id', 'name'])->map(fn ($row): array => ['id' => (int) $row->id, 'name' => $row->name])->all(),
             'colors' => Color::query()->where('is_active', true)->orderBy('name')->get(['id', 'name'])->map(fn ($row): array => ['id' => (int) $row->id, 'name' => $row->name])->all(),
-        ];
+        ]);
     }
 }

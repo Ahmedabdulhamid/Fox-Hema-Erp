@@ -178,7 +178,14 @@
                                 @endforeach
                             </div>
                             <div class="fox-pos-receipt-meta">
-                                <div><span>{{ __('pos.receipt.invoice') }}</span><strong><bdi>{{ $this->receipt['invoice_number'] }}</bdi></strong></div>
+                                <div class="fox-pos-receipt-invoice">
+                                    <span>{{ __('pos.receipt.invoice') }}</span>
+                                    <strong><bdi>{{ $this->receipt['invoice_number'] }}</bdi></strong>
+                                    @php($invoiceBarcode = app(\App\Modules\Products\Services\VariantBarcode::class)->svg($this->receipt['invoice_number']))
+                                    @if ($invoiceBarcode)
+                                        <div class="fox-pos-invoice-barcode" dir="ltr">{!! $invoiceBarcode !!}</div>
+                                    @endif
+                                </div>
                                 <div><span>{{ __('pos.receipt.date') }}</span><strong><bdi>{{ $this->receipt['date'] }}</bdi></strong></div>
                                 @if ($receiptSettings['show_cashier'])
                                     <div><span>{{ __('pos.receipt.cashier') }}</span><strong>{{ $this->receipt['cashier'] }}</strong></div>

@@ -16,6 +16,7 @@ if (! $app->environment('testing') || $connection->getDriverName() !== 'mysql'
 while (microtime(true) < (float) getenv('DOCUMENT_START')) {
     usleep(1000);
 }
-$number = DB::transaction(fn () => app(DocumentNumberService::class)
-    ->allocate((int) getenv('DOCUMENT_LOCATION'), 'SO', getenv('DOCUMENT_UUID')), 3);
+$number = DB::transaction(fn () => getenv('DOCUMENT_TYPE') === 'INV'
+    ? app(DocumentNumberService::class)->allocateGlobal((int) getenv('DOCUMENT_LOCATION'), 'INV', getenv('DOCUMENT_UUID'))
+    : app(DocumentNumberService::class)->allocate((int) getenv('DOCUMENT_LOCATION'), 'SO', getenv('DOCUMENT_UUID')), 3);
 echo json_encode(['number' => $number], JSON_THROW_ON_ERROR);

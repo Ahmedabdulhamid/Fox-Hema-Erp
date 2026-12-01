@@ -7,6 +7,7 @@ use DOMDocument;
 use DOMElement;
 use DOMXPath;
 use Illuminate\Validation\ValidationException;
+use OpenSpout\Common\Entity\Cell\NumericCell;
 use OpenSpout\Common\Entity\Cell\StringCell;
 use OpenSpout\Common\Entity\Row;
 use OpenSpout\Common\Entity\Style\Style;
@@ -95,11 +96,12 @@ class ProductImportEmployeeTemplate
                 $writer->addRow($this->row([$instruction]));
             }
             $header = (new Style)->setFontBold()->setFontColor('FFFFFF')->setBackgroundColor('008C74')->setShouldWrapText();
+            $numericStyle = (new Style)->setFormat('#,##0.################');
             foreach (ProductImportEmployeeFormat::COLUMNS as $sheet => $columns) {
                 $writer->addNewSheetAndMakeItCurrent()->setName($sheet)->setColumnWidth(25, ...range(1, count($columns)));
                 $writer->addRow($this->row(app(ProductImportEmployeeFormat::class)->headers($sheet, $locale), $header));
                 foreach ($data[$sheet] ?? [] as $row) {
-                    $writer->addRow($this->row(array_map(fn (string $field): string => (string) ($row[$field] ?? ''), $columns)));
+                    $writer->addRow($this->exportRow($row, $columns, $numericStyle));
                 }
             }
             $writer->addNewSheetAndMakeItCurrent()->setName('References')->setIsVisible(false);
@@ -117,6 +119,35 @@ class ProductImportEmployeeTemplate
     private function row(array $values, ?Style $style = null): Row
     {
         return new Row(array_map(fn (string $value): StringCell => new StringCell($value, null), $values), $style);
+    }
+
+    /**
+     * @param  array<string, string>  $values
+     * @param  list<string>  $columns
+     */
+    private function exportRow(array $values, array $columns, Style $numericStyle): Row
+    {
+        $numericFields = match ($columns) {
+            ProductImportEmployeeFormat::COLUMNS['Products'] => ['shared_sale_price'],
+            ProductImportEmployeeFormat::COLUMNS['Variants'] => ['sale_price', 'reference_cost'],
+            ProductImportEmployeeFormat::COLUMNS['Images'] => ['sort_order'],
+            default => [],
+        };
+        $cells = [];
+
+        foreach ($columns as $field) {
+            $value = (string) ($values[$field] ?? '');
+            $digits = ltrim(preg_replace('/\D/', '', rtrim(rtrim($value, '0'), '.')) ?? '', '0');
+            if (in_array($field, $numericFields, true) && $value !== '' && is_numeric($value)
+                && strlen($digits) <= 15 && is_finite((float) $value)) {
+                $cells[] = new NumericCell((float) $value, $numericStyle);
+
+                continue;
+            }
+            $cells[] = new StringCell($value, null);
+        }
+
+        return new Row($cells);
     }
 
     /** Add bounded, standard OOXML list validation unsupported by the installed streaming writer. */

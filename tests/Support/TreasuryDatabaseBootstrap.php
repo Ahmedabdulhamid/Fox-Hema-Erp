@@ -22,7 +22,12 @@ if (is_file(getenv('APP_CONFIG_CACHE'))) {
     throw new LogicException('Disposable tests must not load cached application configuration.');
 }
 try {
-    $pdo = new PDO('mysql:host='.$host.';port='.$port, getenv('DB_USERNAME'), getenv('DB_PASSWORD'), [
+    $username = getenv('DB_USERNAME');
+    $password = getenv('DB_PASSWORD');
+    if (! is_string($username) || $username === '' || $username === 'root') {
+        throw new LogicException('Treasury tests require a dedicated isolated MariaDB account, not root.');
+    }
+    $pdo = new PDO('mysql:host='.$host.';port='.$port, $username, $password ?: '', [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 3,
     ]);
 } catch (PDOException $exception) {

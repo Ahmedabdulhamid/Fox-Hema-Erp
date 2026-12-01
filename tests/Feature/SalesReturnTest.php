@@ -297,17 +297,43 @@ class SalesReturnTest extends TestCase
         $this->assertSame(0, $second->quantityClaims()->count());
     }
 
-    public function test_creator_and_global_super_admin_cannot_self_approve_in_service_or_policy(): void
+    public function test_self_approval_requires_permission_and_global_super_admin_preserves_full_access(): void
     {
         $delivery = $this->deliver($this->order());
         $return = $this->returnDraft($delivery);
-        $this->assertFalse(Gate::forUser($this->actor)->allows('approve', $return));
-        $this->reject(fn () => $this->approveReturn($return, $this->actor), HttpException::class);
+        $this->assertTrue(Gate::forUser($this->actor)->allows('approve', $return));
+        $this->approveReturn($return, $this->actor);
+        $this->assertSame($this->actor->id, $return->fresh()->approved_by);
+
+        $delivery = $this->deliver($this->order());
+        $return = $this->returnDraft($delivery);
         $employee = $this->manager();
         $return = app(SalesReturnService::class)->create($employee, $this->returnPayload($delivery), (string) Str::uuid7());
         $this->assertFalse(Gate::forUser($employee)->allows('approve', $return));
         $this->reject(fn () => $this->approveReturn($return, $employee), HttpException::class);
+        $employeeReturn = $return;
+
+        $selfPermissionOnly = $this->scoped([
+            SalesPermissions::RETURNS_VIEW,
+            SalesPermissions::RETURNS_APPROVE_OWN,
+        ]);
+        $this->assertFalse(Gate::forUser($selfPermissionOnly)->allows('approve', $employeeReturn));
+        $this->reject(fn () => $this->approveReturn($employeeReturn, $selfPermissionOnly), HttpException::class);
+
+        $selfApprover = $this->scoped([
+            SalesPermissions::RETURNS_VIEW,
+            SalesPermissions::RETURNS_CREATE,
+            SalesPermissions::RETURNS_APPROVE,
+            SalesPermissions::RETURNS_APPROVE_OWN,
+        ]);
+        $delivery = $this->deliver($this->order());
+        $return = app(SalesReturnService::class)->create($selfApprover, $this->returnPayload($delivery), (string) Str::uuid7());
+        $this->assertTrue(Gate::forUser($selfApprover)->allows('approve', $return));
+        $this->approveReturn($return, $selfApprover);
+        $this->assertSame($selfApprover->id, $return->fresh()->approved_by);
+
         $other = $this->manager();
+        $return = $employeeReturn;
         $this->assertTrue(Gate::forUser($other)->allows('approve', $return));
         $this->approveReturn($return, $other);
         $this->assertSame($other->id, $return->fresh()->approved_by);
@@ -510,7 +536,7 @@ class SalesReturnTest extends TestCase
         Livewire::test(CreateSalesReturn::class)->fillForm($this->returnPayload($delivery))->call('create')->assertHasNoFormErrors();
         $return = SalesReturn::firstOrFail();
         Livewire::test(ViewSalesReturn::class, ['record' => $return->uuid])->assertSuccessful()
-            ->assertSee(__('returns.self_approval_notice'))->assertActionHidden('approve')->assertActionHidden('post');
+            ->assertDontSee(__('returns.self_approval_notice'))->assertActionVisible('approve')->assertActionHidden('post');
         Livewire::test(EditSalesReturn::class, ['record' => $return->uuid])->fillForm(['reason' => 'طلب العميل'])->call('save')->assertHasNoFormErrors();
         $this->manager();
         Livewire::test(ViewSalesReturn::class, ['record' => $return->uuid])->assertSee('اعتماد المرتجع')
@@ -582,7 +608,7 @@ class SalesReturnTest extends TestCase
         $this->actor->forceFill(['must_change_password' => false])->save();
         $this->actingAs($this->actor);
         app(LocationContext::class)->setFor($this->actor, null);
-        $this->branch = Location::create(['name' => 'Invoice branch', 'type' => 'branch', 'is_active' => true]);
+        $this->branch = Location::create(['name' => 'Invoice branch', 'code' => 'RET', 'type' => 'branch', 'is_active' => true]);
         $category = Category::factory()->create();
         $product = Product::factory()->create(['category_id' => $category->id, 'name' => 'قميص Fox & Hema', 'status' => 'active', 'is_active' => true]);
         $this->variant = ProductVariant::factory()->create(['product_id' => $product->id]);
@@ -603,8 +629,9 @@ class SalesReturnTest extends TestCase
                     'variant_id' => $this->variant->id, 'quantity' => '300', 'unit_price' => '2']]], (string) Str::uuid7());
             $purchase = $orders->confirm($this->actor, $purchase, $orders->revision($purchase));
             $receipt = $purchase->receipts()->firstOrFail();
-            $receipt = $receipts->update($this->actor, $receipt, ['items' => [['id' => $receipt->items()->firstOrFail()->id,
-                'quantity' => '300', 'unit_cost' => '2']]], $receipts->revision($receipt));
+            $receipt = $receipts->update($this->actor, $receipt, ['received_at' => '2026-10-17 12:00:00',
+                'items' => [['id' => $receipt->items()->firstOrFail()->id,
+                    'quantity' => '300', 'unit_cost' => '2']]], $receipts->revision($receipt));
             $receipts->post($this->actor, $receipt, $receipts->revision($receipt));
         }
         $order = app(SalesOrderService::class)->create($this->actor, ['location_id' => $this->branch->id,
@@ -622,6 +649,10 @@ class SalesReturnTest extends TestCase
         $delivery = $drafts->create($this->actor, ['sales_order_id' => $order->id,
             'items' => $order->items()->orderBy('id')->get()->map(fn ($item): array => [
                 'sales_order_item_id' => $item->id, 'quantity' => $quantity ?? $item->quantity])->all()], (string) Str::uuid7());
+
+        if (! $post) {
+            return $delivery;
+        }
 
         return $post ? app(SalesDeliveryPostingService::class)->post($this->actor, $delivery, $drafts->revision($delivery)) : $delivery;
     }

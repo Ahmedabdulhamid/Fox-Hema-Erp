@@ -1,3 +1,5 @@
+import { formatNumeric, formatMoney as formatCurrency } from './numeric-format.js';
+
 const databaseName = 'fox-hema-pos';
 const databaseVersion = 10;
 const catalogStoreName = 'offline_catalog_v1';
@@ -42,6 +44,8 @@ const labels = {
     brand: 'Brand',
     size: 'Size',
     color: 'Color',
+    sku: 'SKU',
+    barcode: 'Barcode',
     productsCount: 'Products: :count',
     noProducts: 'No matching products',
     outOfStock: 'Out of stock',
@@ -108,7 +112,16 @@ const labels = {
     returns: 'Offline returns',
     startReturn: 'Start return',
     returnSource: 'Original synchronized sale',
+    returnInvoiceSearch: 'Search invoice number or date...',
+    returnInvoicePagination: 'Return invoice pages',
+    returnHistoryPagination: 'Return history pages',
+    returnInvoicePage: 'Page :page of :pages',
+    noReturnInvoices: 'No matching return invoices.',
+    previousPage: 'Previous page',
+    nextPage: 'Next page',
     returnQuantity: 'Return quantity',
+    returnReason: 'Return reason',
+    returnReasonPlaceholder: 'Example: wrong size or damaged product',
     returnDisposition: 'Disposition',
     returnNote: 'A queued return is not a refund and does not restore stock until it is approved and posted online.',
     returnSubmit: 'Save return for synchronization',
@@ -140,11 +153,21 @@ const labels = {
     newReturn: 'New return',
     returnHistoryTitle: 'Return history',
     noReturnHistory: 'No returns saved for this shift.',
+    approvalStatus: 'Approval',
+    inventoryStatus: 'Inventory',
+    refundStatus: 'Refund',
+    draft: 'Draft',
+    notPosted: 'Not posted',
+    notStarted: 'Not started',
     noSalesHistory: 'No sales available in this history yet.',
     authorized: 'Authorized',
     validUntil: 'Valid until',
     purchased: 'Purchased',
     returnable: 'Returnable',
+    soldQuantity: 'Sold',
+    returnedQuantity: 'Returned',
+    remainingQuantity: 'Remaining',
+    estimatedRefund: 'Estimated refundable amount',
     closeDrawer: 'Close panel',
     syncDescription: 'Saved offline sales and synchronization errors. Return history is available in the Returns panel.',
     syncErrorHelp: 'Unable to synchronize. Refresh authorization and retry. Ask a supervisor if the error continues.',
@@ -207,7 +230,9 @@ function storeRequest(database, storeName, mode, perform) {
 
 async function saveCatalog(catalog) {
     const allowedImages = new Set((catalog.products ?? []).flatMap((product) =>
-        [product.image, ...(product.variants ?? []).map((variant) => variant.image)]).map(publicImageUrl).filter(Boolean));
+        [product.image, ...(product.variants ?? []).map((variant) => variant.image)])
+        .concat((catalog.return_sources ?? []).flatMap((sale) => (sale.result?.return_lines ?? []).map((line) => line.image)))
+        .map(publicImageUrl).filter(Boolean));
     if (catalog.receipt_logo_url) allowedImages.add(catalog.receipt_logo_url);
     if (catalog.receipt_logo_fallback_url) allowedImages.add(catalog.receipt_logo_fallback_url);
     return updateCatalog(catalog.scopeKey, (existing) => ({
@@ -345,36 +370,22 @@ function quantityText(value) {
 }
 
 function formatQuantity(value) {
-    return formatDecimal(quantityText(value));
-}
-
-function formatDecimal(value) {
-    const text = String(value);
-    const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(text);
-    if (!parts) throw new Error('Invalid decimal display value');
-    const integer = parts[2].replace(/^0+(?=\d)/, '');
-    const fraction = (parts[3] ?? '').replace(/0+$/, '');
-    const isZero = integer === '0' && fraction === '';
-    const sign = parts[1] === '-' && !isZero ? '-' : '';
-
-    return sign + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction ? `.${fraction}` : '');
+    return formatNumeric(quantityText(value));
 }
 
 function formatMoney(value) {
-    return `${formatMoneyAmount(value)} ${labels.currency}`;
+    return formatCurrency(value, labels.currency);
 }
 
 function formatMoneyAmount(value) {
-    const formatted = formatDecimal(value);
-
-    return formatted.includes('.') ? formatted.padEnd(formatted.indexOf('.') + 3, '0') : formatted;
+    return formatNumeric(value);
 }
 
 function formatScaledDecimal(units) {
     const sign = units < 0n ? '-' : '';
     const absolute = units < 0n ? -units : units;
 
-    return formatDecimal(`${sign}${absolute / 10000n}.${String(absolute % 10000n).padStart(4, '0')}`);
+    return formatNumeric(`${sign}${absolute / 10000n}.${String(absolute % 10000n).padStart(4, '0')}`);
 }
 
 function formatMoneyUnits(units) {
@@ -737,6 +748,11 @@ function installTerminalPresentation(root, elements, host, signal) {
         const trigger = event.target.closest('[data-pos-nav]');
         if (!trigger) return;
         const view = trigger.dataset.posNav;
+        if (view === 'returns' && trigger instanceof HTMLAnchorElement) {
+            const operatingMode = root.querySelector('[data-pos-operating-mode]')?.dataset.mode;
+            if (operatingMode !== 'offline') return;
+            event.preventDefault();
+        }
         if (view === 'more') {
             root.querySelector('[data-pos-mobile-more-menu]')?.showModal();
             return;
@@ -926,7 +942,9 @@ async function thumbnailResponse(url) {
 
 async function cacheCatalogImages(catalog) {
     const urls = new Set((catalog.products ?? []).flatMap((product) =>
-        [product.image, ...(product.variants ?? []).map((variant) => variant.image)]).map(publicImageUrl).filter(Boolean));
+        [product.image, ...(product.variants ?? []).map((variant) => variant.image)])
+        .concat((catalog.return_sources ?? []).flatMap((sale) => (sale.result?.return_lines ?? []).map((line) => line.image)))
+        .map(publicImageUrl).filter(Boolean));
     if (catalog.receipt_logo_url) urls.add(catalog.receipt_logo_url);
     if (catalog.receipt_logo_fallback_url) urls.add(catalog.receipt_logo_fallback_url);
     const previous = (await readCatalog(catalog.scopeKey))?.offline_images ?? {};
@@ -1226,13 +1244,39 @@ function mountOfflineUi(panel) {
     const returnSource = makeElement('select');
     returnSource.setAttribute('aria-label', labels.returnSource);
     returnSource.dataset.localReturnSource = '';
+    const returnSourceSearch = makeElement('input', 'fox-pos-return-source-search');
+    returnSourceSearch.type = 'search';
+    returnSourceSearch.placeholder = labels.returnInvoiceSearch;
+    returnSourceSearch.setAttribute('aria-label', labels.returnInvoiceSearch);
+    const returnSourcePagination = makeElement('nav', 'fox-pos-return-source-pagination');
+    returnSourcePagination.setAttribute('aria-label', labels.returnInvoicePagination);
+    const returnSourcePrevious = makeElement('button', '', labels.previousPage);
+    returnSourcePrevious.type = 'button';
+    const returnSourcePage = makeElement('span');
+    const returnSourceNext = makeElement('button', '', labels.nextPage);
+    returnSourceNext.type = 'button';
+    returnSourcePagination.append(returnSourcePrevious, returnSourcePage, returnSourceNext);
     const returnItems = makeElement('div');
     returnItems.dataset.localReturnItems = '';
     const completeReturn = makeElement('button', 'fox-pos-button fox-pos-button--primary', labels.returnSubmit);
     completeReturn.type = 'button';
     completeReturn.dataset.localReturnComplete = '';
+    const returnReason = makeElement('textarea', 'fox-pos-return-reason');
+    returnReason.maxLength = 255;
+    returnReason.rows = 2;
+    returnReason.placeholder = labels.returnReasonPlaceholder;
+    const reasonLabel = makeElement('label', 'fox-pos-return-reason-label', labels.returnReason);
+    reasonLabel.append(returnReason);
     const returnHistory = makeElement('div');
     returnHistory.dataset.localReturnHistory = '';
+    const returnHistoryPagination = makeElement('nav', 'fox-pos-return-history-pagination');
+    returnHistoryPagination.setAttribute('aria-label', labels.returnHistoryPagination);
+    const returnHistoryPrevious = makeElement('button', '', labels.previousPage);
+    returnHistoryPrevious.type = 'button';
+    const returnHistoryPage = makeElement('span');
+    const returnHistoryNext = makeElement('button', '', labels.nextPage);
+    returnHistoryNext.type = 'button';
+    returnHistoryPagination.append(returnHistoryPrevious, returnHistoryPage, returnHistoryNext);
     const returnForm = makeElement('div', 'fox-pos-return-form');
     const returnAuthorization = makeElement('p', 'fox-pos-return-authorization');
     const authorizationRow = makeElement('div', 'fox-pos-authorization-row');
@@ -1240,7 +1284,7 @@ function mountOfflineUi(panel) {
     const sourceLabel = makeElement('label', 'fox-pos-return-source-label', labels.returnSource);
     sourceLabel.append(returnSource);
     returnNote.className = 'fox-pos-return-notice';
-    returnForm.append(returnAvailability, sourceLabel, returnItems, returnNote, completeReturn,
+    returnForm.append(returnAvailability, returnSourceSearch, sourceLabel, returnSourcePagination, returnItems, reasonLabel, returnNote, completeReturn,
         makeElement('p', 'fox-pos-return-hint', labels.returnSourcesHint));
     returns.append(returnStatus, authorizationRow, returnForm, returnHistory);
     const receipt = makeElement('section', 'fox-pos-receipt');
@@ -1257,7 +1301,9 @@ function mountOfflineUi(panel) {
         paymentTotal: paymentAmount, paymentTenders, allocatedAmount, remainingAmount, cashChange,
         cashChangeLabel, addAnotherMethod, additionalMethodLabel, additionalMethod, cancelAdditionalMethod,
         cashLabel, cashReceived, complete: completeSale, closePayment, cancelPayment, receipt, sales,
-        returns, returnSource, returnItems, completeReturn, returnHistory, returnStatus, returnAvailability, refreshReturns, returnForm, returnAuthorization,
+        returns, returnSource, returnSourceSearch, returnSourcePagination, returnSourcePrevious, returnSourcePage, returnSourceNext,
+        returnItems, returnReason, completeReturn, returnHistory, returnHistoryPagination, returnHistoryPrevious, returnHistoryPage, returnHistoryNext,
+        returnStatus, returnAvailability, refreshReturns, returnForm, returnAuthorization,
     };
 }
 
@@ -1313,6 +1359,11 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     let offlineTenders = {};
     let lastOfflineQuoteTotal = null;
     let selectedReturnSaleId = '';
+    let returnSourceQuery = '';
+    let returnSourcePage = 1;
+    let returnHistoryPage = 1;
+    let returnSales = [];
+    let localReturns = [];
     let savingReturn = false;
     let cashReceivedEdited = false;
     let isAddingAdditionalPaymentMethod = false;
@@ -1323,6 +1374,45 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     const setReturnStatus = (message) => {
         elements.returnStatus.textContent = message;
         elements.status.textContent = message;
+    };
+    let refreshingReturnAuthorization = false;
+    let lastReturnAuthorizationRefresh = 0;
+    const refreshReturnAuthorization = async (force = false) => {
+        if (!wire || !navigator.onLine || refreshingReturnAuthorization) return false;
+        if (!force && Date.now() - lastReturnAuthorizationRefresh < 60000) return hasReturnAuthorization();
+        refreshingReturnAuthorization = true;
+        lastReturnAuthorizationRefresh = Date.now();
+        try {
+            const response = await wire.offlineReturnAuthorization();
+            if (scopeKey(response?.scope) !== key || response?.context !== contextCookie()) {
+                throw new Error(labels.returnPermissionExpired);
+            }
+            catalog = { ...catalog, return_authorization: response.return_authorization };
+            serverCatalog = serverCatalog
+                ? { ...serverCatalog, return_authorization: response.return_authorization }
+                : serverCatalog;
+            await updateCatalog(key, (existing) => existing
+                ? { ...existing, return_authorization: response.return_authorization }
+                : existing);
+
+            return hasReturnAuthorization();
+        } catch (error) {
+            setReturnStatus(labels.returnPermissionExpired);
+            console.warn('POS offline return authorization could not be refreshed.', error);
+
+            return false;
+        } finally {
+            refreshingReturnAuthorization = false;
+        }
+    };
+    const scheduleReturnAuthorizationRefresh = () => {
+        clearTimeout(returnAuthorizationTimer);
+        const expiresAt = Date.parse(catalog?.return_authorization?.expires_at ?? '');
+        if (!navigator.onLine || !Number.isFinite(expiresAt)) return;
+        returnAuthorizationTimer = setTimeout(async () => {
+            const refreshed = await refreshReturnAuthorization(true);
+            if (refreshed) await renderSales();
+        }, Math.max(0, expiresAt - Date.now() - 60000));
     };
     const selectedVariantIds = {};
     let activeMode = null;
@@ -1705,7 +1795,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
 
             return [{ product, variants }];
         });
-        elements.productCount.textContent = labels.productsCount.replace(':count', formatDecimal(visibleProducts.length));
+        elements.productCount.textContent = labels.productsCount.replace(':count', formatNumeric(visibleProducts.length));
         if (!catalog || visibleProducts.length === 0) {
             const empty = makeElement('div', 'fox-pos-no-products');
             empty.append(makeElement('strong', '', catalog ? labels.noProducts : labels.noCatalog));
@@ -2140,6 +2230,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         const allDeviceSales = [...await assignLocalReferences(key, deviceCode), ...await historicalSalesForSynchronization()];
         const scopedSales = await listSales(key);
         const returns = await listReturns(key);
+        returnSales = scopedSales;
+        localReturns = returns;
         await refreshLocalStock();
         renderProducts();
         const pendingCount = allDeviceSales.filter((sale) => !['completed', 'cancelled', 'archived'].includes(sale.status)).length;
@@ -2261,29 +2353,48 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         const activeReceipt = sales.find((sale) => sale.client_transaction_id === receiptTransactionId) ?? sales[0];
         if (activeMode === true && receiptTransactionId) renderReceipt(activeReceipt);
         renderReturnForm(scopedSales, returns);
-        renderReturns(returns);
+        renderReturns(returns, scopedSales);
     };
-
-    const localReturnReservations = (returns, sourceTransactionId, deliveryItemId) => returns
-        .filter((entry) => entry.source_client_transaction_id === sourceTransactionId && entry.status !== 'cancelled')
-        .flatMap((entry) => entry.return.items)
-        .filter((item) => Number(item.sales_delivery_item_id) === Number(deliveryItemId))
-        .reduce((sum, item) => sum + decimalUnits(item.quantity), 0n);
 
     const renderReturnForm = (scopedSales, returns) => {
         const authorized = hasReturnAuthorization() && !catalog?.return_sources_refresh_failed;
+        const reservations = new Map();
+        for (const entry of returns) {
+            if (entry.status === 'cancelled') continue;
+            for (const item of entry.return?.items ?? []) {
+                const reservationKey = `${entry.source_client_transaction_id}:${item.sales_delivery_item_id}`;
+                reservations.set(reservationKey, (reservations.get(reservationKey) ?? 0n) + decimalUnits(item.quantity));
+            }
+        }
+        const localReturnReservations = (sourceTransactionId, deliveryItemId) =>
+            reservations.get(`${sourceTransactionId}:${deliveryItemId}`) ?? 0n;
+        if (hasReturnAuthorization()) scheduleReturnAuthorizationRefresh();
+        if (!hasReturnAuthorization() && navigator.onLine) {
+            void refreshReturnAuthorization().then((refreshed) => {
+                if (refreshed) void renderSales();
+            });
+        }
         elements.returnAuthorization.textContent = hasReturnAuthorization()
             ? `${labels.authorized} · ${labels.validUntil}: ${new Date(catalog.return_authorization.expires_at).toLocaleString()}`
             : labels.returnPermissionExpired;
         elements.returnAuthorization.dataset.authorized = String(hasReturnAuthorization());
         const originalSales = returnSources(catalog, scopedSales, key)
-            .filter((sale) => Array.isArray(sale.result?.return_lines) && sale.result.return_lines.length > 0);
+            .filter((sale) => Array.isArray(sale.result?.return_lines) && sale.result.return_lines.length > 0)
+            .sort((left, right) => (Date.parse(right.created_at ?? '') || 0) - (Date.parse(left.created_at ?? '') || 0));
         const eligibleSales = originalSales.filter((sale) => sale.status === 'completed'
             && Array.isArray(sale.result?.return_lines)
             && sale.result.return_lines.some((line) => decimalUnits(line.remaining ?? line.quantity)
-                >= 10000n + localReturnReservations(returns, sale.client_transaction_id, line.sales_delivery_item_id)));
-        if (!eligibleSales.some((sale) => sale.client_transaction_id === selectedReturnSaleId)) {
-            selectedReturnSaleId = eligibleSales[0]?.client_transaction_id ?? '';
+                >= 10000n + localReturnReservations(sale.client_transaction_id, line.sales_delivery_item_id)));
+        const searchTerm = returnSourceQuery.trim().toLocaleLowerCase();
+        const matchingSales = eligibleSales.filter((sale) => [
+            sale.result?.invoice_number,
+            sale.created_at,
+            sale.quote?.total_amount,
+        ].some((value) => String(value ?? '').toLocaleLowerCase().includes(searchTerm)));
+        const pageCount = Math.max(1, Math.ceil(matchingSales.length / 20));
+        returnSourcePage = Math.min(returnSourcePage, pageCount);
+        if (!matchingSales.some((sale) => sale.client_transaction_id === selectedReturnSaleId)) {
+            selectedReturnSaleId = matchingSales[0]?.client_transaction_id ?? '';
         }
         elements.returns.hidden = false;
         const availability = !hasReturnAuthorization() ? labels.returnPermissionExpired
@@ -2293,24 +2404,35 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         elements.returnAvailability.textContent = availability;
         elements.refreshReturns.disabled = !navigator.onLine || !wire;
         elements.returnSource.disabled = !authorized || eligibleSales.length === 0;
+        elements.returnSourceSearch.disabled = eligibleSales.length === 0;
         elements.completeReturn.disabled = savingReturn || !authorized || eligibleSales.length === 0;
         const options = [makeElement('option', '', labels.returnSource)];
         options[0].value = '';
-        for (const sale of eligibleSales) {
+        const pageStart = (returnSourcePage - 1) * 20;
+        for (const sale of matchingSales.slice(pageStart, pageStart + 20)) {
             const option = makeElement('option', '', `${sale.result?.invoice_number || labels.pendingDocument} · ${formatMoney(sale.quote.total_amount)}`);
             option.value = sale.client_transaction_id;
             options.push(option);
         }
         elements.returnSource.replaceChildren(...options);
         elements.returnSource.value = selectedReturnSaleId;
+        elements.returnSourcePage.textContent = labels.returnInvoicePage
+            .replace(':page', String(returnSourcePage))
+            .replace(':pages', String(pageCount));
+        elements.returnSourcePagination.hidden = matchingSales.length <= 20;
+        elements.returnSourcePrevious.disabled = returnSourcePage <= 1;
+        elements.returnSourceNext.disabled = returnSourcePage >= pageCount;
         elements.returnItems.replaceChildren();
         const source = eligibleSales.find((sale) => sale.client_transaction_id === selectedReturnSaleId);
         if (!source) {
+            if (searchTerm && eligibleSales.length > 0) {
+                elements.returnItems.append(makeElement('p', 'fox-pos-drawer-empty', labels.noReturnInvoices));
+            }
             return;
         }
         const lines = source.result.return_lines.filter((line) => {
             const remaining = decimalUnits(line.remaining ?? line.quantity)
-                - localReturnReservations(returns, source.client_transaction_id, line.sales_delivery_item_id);
+                - localReturnReservations(source.client_transaction_id, line.sales_delivery_item_id);
             return remaining >= 10000n;
         });
         if (!lines.length) {
@@ -2319,17 +2441,31 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         }
         for (const line of lines) {
             const available = decimalUnits(line.remaining ?? line.quantity)
-                - localReturnReservations(returns, source.client_transaction_id, line.sales_delivery_item_id);
+                - localReturnReservations(source.client_transaction_id, line.sales_delivery_item_id);
             const row = makeElement('div', 'fox-pos-cart-item fox-pos-return-item');
             const detail = makeElement('div', 'fox-pos-cart-item-body');
             const variant = findVariant(line.variant_id);
             const image = makeElement('img', 'fox-pos-return-image');
-            image.src = imageSource(variant?.image || variant?.product.image);
+            image.src = imageSource(line.image || variant?.image || variant?.product.image);
             image.alt = '';
             image.loading = 'lazy';
-            detail.append(makeElement('strong', '', variant?.product.name || line.label || labels.productFallback));
-            detail.append(makeElement('small', '', [variant?.color, variant?.size].filter(Boolean).join(' · ') || line.label || ''));
-            detail.append(makeElement('small', 'fox-pos-return-quantities', `${labels.purchased}: ${formatQuantity(line.quantity)} · ${labels.returnable}: ${formatScaledDecimal(available)}`));
+            detail.append(makeElement('strong', '', line.product_name || variant?.product.name || line.label || labels.productFallback));
+            const brand = line.brand || variant?.product.brand?.name || variant?.product.brand;
+            if (brand) detail.append(makeElement('small', '', `${labels.brand}: ${brand}`));
+            const attributes = [
+                line.color || variant?.color,
+                line.size || variant?.size,
+            ].filter(Boolean);
+            if (attributes.length) detail.append(makeElement('small', '', attributes.join(' · ')));
+            if (line.sku || variant?.sku) detail.append(makeElement('small', '', `${labels.sku}: ${line.sku || variant.sku}`));
+            if (line.barcode || variant?.barcode) detail.append(makeElement('small', '', `${labels.barcode}: ${line.barcode || variant.barcode}`));
+            const soldQuantity = line.sold_quantity ?? line.quantity;
+            const remainingQuantity = line.remaining_quantity ?? line.remaining ?? line.quantity;
+            const returned = decimalUnits(line.returned_quantity ?? decimalText(decimalUnits(soldQuantity) - decimalUnits(remainingQuantity)));
+            detail.append(makeElement('small', 'fox-pos-return-quantities',
+                `${labels.soldQuantity}: ${formatQuantity(soldQuantity)} · ${labels.returnedQuantity}: ${formatScaledDecimal(returned)} · ${labels.remainingQuantity}: ${formatScaledDecimal(available)}`));
+            const refundableUnits = decimalUnits(line.refundable_per_unit ?? '0') * (available / 10000n);
+            detail.append(makeElement('small', 'fox-pos-return-refund', `${labels.estimatedRefund}: ${formatMoney(decimalText(refundableUnits))}`));
             const quantityLabel = makeElement('label');
             quantityLabel.append(makeElement('span', '', labels.returnQuantity));
             const quantity = makeElement('input');
@@ -2410,9 +2546,26 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         }
     };
 
-    const renderReturns = (returns) => {
-        const list = makeElement('div');
-        for (const offlineReturn of returns.sort((left, right) => right.client_occurred_at.localeCompare(left.client_occurred_at))) {
+    const renderReturns = (returns, scopedSales) => {
+        const list = makeElement('div', 'fox-pos-return-history-list');
+        const sources = new Map(returnSources(catalog, scopedSales, key)
+            .map((sale) => [sale.client_transaction_id, sale]));
+        const sourceLines = new Map();
+        for (const sale of sources.values()) {
+            for (const line of sale.result?.return_lines ?? []) {
+                sourceLines.set(`${sale.client_transaction_id}:${line.sales_delivery_item_id}:${line.sales_invoice_item_id}`, line);
+            }
+        }
+        const sortedReturns = [...returns].sort((left, right) => right.client_occurred_at.localeCompare(left.client_occurred_at));
+        const pageCount = Math.max(1, Math.ceil(sortedReturns.length / 20));
+        returnHistoryPage = Math.min(returnHistoryPage, pageCount);
+        elements.returnHistoryPage.textContent = labels.returnInvoicePage
+            .replace(':page', String(returnHistoryPage))
+            .replace(':pages', String(pageCount));
+        elements.returnHistoryPagination.hidden = sortedReturns.length <= 20;
+        elements.returnHistoryPrevious.disabled = returnHistoryPage <= 1;
+        elements.returnHistoryNext.disabled = returnHistoryPage >= pageCount;
+        for (const offlineReturn of sortedReturns.slice((returnHistoryPage - 1) * 20, returnHistoryPage * 20)) {
             const row = makeElement('div', 'fox-pos-recent-sale');
             const result = offlineReturn.result?.return_number || labels.pendingDocument;
             const state = offlineReturn.status === 'queued' ? labels.returnPendingState
@@ -2421,6 +2574,48 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             row.dataset.returnState = offlineReturn.status;
             row.append(makeElement('strong', '', result), makeElement('span', 'fox-pos-state-badge', state),
                 makeElement('small', '', new Date(offlineReturn.client_occurred_at).toLocaleString()));
+            const itemCount = Array.isArray(offlineReturn.return?.items) ? offlineReturn.return.items.length : 0;
+            row.append(makeElement('small', '', `${itemCount} ${labels.selectReturnItem}`));
+            if (offlineReturn.status === 'synced') {
+                row.append(makeElement('small', '', `${labels.approvalStatus}: ${offlineReturn.result?.return_status || labels.draft}`));
+                row.append(makeElement('small', '', `${labels.inventoryStatus}: ${offlineReturn.result?.inventory_status || labels.notPosted}`));
+                row.append(makeElement('small', '', `${labels.refundStatus}: ${offlineReturn.result?.refund_status || labels.notStarted}`));
+            }
+            const sourceSale = sources.get(offlineReturn.source_client_transaction_id);
+            const items = makeElement('div', 'fox-pos-return-history-items');
+            for (const item of offlineReturn.return?.items ?? []) {
+                const sourceLine = sourceLines.get(
+                    `${offlineReturn.source_client_transaction_id}:${item.sales_delivery_item_id}:${item.sales_invoice_item_id}`,
+                ) ?? sourceSale?.result?.return_lines?.find((line) =>
+                    Number(line.sales_delivery_item_id) === Number(item.sales_delivery_item_id)
+                    && Number(line.sales_invoice_item_id) === Number(item.sales_invoice_item_id));
+                const itemRow = makeElement('div', 'fox-pos-return-history-item');
+                if (sourceLine?.image) {
+                    const image = makeElement('img', 'fox-pos-return-history-image');
+                    image.src = imageSource(sourceLine.image);
+                    image.alt = '';
+                    image.loading = 'lazy';
+                    itemRow.append(image);
+                }
+                const itemDetails = makeElement('div');
+                itemDetails.append(makeElement('strong', '', sourceLine?.product_name || sourceLine?.label || labels.productFallback));
+                const variantDetails = [
+                    sourceLine?.brand ? `${labels.brand}: ${sourceLine.brand}` : null,
+                    sourceLine?.color,
+                    sourceLine?.size,
+                    sourceLine?.sku ? `${labels.sku}: ${sourceLine.sku}` : null,
+                    sourceLine?.barcode ? `${labels.barcode}: ${sourceLine.barcode}` : null,
+                ].filter(Boolean);
+                if (variantDetails.length) itemDetails.append(makeElement('small', '', variantDetails.join(' · ')));
+                itemDetails.append(makeElement('small', '', `${labels.returnedQuantity}: ${formatQuantity(item.quantity)}`));
+                if (sourceLine?.refundable_per_unit) {
+                    const amount = decimalUnits(sourceLine.refundable_per_unit) * (decimalUnits(item.quantity) / 10000n);
+                    itemDetails.append(makeElement('small', '', `${labels.estimatedRefund}: ${formatMoney(decimalText(amount))}`));
+                }
+                itemRow.append(itemDetails);
+                items.append(itemRow);
+            }
+            if (items.childElementCount) row.append(items);
             if (offlineReturn.error) row.append(makeElement('p', 'fox-pos-return-error', offlineReturn.error));
             if (offlineReturn.status === 'synced') row.append(makeElement('small', '', labels.returnSynced));
             if (offlineReturn.status === 'conflict') {
@@ -2453,7 +2648,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             list.append(row);
         }
         if (!returns.length) list.append(makeElement('p', 'fox-pos-drawer-empty', labels.noReturnHistory));
-        elements.returnHistory.replaceChildren(list);
+        elements.returnHistory.replaceChildren(elements.returnHistoryPagination, list);
     };
 
     const renderReceipt = (sale) => {
@@ -3069,15 +3264,22 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
 
     const completeReturn = async () => {
         if (savingReturn) return;
-        const authorization = catalog?.return_authorization;
         if (!hasReturnAuthorization()) {
-            setReturnStatus(labels.returnPermissionExpired);
-            return;
+            const refreshed = await refreshReturnAuthorization(true);
+            if (!refreshed) return;
         }
+        const authorization = catalog?.return_authorization;
         if (catalog?.return_sources_refresh_failed) {
             setReturnStatus(labels.returnSourcesRefreshFailed);
             return;
         }
+        const returnReason = elements.returnReason.value.trim();
+        if (!returnReason) {
+            elements.returnReason.setCustomValidity(labels.returnReason);
+            elements.returnReason.reportValidity();
+            return;
+        }
+        elements.returnReason.setCustomValidity('');
         savingReturn = true;
         elements.completeReturn.disabled = true;
         try {
@@ -3112,7 +3314,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 client_occurred_at: occurredAt,
                 return: {
                     return_date: occurredAt.slice(0, 10),
-                    reason: null,
+                    reason: returnReason,
                     notes: null,
                     items,
                 },
@@ -3166,9 +3368,30 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     elements.color.addEventListener('change', renderProducts);
     elements.refresh.addEventListener('click', refreshCatalog);
     elements.complete.addEventListener('click', completeSale);
-    elements.returnSource.addEventListener('change', async () => {
+    elements.returnSourceSearch.addEventListener('input', () => {
+        returnSourceQuery = elements.returnSourceSearch.value;
+        returnSourcePage = 1;
+        renderReturnForm(returnSales, localReturns);
+    });
+    elements.returnSourcePrevious.addEventListener('click', () => {
+        returnSourcePage = Math.max(1, returnSourcePage - 1);
+        renderReturnForm(returnSales, localReturns);
+    });
+    elements.returnSourceNext.addEventListener('click', () => {
+        returnSourcePage += 1;
+        renderReturnForm(returnSales, localReturns);
+    });
+    elements.returnHistoryPrevious.addEventListener('click', () => {
+        returnHistoryPage = Math.max(1, returnHistoryPage - 1);
+        renderReturns(localReturns, returnSales);
+    });
+    elements.returnHistoryNext.addEventListener('click', () => {
+        returnHistoryPage += 1;
+        renderReturns(localReturns, returnSales);
+    });
+    elements.returnSource.addEventListener('change', () => {
         selectedReturnSaleId = elements.returnSource.value;
-        renderReturnForm(await listSales(key), await listReturns(key));
+        renderReturnForm(returnSales, localReturns);
     });
     elements.completeReturn.addEventListener('click', completeReturn);
     elements.refreshReturns.addEventListener('click', async () => {
@@ -3258,8 +3481,9 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     root.addEventListener('pos-offline-mode', onShellStatus, { signal });
     stockChannel?.addEventListener('message', async ({ data }) => {
         if (attached && data?.type === 'returns-updated') {
-            renderReturnForm(await listSales(key), await listReturns(key));
-            renderReturns(await listReturns(key));
+            const [sales, returns] = await Promise.all([listSales(key), listReturns(key)]);
+            renderReturnForm(sales, returns);
+            renderReturns(returns, sales);
             return;
         }
         if (!attached || data?.type !== 'stock-updated') return;

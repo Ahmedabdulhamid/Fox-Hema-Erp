@@ -36,7 +36,10 @@ class SalesReturnPolicy
 
     public function approve(User $user, SalesReturn $return): bool
     {
-        return (int) $user->id !== (int) $return->created_by && $this->clean($return) && $return->status === 'draft'
+        $selfApprovalAllowed = (int) $user->id !== (int) $return->created_by
+            || app(SalesAccess::class)->allows($user, SalesPermissions::RETURNS_APPROVE_OWN, (int) $return->location_id);
+
+        return $selfApprovalAllowed && $this->clean($return) && $return->status === 'draft'
             && $this->view($user, $return)
             && app(SalesAccess::class)->allows($user, SalesPermissions::RETURNS_APPROVE, (int) $return->location_id);
     }

@@ -8,6 +8,8 @@ use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Products\Filament\MasterDetail;
 use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Models\SalesReturnItem;
+use App\Modules\Sales\Services\SalesAccess;
+use App\Modules\Sales\Services\SalesPermissions;
 use App\Modules\Sales\Services\SalesReturnQuantityService;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\RepeatableEntry\TableColumn;
@@ -31,7 +33,8 @@ class SalesReturnInfolist
         $header[] = TextEntry::make('approval_notice')->label(__('returns.approval_notice'))
             ->state(__('returns.self_approval_notice'))
             ->visible(fn (SalesReturn $record): bool => $record->status === 'draft' && auth()->id() !== null
-                && (int) auth()->id() === (int) $record->created_by)
+                && (int) auth()->id() === (int) $record->created_by
+                && ! app(SalesAccess::class)->allows(auth()->user(), SalesPermissions::RETURNS_APPROVE_OWN, (int) $record->location_id))
             ->columnSpanFull();
         $lines = [];
         foreach (['salesDeliveryItem.salesDelivery.delivery_number' => 'delivery_line', 'variant.product.name' => 'product',

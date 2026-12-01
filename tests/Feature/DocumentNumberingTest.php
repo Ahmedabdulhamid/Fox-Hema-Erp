@@ -4,12 +4,14 @@ namespace Tests\Feature;
 
 use App\Modules\AccessManagement\Models\DocumentNumber;
 use App\Modules\AccessManagement\Models\Location;
+use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\Sales\Models\SalesOrder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Process\Process;
 use Tests\Concerns\DocumentTestSetup;
 use Tests\TestCase;
@@ -61,6 +63,31 @@ class DocumentNumberingTest extends TestCase
         $other = Location::create(['name' => 'Other owner', 'type' => 'branch', 'is_active' => true]);
         $this->expectException(ValidationException::class);
         $this->allocate($other, uuid: $uuid);
+    }
+
+    public function test_invoice_numbers_share_one_configurable_sequence_across_branches(): void
+    {
+        $other = Location::create(['name' => 'Second invoice branch', 'type' => 'branch', 'is_active' => true]);
+        DB::transaction(fn () => app(DocumentNumberService::class)
+            ->configureInitialInvoiceNumber($this->documentActor, 6975));
+
+        $first = DB::transaction(fn () => app(DocumentNumberService::class)
+            ->allocate((int) $this->documentBranch->id, 'INV', (string) Str::uuid7()));
+        $second = DB::transaction(fn () => app(DocumentNumberService::class)
+            ->allocateGlobal((int) $other->id, 'INV', (string) Str::uuid7()));
+
+        $this->assertSame('6975', $first);
+        $this->assertSame('6976', $second);
+        $this->assertSame(6976, (int) DB::table('document_number_sequences')->where('global_scope', 'INV')->value('last_number'));
+        $this->assertSame(2, DB::table('document_numbers')->where('document_type', 'INV')->whereNull('location_id')->count());
+    }
+
+    public function test_only_global_super_admin_can_configure_initial_invoice_number(): void
+    {
+        $actor = User::factory()->create();
+
+        $this->expectException(HttpException::class);
+        DB::transaction(fn () => app(DocumentNumberService::class)->configureInitialInvoiceNumber($actor, 6975));
     }
 
     public function test_calendar_year_changes_do_not_reset_counters_and_name_changes_do_not_change_prefix(): void
@@ -156,5 +183,45 @@ class DocumentNumberingTest extends TestCase
                 }
             }
         }
+    }
+
+    public function test_concurrent_global_invoice_allocations_across_branches_are_unique(): void
+    {
+        $other = Location::create(['name' => 'Concurrent invoice branch', 'type' => 'branch', 'is_active' => true]);
+        $configuration = config('database.connections.mysql');
+        $this->assertSame('mysql', DB::getDriverName());
+        $workers = [];
+        $numbers = [];
+        $start = microtime(true) + 2;
+        try {
+            foreach (range(1, 6) as $index) {
+                $process = new Process([PHP_BINARY, base_path('tests/Support/DocumentNumberWorker.php')], base_path(), [
+                    'APP_ENV' => 'testing', 'DB_CONNECTION' => 'mysql', 'DB_DATABASE' => DB::connection()->getDatabaseName(),
+                    'DB_HOST' => $configuration['host'], 'DB_PORT' => (string) $configuration['port'],
+                    'DB_USERNAME' => $configuration['username'], 'DB_PASSWORD' => $configuration['password'], 'DB_URL' => '',
+                    'APP_CONFIG_CACHE' => base_path('storage/framework/phase3-no-config-cache.php'),
+                    'CACHE_STORE' => 'array', 'SESSION_DRIVER' => 'array', 'QUEUE_CONNECTION' => 'sync',
+                    'DOCUMENT_LOCATION' => (string) ($index % 2 === 0 ? $other->id : $this->documentBranch->id),
+                    'DOCUMENT_TYPE' => 'INV', 'DOCUMENT_UUID' => (string) Str::uuid7(), 'DOCUMENT_START' => (string) $start,
+                ]);
+                $process->setTimeout(90)->start();
+                $workers[] = $process;
+            }
+            foreach ($workers as $process) {
+                $process->wait();
+                $this->assertTrue($process->isSuccessful(), $process->getErrorOutput().$process->getOutput());
+                $numbers[] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR)['number'];
+            }
+        } finally {
+            foreach ($workers as $worker) {
+                if ($worker->isRunning()) {
+                    $worker->stop();
+                }
+            }
+        }
+
+        $this->assertCount(6, array_unique($numbers));
+        $this->assertSame(6, DB::table('document_numbers')->where('document_type', 'INV')->whereNull('location_id')->count());
+        $this->assertSame(6, (int) DB::table('document_number_sequences')->where('global_scope', 'INV')->value('last_number'));
     }
 }

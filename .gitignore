@@ -43,6 +43,7 @@ auth.json
 id_rsa*
 id_ed25519*
 credentials.json
+scripts/.fox-hema-test-mariadb.pid
 service-account*.json
 /.aws/
 /.ssh/

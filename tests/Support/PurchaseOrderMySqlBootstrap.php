@@ -17,7 +17,12 @@ foreach (['APP_ENV' => 'testing', 'DB_CONNECTION' => 'mysql', 'DB_HOST' => $host
     $_ENV[$key] = $_SERVER[$key] = $value;
 }
 
-$pdo = new PDO('mysql:host='.$host.';port='.$port, getenv('DB_USERNAME'), getenv('DB_PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$username = getenv('DB_USERNAME');
+$password = getenv('DB_PASSWORD');
+if (! is_string($username) || $username === '' || $username === 'root') {
+    throw new LogicException('Purchase-order tests require a dedicated isolated MariaDB account, not root.');
+}
+$pdo = new PDO('mysql:host='.$host.';port='.$port, $username, $password ?: '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 if (str_contains((string) $pdo->query('SELECT VERSION()')->fetchColumn(), 'MariaDB')) {
     throw new LogicException('This regression test requires native MySQL JSON normalization.');
 }

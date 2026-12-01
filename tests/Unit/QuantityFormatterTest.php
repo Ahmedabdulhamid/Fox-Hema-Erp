@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Models\MoneyFormatter;
+use App\Models\NumericFormatter;
 use App\Models\PercentageFormatter;
 use App\Models\QuantityFormatter;
 use InvalidArgumentException;
@@ -51,8 +52,10 @@ class QuantityFormatterTest extends TestCase
         $this->assertSame('EGP 12,345,678,901,234.123456', MoneyFormatter::format($value));
         $this->assertSame('12345678901234.123456', $value);
         $this->assertSame('EGP 200', MoneyFormatter::format('200.000000'));
-        $this->assertSame('EGP -5.50', MoneyFormatter::format('-5.5000'));
-        $this->assertSame('EGP 2,500.50', MoneyFormatter::format('2500.5000'));
+        $this->assertSame('EGP -5.5', MoneyFormatter::format('-5.5000'));
+        $this->assertSame('EGP 2,500.5', MoneyFormatter::format('2500.5000'));
+        $this->assertSame('EGP 3,000', MoneyFormatter::format('3000.0000'));
+        $this->assertSame('EGP 857.1429', MoneyFormatter::format('857.1429'));
         $this->assertSame('EGP 0', MoneyFormatter::format('0.0000'));
         $this->assertSame('EGP -1,500', MoneyFormatter::format('-1500.0000'));
         $this->assertSame('EGP 1.000000001', MoneyFormatter::precise('1.0000000010'));
@@ -66,6 +69,16 @@ class QuantityFormatterTest extends TestCase
         $this->assertSame('12.25%', PercentageFormatter::format('12.25'));
         $this->assertSame('0%', PercentageFormatter::format('0.00'));
         $this->assertSame('—', PercentageFormatter::format(null));
+    }
+
+    public function test_numeric_formatter_recognizes_common_erp_totals_without_formatting_identifiers(): void
+    {
+        $this->assertSame('quantity', NumericFormatter::kind('returned_quantity'));
+        $this->assertSame('quantity', NumericFormatter::kind('items_count'));
+        $this->assertSame('money', NumericFormatter::kind('invoice_total'));
+        $this->assertSame('money', NumericFormatter::kind('opening_cash'));
+        $this->assertSame('percentage', NumericFormatter::kind('gross_margin'));
+        $this->assertNull(NumericFormatter::kind('invoice_number'));
     }
 
     public function test_binary_floats_are_rejected(): void

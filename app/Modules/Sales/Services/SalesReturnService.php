@@ -219,15 +219,27 @@ class SalesReturnService
         $transactions = $return->posTransaction()->get();
         foreach ($transactions as $transaction) {
             $result = $transaction->result_payload;
+            $source = $transaction->sourceTransaction;
+            $invoiceTransaction = $return->salesInvoice?->posTransaction;
+            $sourceMatchesInvoice = $source === null
+                ? $invoiceTransaction === null
+                : $source->transaction_type === 'sale' && $source->sync_status === 'completed'
+                    && (int) $source->sales_invoice_id === (int) $return->sales_invoice_id
+                    && (int) $source->id === (int) $invoiceTransaction?->id;
+            $storedStatus = $result['return_status'] ?? null;
+            $returnStatusOrder = ['draft' => 0, 'approved' => 1, 'posted' => 2];
+            $statusEvidenceMatches = is_string($storedStatus)
+                && isset($returnStatusOrder[$storedStatus], $returnStatusOrder[$return->status])
+                && $returnStatusOrder[$storedStatus] <= $returnStatusOrder[$return->status]
+                && ($result['inventory_status'] ?? null) === ($storedStatus === 'posted' ? 'posted' : 'not_posted');
             if ($transaction->transaction_type !== 'return' || $transaction->sync_status !== 'completed'
-                || $transaction->source_pos_transaction_id === null || $transaction->sales_credit_note_id !== null
+                || ! $sourceMatchesInvoice || $transaction->sales_credit_note_id !== null
                 || (int) $transaction->location_id !== (int) $return->location_id
                 || (int) $transaction->cashier_id !== (int) $return->created_by
                 || ($result['return_uuid'] ?? null) !== $return->uuid
                 || ($result['return_number'] ?? null) !== $return->return_number
-                || ($result['return_status'] ?? null) !== 'draft'
-                || ($result['refund_status'] ?? null) !== 'not_started'
-                || ($result['inventory_status'] ?? null) !== 'not_posted') {
+                || ! $statusEvidenceMatches
+                || ($result['refund_status'] ?? null) !== 'not_started') {
                 return true;
             }
         }

@@ -2,6 +2,8 @@
 
 namespace Tests\Concerns;
 
+use App\Modules\AccessManagement\Services\DocumentNumberService;
+use App\Modules\AccessManagement\Services\ModuleDiscovery;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\DB;
@@ -24,8 +26,17 @@ trait UsesIsolatedDatabase
         if (method_exists($this, 'beforeRefreshingDatabase')) {
             $this->beforeRefreshingDatabase();
         }
-        $this->app['migrator']->path(base_path('tests/Fixtures/Migrations'));
+        $migrator = $this->app['migrator'];
+        $migrator->path(database_path('migrations'));
+        foreach (app(ModuleDiscovery::class)->migrationPaths() as $migrationPath) {
+            $migrator->path($migrationPath);
+        }
+        $migrator->path(base_path('tests/Fixtures/Migrations'));
         $this->artisan('migrate', ['--force' => true]);
+        if (! Schema::hasTable('document_numbers') || ! Schema::hasTable('document_number_sequences')) {
+            throw new LogicException('Fresh isolated schema migration omitted the document-number registry.');
+        }
+        app(DocumentNumberService::class)->resetInstalledCache();
         if ($isolatedMysql) {
             $this->clearIsolatedMysqlRecords();
         }

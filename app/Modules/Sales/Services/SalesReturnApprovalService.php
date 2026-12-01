@@ -16,7 +16,10 @@ class SalesReturnApprovalService
     {
         return DB::transaction(function () use ($actor, $return, $revision): SalesReturn {
             [$order, $return] = $this->returns->lock($actor, $return, SalesPermissions::RETURNS_APPROVE);
-            abort_if((int) $actor->id === (int) $return->created_by, 403, __('returns.self_approval'));
+            if ((int) $actor->id === (int) $return->created_by) {
+                abort_unless(app(SalesAccess::class)->allows($actor, SalesPermissions::RETURNS_APPROVE_OWN, (int) $return->location_id),
+                    403, __('returns.self_approval'));
+            }
             $this->returns->assertNoDownstream($return);
             if ($return->status === 'approved') {
                 $this->returns->validateSources($order, $return);
@@ -104,7 +107,6 @@ class SalesReturnApprovalService
     public function verifyApproved(SalesReturn $return, bool $posted = false): void
     {
         if ($return->status !== ($posted ? 'posted' : 'approved') || $return->approved_at === null || $return->approved_by === null
-            || (int) $return->approved_by === (int) $return->created_by
             || $return->approval_revision === null || $return->approval_payload_hash === null || $return->approval_evidence_hash === null
             || $return->cancelled_at !== null || $return->cancelled_by !== null || $return->cancellation_payload_hash !== null
             || (! $posted && ($return->posted_at !== null || $return->posted_by !== null))

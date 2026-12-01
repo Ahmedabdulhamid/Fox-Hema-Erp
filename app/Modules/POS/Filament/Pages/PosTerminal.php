@@ -652,6 +652,19 @@ class PosTerminal extends Page
         ];
     }
 
+    /** @return array{scope: array{branch_id: int, device_id: int, session_id: int, cashier_id: int}, context: string, return_authorization: array{can_create_returns: bool, expires_at: ?string, token: ?string}} */
+    #[Renderless]
+    public function offlineReturnAuthorization(): array
+    {
+        abort_unless($this->offlineScope !== null, 409);
+
+        return [
+            'scope' => $this->offlineScope,
+            'context' => app(BindPosOfflineContext::class)->bind(request(), $this->offlineScope),
+            'return_authorization' => app(PosOfflineAuthorizationLease::class)->issue($this->actor(), $this->offlineScope),
+        ];
+    }
+
     /**
      * @param  list<string>|null  $clientTransactionIds
      * @return array<string, mixed>
@@ -670,6 +683,7 @@ class PosTerminal extends Page
         app(SalesAccess::class)->authorize($this->actor(), SalesPermissions::RETURNS_CREATE, $this->branchId());
 
         $transactions = PosTransaction::query()
+            ->select(['id', 'client_transaction_id', 'sales_invoice_id', 'created_at'])
             ->when($clientTransactionIds !== null, fn ($query) => $query->whereIn('client_transaction_id', $clientTransactionIds))
             ->where('id', '>', $afterId)
             ->where('pos_session_id', $this->posSessionId)
@@ -680,7 +694,7 @@ class PosTerminal extends Page
             ->where('sync_status', 'completed')
             ->whereNotNull('sales_invoice_id')
             ->whereNotNull('sales_order_id')
-            ->with('salesInvoice')
+            ->with('salesInvoice:id,invoice_number,total_amount')
             ->orderBy('id')
             ->limit(101)
             ->get();
@@ -694,6 +708,7 @@ class PosTerminal extends Page
             'next_after_id' => $hasMore ? (int) $transactions->last()->id : null,
             'sales' => $transactions->map(fn (PosTransaction $transaction): array => [
                 'client_transaction_id' => $transaction->client_transaction_id,
+                'created_at' => $transaction->created_at?->toIso8601String(),
                 'scope' => $this->offlineScope,
                 'status' => 'completed',
                 'quote' => ['total_amount' => $transaction->salesInvoice->total_amount],

@@ -1,11 +1,13 @@
 @php($activeDestination = $activeDestination ?? 'sales')
 @php($salesUrl = \App\Modules\POS\Filament\Pages\PosTerminal::getUrl(panel: 'admin'))
+@php($returnsUrl = \App\Modules\POS\Filament\Pages\PosReturns::getUrl(panel: 'admin'))
 <nav class="fox-pos-navigation" aria-label="{{ __('pos.ui.navigation') }}" wire:ignore.self>
     <a href="{{ $salesUrl }}" data-pos-nav="sales" @if ($activeDestination === 'sales') aria-current="page" @endif>@svg('heroicon-o-shopping-cart')<span>{{ __('pos.workspace.sales') }}</span></a>
-    @if ($activeDestination === 'stock-explorer')
-        <a href="{{ $salesUrl }}#returns" data-pos-nav="returns">@svg('heroicon-o-arrow-uturn-left')<span>{{ __('pos.workspace.returns') }}</span></a>
-    @else
-        <button type="button" data-pos-nav="returns" aria-haspopup="dialog" aria-controls="pos-returns-drawer" aria-expanded="false" wire:ignore @disabled(! ($navigationEnabled ?? true))>@svg('heroicon-o-arrow-uturn-left')<span>{{ __('pos.workspace.returns') }}</span></button>
+    @if ($returnsOffline ?? false)
+        <button type="button" data-pos-nav="returns" aria-haspopup="dialog" aria-controls="pos-returns-drawer" aria-expanded="false" wire:ignore>@svg('heroicon-o-arrow-uturn-left')<span>{{ __('pos.workspace.returns') }}</span></button>
+    @elseif (app(\App\Modules\POS\Services\PosAccess::class)->can(auth()->user(), \App\Modules\POS\Services\PosPermissions::RETURNS)
+        && app(\App\Modules\Sales\Services\SalesAccess::class)->allows(auth()->user(), \App\Modules\Sales\Services\SalesPermissions::INVOICES_VIEW))
+        <a href="{{ $returnsUrl }}" data-pos-nav="returns" @if ($activeDestination === 'returns') aria-current="page" @endif>@svg('heroicon-o-arrow-uturn-left')<span>{{ __('pos.workspace.returns') }}</span></a>
     @endif
     @if (app(\App\Modules\POS\Services\PosAccess::class)->can(auth()->user(), \App\Modules\POS\Services\PosPermissions::STOCK_EXPLORER_VIEW))
         <a href="{{ \App\Modules\POS\Filament\Pages\PosStockExplorer::getUrl(panel: 'admin') }}" data-pos-nav="stock-explorer" @if ($activeDestination === 'stock-explorer') aria-current="page" @endif>

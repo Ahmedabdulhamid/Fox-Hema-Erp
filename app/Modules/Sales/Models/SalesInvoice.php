@@ -6,6 +6,7 @@ use App\Models\Concerns\HasDocumentNumber;
 use App\Models\Concerns\HasPublicUuid;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\Payments\Models\PaymentAllocation;
 use App\Modules\POS\Models\PosTransaction;
 use App\Modules\Sales\Database\Factories\SalesInvoiceFactory;
 use App\Modules\Sales\Models\Concerns\GuardsInvoiceWrites;
@@ -108,8 +109,15 @@ class SalesInvoice extends Model
         return $this->hasMany(SalesCreditNote::class, 'sales_invoice_id');
     }
 
+    public function paymentAllocations(): HasMany
+    {
+        return $this->hasMany(PaymentAllocation::class, 'sales_invoice_id');
+    }
+
     public function posTransaction(): HasOne
     {
-        return $this->hasOne(PosTransaction::class, 'sales_invoice_id');
+        return $this->hasOne(PosTransaction::class, 'sales_invoice_id')
+            ->where('transaction_type', 'sale')
+            ->where('sync_status', 'completed');
     }
 }

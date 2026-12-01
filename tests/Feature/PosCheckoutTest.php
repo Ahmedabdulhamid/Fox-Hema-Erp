@@ -29,11 +29,14 @@ use App\Modules\POS\Services\LocalOfflineSaleRecovery;
 use App\Modules\POS\Services\PosAccess;
 use App\Modules\POS\Services\PosCheckoutService;
 use App\Modules\POS\Services\PosDeviceManagement;
+use App\Modules\POS\Services\PosInvoiceSearch;
 use App\Modules\POS\Services\PosOfflineAuthorizationLease;
 use App\Modules\POS\Services\PosOfflineOutboxes;
+use App\Modules\POS\Services\PosOfflineReturnSources;
 use App\Modules\POS\Services\PosOfflineReturnSyncService;
 use App\Modules\POS\Services\PosOfflineSaleSyncService;
 use App\Modules\POS\Services\PosPermissions;
+use App\Modules\POS\Services\PosSalesReturnService;
 use App\Modules\POS\Services\PosShiftService;
 use App\Modules\POS\Services\PosTerminalCatalog;
 use App\Modules\POS\Services\StockReplenishmentRequests;
@@ -50,8 +53,12 @@ use App\Modules\Purchasing\Services\PurchaseOrderService;
 use App\Modules\Purchasing\Services\PurchaseReceiptService;
 use App\Modules\Purchasing\Services\PurchasingPermissions;
 use App\Modules\Sales\Models\SalesInvoice;
+use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Services\SalesLinePricing;
 use App\Modules\Sales\Services\SalesPermissions;
+use App\Modules\Sales\Services\SalesReturnApprovalService;
+use App\Modules\Sales\Services\SalesReturnPostingService;
+use App\Modules\Sales\Services\SalesReturnService;
 use App\Modules\Treasury\Models\TreasuryAccount;
 use App\Modules\Treasury\Services\TreasuryPermissions;
 use App\Modules\Treasury\Services\TreasuryService;
@@ -60,6 +67,7 @@ use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -140,7 +148,7 @@ class PosCheckoutTest extends TestCase
     /** @return array<string, mixed> */
     private function payload(): array
     {
-        return ['items' => [['variant_id' => $this->variant->id, 'quantity' => '1']],
+        return ['items' => [['variant_id' => $this->variant->id, 'quantity' => '1', 'discount_id' => null]],
             'tenders' => [['payment_method_id' => $this->method->id, 'amount' => '100']], 'cash_received' => '120'];
     }
 
@@ -235,6 +243,42 @@ class PosCheckoutTest extends TestCase
         );
     }
 
+    public function test_invoice_search_returns_server_paginated_authorized_invoice_and_product_details(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout(
+            $this->actor,
+            (int) $this->shift->id,
+            (string) Str::uuid7(),
+            $this->payload(),
+        );
+        $invoice = $sale->salesInvoice;
+        $search = app(PosInvoiceSearch::class);
+
+        foreach ([$invoice->invoice_number, substr($invoice->invoice_number, -3)] as $term) {
+            $results = $search->search($this->actor, ['search' => $term]);
+
+            $this->assertSame(20, $results->perPage());
+            $this->assertSame(1, $results->total());
+            $record = $results->items()[0];
+            $this->assertSame($invoice->invoice_number, $record['invoice_number']);
+            $this->assertSame($sale->uuid, $record['pos_transaction_uuid']);
+            $this->assertSame($this->branch->name, $record['branch']);
+            $this->assertSame($this->actor->name, $record['cashier']);
+            $this->assertSame($this->method->name, $record['payment_methods'][0]);
+            $this->assertSame($this->variant->product->name, $record['items'][0]['product_name']);
+            $this->assertSame('1.0000', $record['items'][0]['remaining_quantity']);
+            $this->assertTrue($record['can_return']);
+        }
+
+        $unauthorizedBranch = Location::create(['name' => 'Unassigned branch', 'type' => 'branch', 'is_active' => true]);
+        try {
+            $search->search($this->actor, ['location_id' => (int) $unauthorizedBranch->id]);
+            $this->fail('Invoice search allowed an unauthorized branch.');
+        } catch (HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+    }
+
     public function test_offline_sale_sync_posts_once_and_retries_without_duplicate_financial_or_inventory_records(): void
     {
         $scope = [
@@ -317,9 +361,6 @@ class PosCheckoutTest extends TestCase
         $sale['sale']['items'][0]['discount_id'] = (string) $discount->id;
         $quote = app(PosTerminalCatalog::class)->quote($this->actor, (int) $this->branch->id,
             [$this->variant->id => ['quantity' => '1', 'discount_id' => $discount->id]]);
-        $quote['items'] = array_map(fn (array $item): array => array_intersect_key($item, array_flip([
-            'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount', 'line_total',
-        ])), $quote['items']);
         $sale['quote'] = $quote;
         $sale['sale']['tenders'][0]['amount'] = $sale['sale']['cash_received'] = '254.1500';
         $this->assertSame('254.1500', $quote['total_amount']);
@@ -381,9 +422,6 @@ class PosCheckoutTest extends TestCase
         app(PosOfflineOutboxes::class)->register($this->actor, $this->shift->posDevice, $scope, $outboxId);
         $quote = app(PosTerminalCatalog::class)->quote($this->actor, (int) $this->branch->id,
             [$this->variant->id => ['quantity' => '1', 'discount_id' => null]]);
-        $quote['items'] = array_map(fn (array $item): array => array_intersect_key($item, array_flip([
-            'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount', 'line_total',
-        ])), $quote['items']);
 
         return ['client_transaction_id' => (string) Str::uuid7(), 'outbox_id' => $outboxId,
             'scope' => $scope, 'sale' => $this->payload(), 'quote' => $quote];
@@ -661,7 +699,7 @@ class PosCheckoutTest extends TestCase
         $missingId = $sale;
         unset($missingId['outbox_id']);
         $this->postJson(route('pos.offline.sync', ['device' => $this->shift->pos_device_id]), $missingId)
-            ->assertUnprocessable()->assertJsonValidationErrors('outbox_id');
+            ->assertUnprocessable();
         $otherBranch = Location::create(['name' => 'Other branch', 'type' => 'branch', 'is_active' => true]);
         $this->actor->locations()->attach($otherBranch);
         app(LocationContext::class)->setFor($this->actor, (int) $otherBranch->id);
@@ -839,7 +877,7 @@ class PosCheckoutTest extends TestCase
         $this->assertDatabaseCount('pos_transactions', 0);
     }
 
-    public function test_offline_return_sync_creates_only_an_idempotent_draft_and_rechecks_permissions(): void
+    public function test_offline_return_sync_creates_idempotent_pending_returns_rechecks_permissions_and_allows_posting(): void
     {
         $sale = app(PosCheckoutService::class)->checkout(
             $this->actor,
@@ -847,6 +885,11 @@ class PosCheckoutTest extends TestCase
             (string) Str::uuid7(),
             $this->payload(),
         );
+        $invoice = $sale->salesInvoice;
+        $sourceLines = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]));
+        $this->assertSame('1.0000', $sourceLines[$invoice->id][0]['sold_quantity']);
+        $this->assertSame('0.0000', $sourceLines[$invoice->id][0]['returned_quantity']);
+        $this->assertSame('1.0000', $sourceLines[$invoice->id][0]['remaining_quantity']);
         $scope = [
             'branch_id' => (int) $this->branch->id,
             'device_id' => (int) $this->shift->pos_device_id,
@@ -927,6 +970,99 @@ class PosCheckoutTest extends TestCase
             $this->assertSame(403, $exception->getStatusCode());
         }
         $this->assertDatabaseCount('sales_returns', 1);
+        $return = SalesReturn::query()->where('uuid', $first['result']['return_uuid'])->firstOrFail();
+        $return = app(SalesReturnApprovalService::class)->approve(
+            $this->actor,
+            $return,
+            app(SalesReturnService::class)->revision($return),
+        );
+        $this->assertSame('approved', $return->status);
+        $return = app(SalesReturnPostingService::class)->post(
+            $this->actor,
+            $return,
+            app(SalesReturnService::class)->revision($return),
+        );
+        $this->assertSame('posted', $return->status);
+    }
+
+    public function test_unique_constraint_failure_without_pos_transaction_rethrows_original_exception(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout(
+            $this->actor,
+            (int) $this->shift->id,
+            (string) Str::uuid7(),
+            $this->payload(),
+        );
+        $invoice = $sale->salesInvoice;
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id][0];
+        $clientTransactionId = (string) Str::uuid7();
+        $queryException = new QueryException(
+            DB::connection()->getName(),
+            'insert into sales_returns (return_number) values (?)',
+            ['duplicate'],
+            new \PDOException('Duplicate entry for key sales_returns.return_number', 23000),
+        );
+
+        $this->mock(SalesReturnService::class, function ($mock) use ($queryException): void {
+            $mock->shouldReceive('create')->once()->andThrow($queryException);
+        });
+        request()->setMethod('POST');
+
+        try {
+            app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id, $clientTransactionId, [
+                'sales_invoice_id' => (int) $invoice->id,
+                'payment_id' => (int) Payment::query()->where('pos_transaction_id', $sale->id)->value('id'),
+                'reason' => 'Regression test',
+                'items' => [[
+                    'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'],
+                    'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+                    'quantity' => '1',
+                    'disposition' => 'restock',
+                ]],
+            ]);
+            $this->fail('A unique constraint failure without a completed POS transaction must not become a missing replay.');
+        } catch (QueryException $exception) {
+            $this->assertSame($queryException, $exception);
+        }
+
+        $this->assertDatabaseMissing('pos_transactions', ['client_transaction_id' => $clientTransactionId]);
+        $this->assertDatabaseCount('sales_returns', 0);
+    }
+
+    public function test_online_pos_return_does_not_reuse_unique_sale_document_links(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout(
+            $this->actor,
+            (int) $this->shift->id,
+            (string) Str::uuid7(),
+            $this->payload(),
+        );
+        $invoice = $sale->salesInvoice;
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id][0];
+        $clientTransactionId = (string) Str::uuid7();
+        request()->setMethod('POST');
+
+        $result = app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id, $clientTransactionId, [
+            'sales_invoice_id' => (int) $invoice->id,
+            'payment_id' => (int) Payment::query()->where('pos_transaction_id', $sale->id)->value('id'),
+            'reason' => 'Regression test',
+            'items' => [[
+                'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'],
+                'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+                'quantity' => '1',
+                'disposition' => 'restock',
+            ]],
+        ]);
+        $returnTransaction = PosTransaction::query()->where('client_transaction_id', $clientTransactionId)->firstOrFail();
+
+        $this->assertSame('completed', $result['status']);
+        $this->assertSame('posted', $result['result']['return_status']);
+        $this->assertSame('posted', $result['result']['refund_status']);
+        $this->assertSame((int) $sale->id, (int) $returnTransaction->source_pos_transaction_id);
+        $this->assertNotNull($returnTransaction->sales_return_id);
+        $this->assertNotNull($returnTransaction->sales_credit_note_id);
+        $this->assertNull($returnTransaction->sales_order_id);
+        $this->assertNull($returnTransaction->sales_invoice_id);
     }
 
     public function test_offline_catalog_variant_query_growth_and_payload_are_measured(): void

@@ -45,17 +45,15 @@ class PurchaseOrderWorkbook
             $productLabels[$product->id] = $number === 1 ? $base : $base.' ('.$number.')';
         }
         $productOptions = [];
-        $variantRangeNames = [];
-        $variantLists = ['empty_variants' => ['']];
+        $variantLists = ['empty_variants' => ['' => '']];
         foreach ($products as $product) {
             $productOptions[$productLabels[$product->id]] = (string) $product->id;
             $rangeName = 'variants_'.$product->id;
-            $variantRangeNames[$productLabels[$product->id]] = 'PO_'.$rangeName;
             $variantLists[$rangeName] = $product->variants->where('is_active', true)->reject->isUnallocated()->mapWithKeys(function ($variant) use ($product): array {
                 $label = implode(' | ', array_filter([$product->name, $variant->color?->name, $variant->size?->name, $variant->sku]));
 
                 return [$label => (string) $variant->id];
-            })->all() ?: [''];
+            })->all() ?: ['' => ''];
         }
         $discounts = Discount::query()->where('is_active', true)->whereIn('usage', ['purchases', 'both'])->orderBy('name')->get()->mapWithKeys(
             fn ($discount): array => [$discount->code.' | '.$discount->name => (string) $discount->id]
@@ -67,7 +65,7 @@ class PurchaseOrderWorkbook
             ? ['مقاسات غير معروفة' => 'unknown', 'مقاسات معروفة' => 'known', 'قياسي' => 'standard']
             : ['Unknown sizes' => 'unknown', 'Known sizes' => 'known', 'Standard' => 'standard'];
         $lists = ['suppliers' => $suppliers, 'locations' => $locations, 'receiving_modes' => $modes, 'discounts' => $discounts, 'taxes' => $taxes,
-            'products' => $productOptions, 'product_variant_range_names' => $variantRangeNames, ...$variantLists];
+            'products' => $productOptions, ...$variantLists];
         $sheets = self::SHEETS[$locale];
         $header = (new Style)->setFontBold()->setFontColor('FFFFFF')->setBackgroundColor('008C74')->setShouldWrapText();
         $writer = new Writer;
@@ -79,6 +77,10 @@ class PurchaseOrderWorkbook
                 $sheet->setColumnWidth($width, $index + 1);
             }
             $writer->addRow($this->row($this->labels(self::HEADERS, $locale), $header));
+            $maximumOrders = (int) config('purchase-order-excel.max_orders');
+            for ($row = 1; $row <= $maximumOrders; $row++) {
+                $writer->addRow($this->row(['PO-'.str_pad((string) $row, 3, '0', STR_PAD_LEFT)]));
+            }
             $sheet = $writer->addNewSheetAndMakeItCurrent();
             $sheet->setName($sheets['items'])->setSheetView((new SheetView)->setFreezeRow(2)->setRightToLeft($locale === 'ar'));
             foreach ([18, 34, 22, 42, 14, 16, 30, 42, 42] as $index => $width) {
@@ -266,6 +268,12 @@ class PurchaseOrderWorkbook
             throw new \RuntimeException('Cannot open purchase-order export workbook.');
         }
         try {
+            $numericStyle = $this->decorateStyles($zip)['numeric'];
+            $numericColumns = [
+                1 => [7, 8, 9, 10],
+                2 => [5, 6, 7, 8, 9],
+                4 => [4],
+            ];
             for ($sheetNumber = 1; $sheetNumber <= 4; $sheetNumber++) {
                 $part = 'xl/worksheets/sheet'.$sheetNumber.'.xml';
                 $sheet = new DOMDocument;
@@ -284,6 +292,12 @@ class PurchaseOrderWorkbook
                 $lastColumnIndex = $columns->length > 0
                     ? (int) $columns->item($columns->length - 1)?->getAttribute('max')
                     : 1;
+                foreach ($columns as $column) {
+                    $columnRange = range((int) $column->getAttribute('min'), (int) $column->getAttribute('max'));
+                    if (array_intersect($columnRange, $numericColumns[$sheetNumber] ?? []) !== []) {
+                        $column->setAttribute('style', (string) $numericStyle);
+                    }
+                }
                 $lastColumn = $this->columnName(max(1, $lastColumnIndex));
                 $filter = $sheet->createElementNS($sheet->documentElement->namespaceURI, 'autoFilter');
                 $filter->setAttribute('ref', 'A1:'.$lastColumn.max(1, $lastRow));
@@ -310,17 +324,32 @@ class PurchaseOrderWorkbook
                 $node->setAttribute('name', 'PO_'.$name);
                 $names->appendChild($node);
             }
-            $productsColumn = $this->columnName(array_search('products', array_keys($lists), true) + 1);
-            $rangesColumn = $this->columnName(array_search('product_variant_range_names', array_keys($lists), true) + 1);
-            $map = $book->createElementNS($namespace, 'definedName', "'".self::SHEETS[$locale]['references']."'!$".$productsColumn.'$2:$'.$rangesColumn.'$'.max(2, count($lists['products']) + 1));
-            $map->setAttribute('name', 'PO_ProductVariantMap');
-            $names->appendChild($map);
+            $variantMatrixStart = $this->columnName(array_search('empty_variants', array_keys($lists), true) + 1);
+            $variantMatrixEnd = $this->columnName(count($lists));
+            $variantMatrixEndRow = max(2, max(array_map('count', $lists)) + 1);
+            $variantMatrix = $book->createElementNS($namespace, 'definedName', "'".self::SHEETS[$locale]['references']."'!$".$variantMatrixStart.'$2:$'.$variantMatrixEnd.'$'.$variantMatrixEndRow);
+            $variantMatrix->setAttribute('name', 'PO_ProductVariants');
+            $names->appendChild($variantMatrix);
+            $knownMode = $locale === 'ar' ? 'مقاسات معروفة' : 'Known sizes';
+            $variantFormula = 'IF($B2="",PO_empty_variants,IF($C2="'.$knownMode.'",OFFSET(PO_ProductVariants,0,MATCH($B2,PO_products,0),MAX(1,COUNTA(INDEX(PO_ProductVariants,0,MATCH($B2,PO_products,0)+1))),1),PO_empty_variants))';
             $references = $book->createElementNS($namespace, 'definedName', 'OFFSET('.$this->quotedSheet(self::SHEETS[$locale]['orders']).'!$A$2,0,0,MAX(1,COUNTA('.$this->quotedSheet(self::SHEETS[$locale]['orders']).'!$A$2:$A$'.(config('purchase-order-excel.max_orders') + 1).')),1)');
             $references->setAttribute('name', 'PO_ImportReferences');
             $names->appendChild($references);
-            $book->documentElement->appendChild($names);
+            $calculation = $book->getElementsByTagNameNS($namespace, 'calcPr')->item(0);
+            if ($calculation instanceof \DOMElement) {
+                $book->documentElement->insertBefore($names, $calculation);
+            } else {
+                $book->documentElement->appendChild($names);
+                $calculation = $book->createElementNS($namespace, 'calcPr');
+                $book->documentElement->appendChild($calculation);
+            }
+            $calculation->setAttribute('calcMode', 'auto');
+            $calculation->setAttribute('fullCalcOnLoad', '1');
+            $calculation->setAttribute('forceFullCalc', '1');
             $zip->addFromString('xl/workbook.xml', $book->saveXML());
-            $dateStyle = $this->decorateStyles($zip);
+            $styles = $this->decorateStyles($zip);
+            $dateStyle = $styles['date'];
+            $numericStyle = $styles['numeric'];
             $validationSets = [
                 1 => [
                     ['column' => 'B', 'type' => 'list', 'formula' => 'PO_suppliers'],
@@ -332,7 +361,7 @@ class PurchaseOrderWorkbook
                     ['column' => 'A', 'type' => 'list', 'formula' => 'PO_ImportReferences'],
                     ['column' => 'B', 'type' => 'list', 'formula' => 'PO_products'],
                     ['column' => 'C', 'type' => 'list', 'formula' => 'PO_receiving_modes'],
-                    ['column' => 'D', 'type' => 'list', 'formula' => 'INDIRECT(IFERROR(VLOOKUP($B2,PO_ProductVariantMap,2,FALSE),"PO_empty_variants"))'],
+                    ['column' => 'D', 'type' => 'list', 'formula' => $variantFormula],
                     ['column' => 'E', 'type' => 'decimal', 'operator' => 'greaterThan', 'formula' => '0', 'allowBlank' => '0'],
                     ['column' => 'F', 'type' => 'decimal', 'operator' => 'greaterThanOrEqual', 'formula' => '0', 'allowBlank' => '0'],
                     ['column' => 'G', 'type' => 'list', 'formula' => 'PO_discounts'],
@@ -374,6 +403,15 @@ class PurchaseOrderWorkbook
                             }
                         }
                     }
+                } elseif ($sheetNumber === 2) {
+                    $columns = $xpath->query('//*[local-name()="cols"]')->item(0);
+                    if ($columns instanceof \DOMElement) {
+                        foreach ($columns->getElementsByTagNameNS('*', 'col') as $column) {
+                            if (array_intersect(range((int) $column->getAttribute('min'), (int) $column->getAttribute('max')), [5, 6]) !== []) {
+                                $column->setAttribute('style', (string) $numericStyle);
+                            }
+                        }
+                    }
                 } else {
                     $conditional = $sheet->createElementNS($sheet->documentElement->namespaceURI, 'conditionalFormatting');
                     $conditional->setAttribute('sqref', 'D2:D'.(config('purchase-order-excel.max_items') + 1));
@@ -395,7 +433,8 @@ class PurchaseOrderWorkbook
         }
     }
 
-    private function decorateStyles(ZipArchive $zip): int
+    /** @return array{date: int, numeric: int} */
+    private function decorateStyles(ZipArchive $zip): array
     {
         $styles = new DOMDocument;
         $styles->loadXML($zip->getFromName('xl/styles.xml'), LIBXML_NONET);
@@ -405,18 +444,29 @@ class PurchaseOrderWorkbook
             $formats = $styles->createElementNS($namespace, 'numFmts');
             $styles->documentElement->insertBefore($formats, $styles->documentElement->firstChild);
         }
-        $format = $styles->createElementNS($namespace, 'numFmt');
-        $format->setAttribute('numFmtId', '166');
-        $format->setAttribute('formatCode', 'dd/mm/yyyy');
-        $formats->appendChild($format);
+        $formatId = 166;
+        foreach ($formats->getElementsByTagNameNS($namespace, 'numFmt') as $existingFormat) {
+            $formatId = max($formatId, (int) $existingFormat->getAttribute('numFmtId') + 1);
+        }
+        foreach ([
+            [$formatId, 'dd/mm/yyyy'],
+            [$formatId + 1, '#,##0.################'],
+        ] as [$id, $code]) {
+            $format = $styles->createElementNS($namespace, 'numFmt');
+            $format->setAttribute('numFmtId', (string) $id);
+            $format->setAttribute('formatCode', $code);
+            $formats->appendChild($format);
+        }
         $formats->setAttribute('count', (string) $formats->getElementsByTagNameNS($namespace, 'numFmt')->length);
         $cellFormats = $styles->getElementsByTagNameNS($namespace, 'cellXfs')->item(0);
         $styleId = $cellFormats->getElementsByTagNameNS($namespace, 'xf')->length;
-        $xf = $styles->createElementNS($namespace, 'xf');
-        foreach (['numFmtId' => '166', 'fontId' => '0', 'fillId' => '0', 'borderId' => '0', 'xfId' => '0', 'applyNumberFormat' => '1'] as $name => $value) {
-            $xf->setAttribute($name, $value);
+        foreach ([$formatId, $formatId + 1] as $index => $numberFormatId) {
+            $xf = $styles->createElementNS($namespace, 'xf');
+            foreach (['numFmtId' => (string) $numberFormatId, 'fontId' => '0', 'fillId' => '0', 'borderId' => '0', 'xfId' => '0', 'applyNumberFormat' => '1'] as $name => $value) {
+                $xf->setAttribute($name, $value);
+            }
+            $cellFormats->appendChild($xf);
         }
-        $cellFormats->appendChild($xf);
         $cellFormats->setAttribute('count', (string) $cellFormats->getElementsByTagNameNS($namespace, 'xf')->length);
         $dxfs = $styles->getElementsByTagNameNS($namespace, 'dxfs')->item(0);
         if (! $dxfs instanceof \DOMElement) {
@@ -436,7 +486,7 @@ class PurchaseOrderWorkbook
         $dxfs->setAttribute('count', (string) $dxfs->getElementsByTagNameNS($namespace, 'dxf')->length);
         $zip->addFromString('xl/styles.xml', $styles->saveXML());
 
-        return $styleId;
+        return ['date' => $styleId, 'numeric' => $styleId + 1];
     }
 
     private function columnName(int $index): string

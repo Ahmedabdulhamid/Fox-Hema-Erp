@@ -290,7 +290,7 @@ class StockIssueValuationService
             $root = $parent;
         }
         $receipt = $root->stockMovement->purchaseReceiptItem?->purchaseReceipt;
-        if ($root->initial_value !== null || $receipt === null || $receipt->status !== 'posted' || $receipt->posted_at === null
+        if ($receipt === null || $receipt->status !== 'posted' || $receipt->posted_at === null
             || ! $layer->received_at->equalTo($receipt->posted_at)
             || $root->stockMovement->inventoryCostEntry?->method !== 'fifo') {
             $this->invalid('FIFO receipt provenance requires reconciliation before delivery posting.');

@@ -2,8 +2,6 @@
 
 namespace App\Models;
 
-use Brick\Math\BigDecimal;
-
 class MoneyFormatter
 {
     /** Presentation only; never pass formatted values to calculations or inputs. */
@@ -18,13 +16,7 @@ class MoneyFormatter
             return "\u{2014}";
         }
 
-        $formatted = QuantityFormatter::format((string) BigDecimal::of($value));
-        if (! str_contains($formatted, '.')) {
-            return $formatted;
-        }
-        [$integer, $fraction] = explode('.', $formatted, 2);
-
-        return $integer.'.'.str_pad($fraction, 2, '0');
+        return QuantityFormatter::format($value);
     }
 
     /** Unit prices and valuation costs retain financially significant sub-cent precision. */

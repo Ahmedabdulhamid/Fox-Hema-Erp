@@ -17,7 +17,12 @@ foreach (['APP_ENV' => 'testing', 'DB_CONNECTION' => 'mysql', 'DB_HOST' => $host
     putenv($key.'='.$value);
     $_ENV[$key] = $_SERVER[$key] = $value;
 }
-$pdo = new PDO('mysql:host='.$host.';port='.$port, getenv('DB_USERNAME'), getenv('DB_PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$username = getenv('INVENTORY_TEST_MYSQL_USER');
+$password = getenv('INVENTORY_TEST_MYSQL_PASSWORD');
+if (! is_string($username) || $username === '' || $username === 'root') {
+    throw new LogicException('Inventory tests require a dedicated isolated MariaDB account, not root.');
+}
+$pdo = new PDO('mysql:host='.$host.';port='.$port, $username, is_string($password) ? $password : '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $quote = chr(96);
 $pdo->exec('CREATE DATABASE '.$quote.$database.$quote.' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
 register_shutdown_function(static function () use ($pdo, $database, $quote): void {

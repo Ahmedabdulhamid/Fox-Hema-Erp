@@ -50,7 +50,7 @@ class SalesInvoiceService
             }
             $lines = $this->prepare($order, $input['items']);
             $invoice = new SalesInvoice($input['header'] + $this->calculator->totals($lines) + [
-                'invoice_number' => app(DocumentNumberService::class)->allocate((int) $order->location_id, 'INV', $submissionId),
+                'invoice_number' => app(DocumentNumberService::class)->allocateGlobal((int) $order->location_id, 'INV', $submissionId),
                 'sales_order_id' => $order->id, 'location_id' => $order->location_id,
                 'customer_name' => $order->customer_name, 'customer_phone' => $order->customer_phone,
                 'currency' => 'EGP', 'status' => 'draft', 'created_by' => $actor->id,

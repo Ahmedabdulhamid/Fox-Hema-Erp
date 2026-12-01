@@ -25,6 +25,9 @@ class ReadModelCache
 {
     private bool $unavailable = false;
 
+    /** @var array<string, true> */
+    private array $pendingInvalidations = [];
+
     /**
      * Presentation arrays only; callers must authorize each access before reaching this method.
      * No transaction, model graph, authorization decision, or authoritative financial value is cached.
@@ -130,7 +133,13 @@ class ReadModelCache
         }
         $connection ??= DB::connection();
         if ($connection->transactionLevel() > 0) {
-            $connection->afterCommit(function () use ($group, $connection): void {
+            $callbackKey = spl_object_id($connection).':'.$group;
+            if (isset($this->pendingInvalidations[$callbackKey])) {
+                return;
+            }
+            $this->pendingInvalidations[$callbackKey] = true;
+            $connection->afterCommit(function () use ($group, $connection, $callbackKey): void {
+                unset($this->pendingInvalidations[$callbackKey]);
                 $this->invalidate($group, $connection);
             });
 
@@ -138,6 +147,16 @@ class ReadModelCache
         }
 
         $this->invalidate($group, $connection);
+    }
+
+    public function discardPendingInvalidations(Connection $connection): void
+    {
+        $prefix = spl_object_id($connection).':';
+        foreach (array_keys($this->pendingInvalidations) as $callbackKey) {
+            if (str_starts_with($callbackKey, $prefix)) {
+                unset($this->pendingInvalidations[$callbackKey]);
+            }
+        }
     }
 
     public function invalidate(string $group, ?Connection $connection = null): void

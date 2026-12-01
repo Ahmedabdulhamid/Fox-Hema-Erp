@@ -20,6 +20,23 @@ class PosOfflineSaleSyncService
     public function synchronize(User $actor, PosDevice $device, array $envelope): array
     {
         Validator::make($envelope, [
+            'scope' => ['required', 'array:branch_id,device_id,session_id,cashier_id'],
+            'scope.branch_id' => ['required', 'integer', 'min:1'],
+            'scope.device_id' => ['required', 'integer', 'min:1'],
+            'scope.session_id' => ['required', 'integer', 'min:1'],
+            'scope.cashier_id' => ['required', 'integer', 'min:1'],
+        ])->validate();
+        abort_unless((int) $envelope['scope']['device_id'] === (int) $device->id
+            && (int) $envelope['scope']['cashier_id'] === (int) $actor->id, 403);
+        $preSession = PosSession::query()
+            ->whereKey((int) $envelope['scope']['session_id'])
+            ->where('pos_device_id', $device->id)
+            ->where('location_id', (int) $envelope['scope']['branch_id'])
+            ->where('opened_by', $actor->id)
+            ->first();
+        abort_if($preSession === null, 403);
+
+        Validator::make($envelope, [
             'acknowledgement_only' => ['sometimes', 'boolean'],
             'client_occurred_at' => ['sometimes', 'date'],
             'client_transaction_id' => ['required', 'uuid', 'lowercase'],

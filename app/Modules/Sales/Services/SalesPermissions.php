@@ -44,6 +44,8 @@ class SalesPermissions
 
     public const RETURNS_APPROVE = 'sales.returns.approve';
 
+    public const RETURNS_APPROVE_OWN = 'sales.returns.approve_own';
+
     public const RETURNS_CANCEL = 'sales.returns.cancel';
 
     public const RETURNS_POST = 'sales.returns.post';
@@ -63,7 +65,7 @@ class SalesPermissions
         return [self::VIEW, self::CREATE, self::UPDATE, self::CONFIRM, self::CANCEL,
             self::DELIVERIES_VIEW, self::DELIVERIES_CREATE, self::DELIVERIES_UPDATE, self::DELIVERIES_CANCEL, self::DELIVERIES_POST,
             self::INVOICES_VIEW, self::INVOICES_CREATE, self::INVOICES_UPDATE, self::INVOICES_POST, self::INVOICES_CANCEL, self::INVOICES_DOWNLOAD,
-            self::RETURNS_VIEW, self::RETURNS_CREATE, self::RETURNS_UPDATE, self::RETURNS_APPROVE, self::RETURNS_CANCEL, self::RETURNS_POST,
+            self::RETURNS_VIEW, self::RETURNS_CREATE, self::RETURNS_UPDATE, self::RETURNS_APPROVE, self::RETURNS_APPROVE_OWN, self::RETURNS_CANCEL, self::RETURNS_POST,
             self::CREDITS_VIEW, self::CREDITS_CREATE, self::CREDITS_UPDATE, self::CREDITS_POST, self::CREDITS_DOWNLOAD];
     }
 }

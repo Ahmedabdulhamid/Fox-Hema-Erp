@@ -8,9 +8,11 @@ use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\LocationContext;
+use App\Modules\AccessManagement\Services\ModuleRegistry;
 use App\Modules\Discounts\Models\Discount;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\POS\Models\PosDevice;
+use App\Modules\POS\Services\StockExplorerService;
 use App\Modules\Products\Filament\Resources\Products\ProductResource;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Category;
@@ -101,6 +103,44 @@ class ReadModelCacheTest extends TestCase
         $this->assertSame(4, $reads);
     }
 
+    public function test_catalog_invalidations_are_coalesced_per_committed_import_transaction(): void
+    {
+        $cache = app(ReadModelCache::class);
+        $cache->remember('catalog', ['before-import'], fn (): array => ['product_count' => 0]);
+        $versionPrefix = config('read_cache.prefix').':durable-version:';
+        $capturing = false;
+        $versionWrites = 0;
+
+        DB::listen(static function (QueryExecuted $event) use (&$capturing, &$versionWrites, $versionPrefix): void {
+            if (! $capturing || ! str_contains(strtolower($event->sql), 'cache')) {
+                return;
+            }
+            foreach ($event->bindings as $binding) {
+                if (is_string($binding) && str_starts_with($binding, $versionPrefix)) {
+                    $versionWrites++;
+
+                    return;
+                }
+            }
+        });
+
+        $capturing = true;
+        try {
+            DB::transaction(function (): void {
+                $product = Product::factory()->create();
+                ProductVariant::factory()->create(['product_id' => $product->id]);
+            });
+        } finally {
+            $capturing = false;
+        }
+
+        $this->assertSame(1, $versionWrites);
+        $this->assertSame(
+            ['product_count' => 1],
+            $cache->remember('catalog', ['before-import'], fn (): array => ['product_count' => 1]),
+        );
+    }
+
     public function test_supplier_tax_discount_and_variant_changes_invalidate_their_display_names(): void
     {
         foreach ([
@@ -170,6 +210,80 @@ class ReadModelCacheTest extends TestCase
         $this->assertSame(['name' => 'Committed POS update'], $cache->remember('pos', [$device->id], $read));
         $device->delete();
         $this->assertSame(['name' => null], $cache->remember('pos', [$device->id], $read));
+    }
+
+    public function test_stock_explorer_filter_options_use_redis_and_invalidate_after_catalog_changes(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        app(ModuleRegistry::class)->register();
+        Module::where('code', 'pos')->update(['is_active' => true]);
+        $actor = $this->provisionTestSuperAdmin();
+        $actor->forceFill(['must_change_password' => false])->save();
+        $this->actingAs($actor);
+        $branch = Location::create(['name' => 'Redis stock explorer branch', 'type' => 'branch', 'is_active' => true]);
+        setPermissionsTeamId($branch->id);
+        app(LocationContext::class)->setFor($actor, $branch->id);
+        $brand = Brand::factory()->create(['is_active' => true]);
+
+        config([
+            'read_cache.enabled' => true,
+            'read_cache.store' => 'redis',
+            'read_cache.prefix' => 'erp:test:'.getmypid().':'.bin2hex(random_bytes(8)),
+        ]);
+        app()->forgetInstance(ReadModelCache::class);
+        app('redis')->enableEvents();
+        app('redis')->connection('cache')->setEventDispatcher(app('events'));
+
+        $capturing = false;
+        $queries = [];
+        $redisCommands = [];
+        DB::listen(static function (QueryExecuted $event) use (&$capturing, &$queries): void {
+            if ($capturing) {
+                $queries[] = strtolower($event->sql);
+            }
+        });
+        Event::listen(CommandExecuted::class, static function (CommandExecuted $event) use (&$capturing, &$redisCommands): void {
+            if ($capturing) {
+                $redisCommands[] = strtolower($event->command);
+            }
+        });
+        $read = fn (): array => app(StockExplorerService::class)->filterOptions($actor, (int) $branch->id);
+        $measure = function (string $phase) use (&$capturing, &$queries, &$redisCommands, $read): array {
+            $queries = [];
+            $redisCommands = [];
+            $capturing = true;
+            $startedAt = hrtime(true);
+            try {
+                $result = $read();
+            } finally {
+                $capturing = false;
+            }
+
+            $metadataQueries = array_filter($queries, fn (string $query): bool => preg_match('/\bfrom\s+[`"]?(brands|categories|sizes|colors)\b/', $query) === 1);
+            $metrics = [
+                'phase' => $phase,
+                'queries' => count($queries),
+                'metadata_queries' => count($metadataQueries),
+                'redis_gets' => count(array_filter($redisCommands, fn (string $command): bool => $command === 'get')),
+                'duration_ms' => round((hrtime(true) - $startedAt) / 1_000_000, 2),
+            ];
+            fwrite(STDOUT, 'POS_STOCK_EXPLORER_CACHE '.json_encode($metrics, JSON_THROW_ON_ERROR).PHP_EOL);
+
+            return ['result' => $result, 'metrics' => $metrics, 'commands' => $redisCommands];
+        };
+
+        $cold = $measure('cold');
+        $warm = $measure('warm');
+        $this->assertSame($cold['result'], $warm['result']);
+        $this->assertSame(4, $cold['metrics']['metadata_queries']);
+        $this->assertSame(0, $warm['metrics']['metadata_queries']);
+        $this->assertGreaterThan(0, $cold['metrics']['redis_gets']);
+        $this->assertContains('get', $warm['commands']);
+
+        $brand->update(['name' => 'Redis invalidated brand '.bin2hex(random_bytes(5))]);
+        $invalidated = $measure('after-invalidation');
+        $this->assertSame($brand->name, collect($invalidated['result']['brands'])->firstWhere('id', $brand->id)['name']);
+        $this->assertSame(4, $invalidated['metrics']['metadata_queries']);
     }
 
     public function test_cache_keys_isolate_users_branches_filters_dates_and_query_bindings(): void

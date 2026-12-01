@@ -28,7 +28,7 @@ use Illuminate\Validation\ValidationException;
 
 class PosTerminalCatalog
 {
-    private const PER_PAGE = 8;
+    private const PER_PAGE = 24;
 
     private const OFFLINE_PER_PAGE = 50;
 
@@ -268,11 +268,13 @@ class PosTerminalCatalog
             ->whereKey(array_keys($normalized))
             ->with([
                 'product:id,brand_id,category_id,name,status,is_active,has_fixed_selling_price,sale_price,default_sku',
-                'product.images' => fn ($query) => $query->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order'),
+                'product.images' => fn ($query) => $query->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
                 'size:id,name',
                 'color:id,name',
-                'images' => fn ($query) => $query->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order'),
-                'stockBalances' => fn ($query) => $query->where('location_id', $locationId),
+                'images' => fn ($query) => $query->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
+                'stockBalances' => fn ($query) => $query
+                    ->select(['id', 'variant_id', 'location_id', 'quantity_available'])
+                    ->where('location_id', $locationId),
             ])
             ->orderBy('id')
             ->get()
@@ -441,20 +443,30 @@ class PosTerminalCatalog
             ->with([
                 'brand:id,name,icon',
                 'category:id,name',
-                'images' => fn ($images) => $images->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order'),
+                'images' => fn ($images) => $images->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
                 'variants' => function (Relation $variants) use ($availability, $locationId): void {
                     $availability($variants);
                     $variants->with([
                         'size:id,name',
                         'color:id,name,hex_code',
-                        'images' => fn ($images) => $images->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order'),
-                        'stockBalances' => fn ($stock) => $stock->where('location_id', $locationId),
+                        'images' => fn ($images) => $images->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
+                        'stockBalances' => fn ($stock) => $stock
+                            ->select(['id', 'variant_id', 'location_id', 'quantity_available'])
+                            ->where('location_id', $locationId),
                     ])->orderBy('id');
                 },
             ])
             ->orderBy('products.name')
             ->orderBy('products.id');
-        $paginator = $query->paginate($perPage, ['products.*'], 'page', $page);
+        $paginator = $query->paginate($perPage, [
+            'products.id',
+            'products.brand_id',
+            'products.category_id',
+            'products.name',
+            'products.default_sku',
+            'products.has_fixed_selling_price',
+            'products.sale_price',
+        ], 'page', $page);
         $discountsByProduct = $this->eligibleDiscounts($paginator->getCollection()->modelKeys());
         $variantModelsById = [];
         $items = $paginator->getCollection()->map(function (Product $product) use ($discountsByProduct, &$variantModelsById, $includeVariantModels): array {

@@ -261,6 +261,7 @@ return [
         ],
         'returns' => [
             'approve' => 'Approve Sales Returns',
+            'approve_own' => 'Approve Own Sales Returns',
             'cancel' => 'Cancel Sales Returns',
             'create' => 'Create Sales Returns',
             'post' => 'Post Sales Returns',

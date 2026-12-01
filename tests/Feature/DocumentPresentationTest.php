@@ -330,7 +330,7 @@ class DocumentPresentationTest extends TestCase
     {
         $delivery = $this->documentDelivery();
         $this->partialMock(DocumentNumberService::class,
-            fn ($mock) => $mock->shouldReceive('allocate')->with($this->documentBranch->id, 'INV', \Mockery::type('string'))->once()->andReturn('INV-2026-000123'));
+            fn ($mock) => $mock->shouldReceive('allocateGlobal')->with($this->documentBranch->id, 'INV', \Mockery::type('string'))->once()->andReturn('INV-2026-000123'));
         $service = app(SalesInvoiceService::class);
         $invoice = $service->create($this->documentActor, ['sales_order_id' => $delivery->salesOrder->uuid, 'invoice_date' => today()->toDateString(),
             'items' => [['sales_delivery_item_id' => $delivery->items()->first()->uuid, 'quantity' => '2']]], (string) Str::uuid7());
