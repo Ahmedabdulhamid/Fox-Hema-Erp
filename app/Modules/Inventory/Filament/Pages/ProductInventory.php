@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Filament\Pages;
 
+use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
 use App\Modules\Inventory\Models\StockMovement;
@@ -175,17 +176,17 @@ class ProductInventory extends Page
                 Hidden::make('uuid')->required(),
                 Text::make(fn (): string => $this->selectedVariant()->displayName().' · '.$this->selectedVariant()->location_name),
                 TextInput::make('observed_on_hand')->label(__('Current on hand'))->disabled()->dehydrated()
-                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
+                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
                 TextInput::make('observed_reserved')->label(__('Current reserved'))->disabled()->dehydrated()
-                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
+                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
                 Text::make(fn (): string => __('Current available').': '.QuantityFormatter::format($this->selectedVariant()->quantity_available)),
-                TextInput::make('physical_quantity')->label(__('New physical quantity'))->required()
-                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
-                    ->regex('/^\d{1,14}(?:\.\d{1,4})?$/D')->live(debounce: 300),
+                TextInput::make('physical_quantity')->label(__('New physical quantity'))->required()->type('number')->step('1')->integer()->minValue(0)->inputMode('numeric')
+                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(debounce: 300),
                 Text::make(function (Get $get): string {
                     $physical = (string) $get('physical_quantity');
 
-                    return __('Difference').': '.(preg_match('/^\d{1,14}(?:\.\d{1,4})?$/D', $physical) ? (string) BigDecimal::of($physical)->minus($get('observed_on_hand') ?? '0') : '—');
+                    return __('Difference').': '.(preg_match('/^\d{1,14}(?:\.\d{1,4})?$/D', $physical)
+                        ? QuantityFormatter::format((string) BigDecimal::of($physical)->minus($get('observed_on_hand') ?? '0')) : '—');
                 }),
                 TextInput::make('reason')->label(__('Reason'))->required()->maxLength(255),
                 Textarea::make('notes')->label(__('Notes'))->maxLength(8000),
@@ -209,8 +210,8 @@ class ProductInventory extends Page
             })
             ->schema([
                 TextInput::make('threshold')->label(__('Reorder threshold'))->helperText(__('Leave empty to disable low-stock alerts for this variant and location.'))
-                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
-                    ->regex('/^\d{1,14}(?:\.\d{1,4})?$/D'),
+                    ->type('number')->step('1')->integer()->minValue(0)->inputMode('numeric')
+                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
                 TextInput::make('days')->label(__('Dead stock period (days)'))->required()->integer()->minValue(1)->maxValue(3650),
             ])->action(function (array $data): void {
                 $v = $this->selectedVariant();

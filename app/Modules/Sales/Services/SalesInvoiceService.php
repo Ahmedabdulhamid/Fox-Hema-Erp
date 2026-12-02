@@ -8,6 +8,8 @@ use App\Modules\AccessManagement\Services\AuditLogger;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Reporting\Services\SalesProjection;
 use App\Modules\Sales\Models\SalesDeliveryItem;
@@ -26,17 +28,17 @@ class SalesInvoiceService
 {
     public function __construct(private readonly SalesAccess $access, private readonly PurchaseOrderCalculator $calculator) {}
 
-    public function create(User $actor, array $data, string $submissionId): SalesInvoice
+    public function create(User $actor, array $data, string $submissionId, ?PosContext $posContext = null): SalesInvoice
     {
         Validator::make(['submission_id' => $submissionId], ['submission_id' => 'required|uuid'])->validate();
 
-        return DB::transaction(function () use ($actor, $data, $submissionId): SalesInvoice {
+        return DB::transaction(function () use ($actor, $data, $submissionId, $posContext): SalesInvoice {
             ModuleRegistryLock::acquire();
             $data = DocumentSelectors::normalizeInput($data);
             Validator::make($data, ['sales_order_id' => 'required|integer|min:1'])->validate();
             $order = SalesOrder::whereKey($data['sales_order_id'])->lockForUpdate()->firstOrFail();
             app(SalesDocumentLocks::class)->acquire($order);
-            $this->authorize($actor, SalesPermissions::INVOICES_CREATE, $order);
+            $this->authorize($actor, SalesPermissions::INVOICES_CREATE, $order, $posContext);
             $input = $this->validateInput($order, $data);
             $hash = hash('sha256', json_encode($input, JSON_THROW_ON_ERROR));
             $existing = SalesInvoice::where('uuid', strtolower($submissionId))->lockForUpdate()->first();
@@ -85,10 +87,10 @@ class SalesInvoiceService
         }, 3);
     }
 
-    public function post(User $actor, SalesInvoice $invoice, string $revision): SalesInvoice
+    public function post(User $actor, SalesInvoice $invoice, string $revision, ?PosContext $posContext = null): SalesInvoice
     {
-        return DB::transaction(function () use ($actor, $invoice, $revision): SalesInvoice {
-            [$order, $invoice] = $this->lock($actor, $invoice, SalesPermissions::INVOICES_POST);
+        return DB::transaction(function () use ($actor, $invoice, $revision, $posContext): SalesInvoice {
+            [$order, $invoice] = $this->lock($actor, $invoice, SalesPermissions::INVOICES_POST, $posContext);
             if ($invoice->status === 'posted') {
                 $this->verifyPosted($invoice);
                 if (! in_array($revision, [$invoice->posting_revision, $this->revision($invoice)], true)) {
@@ -220,6 +222,7 @@ class SalesInvoiceService
             'notes' => 'nullable|string|max:16000', 'items' => 'required|array|min:1|max:200',
             'items.*' => 'required|array:sales_delivery_item_id,quantity',
             'items.*.sales_delivery_item_id' => 'required|integer|min:1|distinct',
+            'items.*.quantity' => ['required', new WholeQuantity],
         ])->validate();
         $lines = [];
         foreach ($data['items'] as $index => $item) {
@@ -361,12 +364,12 @@ class SalesInvoiceService
         }
     }
 
-    private function lock(User $actor, SalesInvoice $invoice, string $permission): array
+    private function lock(User $actor, SalesInvoice $invoice, string $permission, ?PosContext $posContext = null): array
     {
         ModuleRegistryLock::acquire();
         $order = SalesOrder::whereKey(SalesInvoice::whereKey($invoice->id)->value('sales_order_id'))->lockForUpdate()->firstOrFail();
         app(SalesDocumentLocks::class)->acquire($order);
-        $this->authorize($actor, $permission, $order);
+        $this->authorize($actor, $permission, $order, $posContext);
         $invoice = $order->invoices()->whereKey($invoice->id)->lockForUpdate()->firstOrFail();
         if ((int) $invoice->location_id !== (int) $order->location_id) {
             $this->invalid('Invoice branch must match its order.');
@@ -376,8 +379,14 @@ class SalesInvoiceService
         return [$order, $invoice];
     }
 
-    private function authorize(User $actor, string $permission, SalesOrder $order): void
+    private function authorize(User $actor, string $permission, SalesOrder $order, ?PosContext $posContext = null): void
     {
+        if ($posContext !== null) {
+            abort_unless($order->channel === 'pos' && $order->uuid === $posContext->orderSubmissionId(), 403);
+            $this->access->authorize($actor, $permission, (int) $order->location_id, $posContext);
+
+            return;
+        }
         $this->access->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $order->location_id);
         $this->access->authorize($actor, $permission, (int) $order->location_id);
         abort_unless($order->location()->where('type', 'branch')->where('is_active', true)->sharedLock()->exists(), 403);

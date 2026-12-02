@@ -2,10 +2,12 @@
 
 namespace App\Modules\Sales\Services;
 
+use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Services\SellingPriceResolver;
@@ -46,16 +48,16 @@ class SalesOrderService
                     $this->invalid('location_id', 'POS orders must belong to the terminal branch.');
                 }
             }
-            $this->authorize($actor, SalesPermissions::CREATE);
+            $this->authorize($actor, SalesPermissions::CREATE, posContext: $posContext);
             $existing = SalesOrder::where('uuid', $submissionId)->lockForUpdate()->first();
-            [$header, $lines] = $this->prepare($actor, $data);
+            [$header, $lines] = $this->prepare($actor, $data, $posContext);
             foreach ($data['items'] as $index => $line) {
                 if (! empty($line['id'])) {
                     $this->invalid('items.'.$index.'.id', 'New orders cannot reuse existing line identities.');
                 }
             }
             if ($existing !== null) {
-                $this->authorize($actor, SalesPermissions::CREATE, $existing);
+                $this->authorize($actor, SalesPermissions::CREATE, $existing, $posContext);
                 abort_unless((int) $existing->created_by === (int) $actor->id, 403);
                 $storedHeader = [];
                 foreach ($header as $field => $value) {
@@ -139,7 +141,7 @@ class SalesOrderService
     }
 
     /** Validate saved prices and eligibility without repricing or rewriting the draft. */
-    public function validateForConfirmation(User $actor, SalesOrder $order): array
+    public function validateForConfirmation(User $actor, SalesOrder $order, ?PosContext $posContext = null): array
     {
         $items = $order->items()->with('variant')->orderBy('id')->lockForUpdate()->get();
         $data = Arr::only($order->toArray(), ['location_id', 'customer_name', 'customer_phone', 'notes']);
@@ -149,7 +151,7 @@ class SalesOrderService
             'discount_id' => $item->commercial_snapshot['discount']['id'] ?? null,
             'order_discount_amount' => $item->commercial_snapshot['order_discount_amount'] ?? '0.0000']
             + Arr::only($item->toArray(), ['id', 'variant_id', 'description', 'quantity', 'unit_price', 'discount_amount', 'tax_amount', 'notes']))->all();
-        [, $lines] = $this->prepare($actor, $data);
+        [, $lines] = $this->prepare($actor, $data, $posContext);
         foreach (array_values($lines) as $index => $line) {
             if (SalesPricingSnapshot::normalize($items[$index]->commercial_snapshot) !== SalesPricingSnapshot::normalize($line['commercial_snapshot'])) {
                 $this->invalid('record', 'Configured pricing changed or evidence is missing. Save the draft before confirmation.');
@@ -182,14 +184,19 @@ class SalesOrderService
                 ['id', 'variant_id', 'description', 'quantity', 'unit_price', 'notes']))->all();
     }
 
-    private function authorize(User $actor, string $permission, ?SalesOrder $order = null): void
+    private function authorize(User $actor, string $permission, ?SalesOrder $order = null, ?PosContext $posContext = null): void
     {
+        if ($posContext !== null) {
+            $this->access->authorize($actor, $permission, $order === null ? $posContext->locationId : (int) $order->location_id, $posContext);
+
+            return;
+        }
         $locationId = $order === null ? null : (int) $order->location_id;
         $this->access->authorize($actor, SalesPermissions::VIEW, $locationId);
         $this->access->authorize($actor, $permission, $locationId);
     }
 
-    private function prepare(User $actor, array $data): array
+    private function prepare(User $actor, array $data, ?PosContext $posContext = null): array
     {
         foreach (['status', 'fulfillment_status', 'order_number', 'created_by', 'confirmed_by', 'confirmed_at',
             'uuid', 'channel', 'external_order_id', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount',
@@ -209,12 +216,16 @@ class SalesOrderService
             'items.*.id' => ['nullable', 'integer', 'min:1'],
             'items.*.product_id' => ['required', 'integer', 'min:1'],
             'items.*.variant_id' => ['required', 'integer', 'min:1'],
+            'items.*.quantity' => ['required', new WholeQuantity],
             'items.*.description' => ['nullable', 'string', 'max:255'],
             'items.*.notes' => ['nullable', 'string', 'max:16000'],
         ])->validate();
         $locationId = (int) $validated['location_id'];
-        $this->access->authorize($actor, SalesPermissions::VIEW, $locationId);
-        $branch = $this->access->branches($actor)->whereKey($locationId)->sharedLock()->first();
+        $this->access->authorize($actor, SalesPermissions::VIEW, $locationId, $posContext);
+        $branches = $posContext === null
+            ? $this->access->branches($actor)
+            : Location::query()->where('type', 'branch')->where('is_active', true);
+        $branch = $branches->whereKey($locationId)->sharedLock()->first();
         abort_unless($branch !== null, 403);
         // Shared catalog locks remain compatible with inventory movement/upsert foreign-key reads.
         $variants = ProductVariant::whereKey(array_column($data['items'], 'variant_id'))->orderBy('id')->sharedLock()->get()->keyBy('id');
@@ -236,7 +247,7 @@ class SalesOrderService
                 'notes' => $line['notes'] ?? null] + app(SalesLinePricing::class)->line($variant, $line, 'items.'.$index.'.');
         }
 
-        app(SalesStockAvailability::class)->validate($actor, $branch, $lines, $variants);
+        app(SalesStockAvailability::class)->validate($actor, $branch, $lines, $variants, $posContext);
 
         return [['location_id' => $locationId, 'customer_name' => $validated['customer_name'] ?? null,
             'customer_phone' => $validated['customer_phone'] ?? null, 'ordered_at' => $validated['ordered_at'] ?? null,

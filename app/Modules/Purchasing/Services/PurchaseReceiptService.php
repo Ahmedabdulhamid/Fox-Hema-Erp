@@ -10,6 +10,7 @@ use App\Modules\Inventory\Enums\StockMovementType;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryPostingService;
 use App\Modules\InventoryCosting\Services\ReceiptValuationService;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\PurchaseOrderItem;
 use App\Modules\Purchasing\Models\PurchaseReceipt;
@@ -93,7 +94,8 @@ class PurchaseReceiptService
                 }
             }
             Validator::make($data, ['items' => ['required', 'array', 'min:1', 'max:200'],
-                'items.*.id' => ['required', 'integer', 'distinct'], 'notes' => ['nullable', 'string', 'max:16000'],
+                'items.*.id' => ['required', 'integer', 'distinct'], 'items.*.quantity' => ['required', new WholeQuantity(allowZero: true)],
+                'notes' => ['nullable', 'string', 'max:16000'],
                 'received_at' => ['nullable', 'date', 'before_or_equal:now']])->validate();
             $items = $receipt->items()->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             if ($items->contains(fn (PurchaseReceiptItem $item): bool => $item->stock_movement_id !== null)) {

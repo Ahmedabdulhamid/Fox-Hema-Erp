@@ -5,6 +5,7 @@ namespace App\Modules\Payments\Services;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\POS\Data\PosContext;
 use App\Modules\Treasury\Models\TreasuryAccount;
 use App\Modules\Treasury\Models\TreasuryOperation;
 use App\Modules\Treasury\Services\TreasuryAccess;
@@ -32,11 +33,11 @@ class CustomerTreasury
         };
     }
 
-    public function account(User $actor, int $id, int $location, int $methodId, ?string $reference, bool $posting = false, bool $historicalMethod = false): TreasuryAccount
+    public function account(User $actor, int $id, int $location, int $methodId, ?string $reference, bool $posting = false, bool $historicalMethod = false, ?PosContext $posContext = null): TreasuryAccount
     {
         $method = app(PaymentMethods::class)->resolve($methodId, $reference, $historicalMethod);
         $account = TreasuryAccount::whereKey($id)->lockForUpdate()->firstOrFail();
-        app(TreasuryAccess::class)->operation($actor, $posting ? TreasuryPermissions::POST : TreasuryPermissions::CREATE, $account->location_id);
+        app(TreasuryAccess::class)->operation($actor, $posting ? TreasuryPermissions::POST : TreasuryPermissions::CREATE, $account->location_id, $posContext);
         $accountTypes = $this->compatibleAccountTypes($method);
         if (! $account->is_active || $account->currency !== 'EGP' || (int) $account->location_id !== $location
             || $account->ownership !== 'location' || ! in_array($account->type, $accountTypes, true)) {

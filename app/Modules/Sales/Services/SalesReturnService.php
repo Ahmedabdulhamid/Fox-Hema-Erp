@@ -11,6 +11,7 @@ use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Payments\Models\PaymentRefund;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Sales\Models\SalesDeliveryItem;
 use App\Modules\Sales\Models\SalesOrder;
@@ -302,7 +303,8 @@ class SalesReturnService
             'items.*.invoice_allocations' => 'sometimes|array|max:200',
             'items.*.invoice_allocations.*' => 'required|array:sales_invoice_delivery_match_id,quantity',
             'items.*.invoice_allocations.*.sales_invoice_delivery_match_id' => 'required|integer|min:1',
-            'items.*.invoice_allocations.*.quantity' => 'required',
+            'items.*.quantity' => ['required', new WholeQuantity],
+            'items.*.invoice_allocations.*.quantity' => ['required', new WholeQuantity],
         ])->validate();
         $lines = [];
         foreach ($valid['items'] as $item) {

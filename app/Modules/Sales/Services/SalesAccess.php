@@ -6,17 +6,23 @@ use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\POS\Data\PosContext;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class SalesAccess
 {
-    public function authorize(User $actor, string $permission, ?int $locationId = null): void
+    public function authorize(User $actor, string $permission, ?int $locationId = null, ?PosContext $posContext = null): void
     {
         abort_unless($actor->exists && ! $actor->trashed()
             && RequestAuthorizationFacts::actorIsActive($actor), 403);
         abort_unless(in_array($permission, SalesPermissions::all(), true), 403);
+        if ($posContext !== null) {
+            $this->authorizePosCheckout($actor, $posContext, $permission, $locationId);
+
+            return;
+        }
         app(ModuleAccess::class)->authorize($actor, 'sales', $permission);
         if ($locationId !== null) {
             $requiresActiveLocation = ! in_array($permission, [SalesPermissions::VIEW, SalesPermissions::DELIVERIES_VIEW,
@@ -32,6 +38,32 @@ class SalesAccess
                 && $hasActiveScope
                 && $isAssignedToBranch, 403);
         }
+    }
+
+    public function authorizePosCheckout(User $actor, PosContext $context, string $permission, ?int $locationId): void
+    {
+        abort_unless(in_array($permission, [
+            SalesPermissions::VIEW,
+            SalesPermissions::CREATE,
+            SalesPermissions::CONFIRM,
+            SalesPermissions::DELIVERIES_VIEW,
+            SalesPermissions::DELIVERIES_CREATE,
+            SalesPermissions::DELIVERIES_POST,
+            SalesPermissions::INVOICES_VIEW,
+            SalesPermissions::INVOICES_CREATE,
+            SalesPermissions::INVOICES_POST,
+        ], true) && $locationId !== null && $locationId === $context->locationId, 403);
+        $context->validate($actor);
+        $modules = app(ModuleAccess::class);
+        $viewPermission = match ($permission) {
+            SalesPermissions::DELIVERIES_VIEW, SalesPermissions::DELIVERIES_CREATE, SalesPermissions::DELIVERIES_POST => SalesPermissions::DELIVERIES_VIEW,
+            SalesPermissions::INVOICES_VIEW, SalesPermissions::INVOICES_CREATE, SalesPermissions::INVOICES_POST => SalesPermissions::INVOICES_VIEW,
+            default => SalesPermissions::VIEW,
+        };
+        abort_unless($modules->isActive('sales')
+            && $modules->isPermissionMappedToModule('sales', $viewPermission)
+            && $modules->isPermissionMappedToModule('sales', $permission)
+            && $this->isBranch($locationId, true), 403);
     }
 
     private function isBranch(int $locationId, bool $requireActive): bool

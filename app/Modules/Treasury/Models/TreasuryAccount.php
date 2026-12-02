@@ -32,7 +32,7 @@ class TreasuryAccount extends Model
     public function save(array $options = []): bool
     {
         if ($this->exists && ($this->isDirty('code') || ! TreasuryAccounts::isWriting((int) $this->id))) {
-            throw ValidationException::withMessages(['account' => 'Use Treasury account management; ownership is immutable.']);
+            throw ValidationException::withMessages(['account' => __('treasury.validation.account_management_required')]);
         }
 
         return $this->getConnection()->transaction(fn (): bool => parent::save($options));
@@ -40,7 +40,7 @@ class TreasuryAccount extends Model
 
     public function delete(): ?bool
     {
-        throw ValidationException::withMessages(['account' => 'Deactivate Treasury accounts instead of deleting them.']);
+        throw ValidationException::withMessages(['account' => __('treasury.validation.account_deactivate_instead')]);
     }
 
     public function entries(): HasMany

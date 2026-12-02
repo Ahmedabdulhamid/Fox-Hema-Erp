@@ -338,6 +338,9 @@ class SupplierFinancialOverviewTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->actingAs($this->actor);
         $bill = $this->bill();
+        Livewire::test(ViewVendorBill::class, ['record' => $bill->uuid])
+            ->mountAction('settleBill')
+            ->assertActionMounted('settleBill');
         $keys = ['operation_key' => (string) Str::uuid7(), 'allocation_key' => (string) Str::uuid7()];
         Livewire::test(ViewVendorBill::class, ['record' => $bill->uuid])->callAction('settleBill', $this->paymentData('10000') + $keys)->assertHasNoActionErrors();
         $this->assertSame('0.0000', $this->report()['totals']['gross_open_invoices']);

@@ -16,6 +16,7 @@ use App\Modules\InventoryCosting\Models\InventoryCostEntry;
 use App\Modules\InventoryCosting\Models\InventoryCostState;
 use App\Modules\InventoryCosting\Models\InventoryStandardCost;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
+use App\Modules\POS\Data\PosContext;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Sales\Models\SalesDelivery;
 use App\Modules\Sales\Models\SalesDeliveryItem;
@@ -50,13 +51,18 @@ class StockIssueValuationService
      * @param  list<SalesDeliveryItem>  $items  Sorted by variant then item ID.
      * @return list<StockMovement>
      */
-    public function post(SalesDelivery $delivery, array $items, User $actor, CarbonInterface $postedAt, callable $consume): array
+    public function post(SalesDelivery $delivery, array $items, User $actor, CarbonInterface $postedAt, callable $consume, ?PosContext $posContext = null): array
     {
         if (DB::transactionLevel() === 0 || $delivery->status !== 'draft' || $this->authorizedCommands !== []) {
             throw new \LogicException('Issue valuation requires the Sales delivery transaction.');
         }
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::DELIVERIES_VIEW, (int) $delivery->location_id);
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::DELIVERIES_POST, (int) $delivery->location_id);
+        if ($posContext !== null) {
+            $order = $delivery->salesOrder()->lockForUpdate()->firstOrFail();
+            abort_unless($order->channel === 'pos' && $order->uuid === $posContext->orderSubmissionId()
+                && (int) $order->location_id === $posContext->locationId, 403);
+        }
+        app(SalesAccess::class)->authorize($actor, SalesPermissions::DELIVERIES_VIEW, (int) $delivery->location_id, $posContext);
+        app(SalesAccess::class)->authorize($actor, SalesPermissions::DELIVERIES_POST, (int) $delivery->location_id, $posContext);
         abort_unless(app(ModuleAccess::class)->isActive('inventory_costing'), 403);
         $calculator = app(PurchaseOrderCalculator::class);
         $states = [];
@@ -178,7 +184,7 @@ class StockIssueValuationService
             $this->authorizedCommands[spl_object_id($command)] = $command;
         }
         try {
-            $movements = app(InventoryPostingService::class)->postMany($commands, $actor);
+            $movements = app(InventoryPostingService::class)->postMany($commands, $actor, $posContext);
         } finally {
             $this->authorizedCommands = [];
             $this->actorId = null;

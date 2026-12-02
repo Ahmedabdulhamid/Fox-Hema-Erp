@@ -9,6 +9,8 @@ use Illuminate\Translation\PotentiallyTranslatedString;
 
 class WholeQuantity implements ValidationRule
 {
+    public function __construct(private bool $allowZero = false) {}
+
     /**
      * Run the validation rule.
      *
@@ -19,7 +21,7 @@ class WholeQuantity implements ValidationRule
         $text = (string) $value;
         if ((! is_int($value) && ! is_float($value) && ! is_string($value))
             || ! preg_match('/^(?:0|[1-9][0-9]*)(?:\.0{1,4})?$/D', $text)
-            || BigDecimal::of($text)->isZero()) {
+            || (! $this->allowZero && BigDecimal::of($text)->isZero())) {
             $fail('pos.validation.whole_quantity')->translate();
         }
     }

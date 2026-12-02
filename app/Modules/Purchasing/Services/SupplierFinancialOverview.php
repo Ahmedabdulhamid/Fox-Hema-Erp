@@ -196,7 +196,7 @@ class SupplierFinancialOverview
 
     private function unreconciled(): never
     {
-        throw ValidationException::withMessages(['supplier' => __('Unreconciled legacy financial ownership prevents a reliable supplier balance.')]);
+        throw ValidationException::withMessages(['supplier' => __('purchasing.supplier_financial.unreconciled')]);
     }
 
     private function decimal(mixed $amount): string

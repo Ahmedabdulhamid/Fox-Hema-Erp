@@ -16,7 +16,7 @@ class TreasuryAccountObserver
     public function updating(TreasuryAccount $account): void
     {
         if ($account->isDirty('code')) {
-            throw ValidationException::withMessages(['code' => __('Generated codes cannot be changed.')]);
+            throw ValidationException::withMessages(['code' => __('treasury.validation.generated_code_immutable')]);
         }
     }
 }

@@ -16,8 +16,19 @@ class AccessStats extends StatsOverviewWidget
 
     protected int|string|array $columnSpan = 'full';
 
+    public static function canView(): bool
+    {
+        $user = auth()->user();
+
+        return $user instanceof User && $user->isGlobalSuperAdmin();
+    }
+
     protected function getStats(): array
     {
+        if (! static::canView()) {
+            return [];
+        }
+
         $sessionThreshold = now()->subMinutes((int) config('session.lifetime', 120))->getTimestamp();
         $counts = app(ReadModelCache::class)->remember('access', ['dashboard-statistics'], fn (): array => [
             'branches' => Location::where('type', 'branch')->where('is_active', true)->count(),

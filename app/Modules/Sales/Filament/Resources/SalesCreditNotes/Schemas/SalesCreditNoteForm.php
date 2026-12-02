@@ -2,7 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesCreditNotes\Schemas;
 
-use App\Models\QuantityFormatter;
+use App\Models\NumericFormatter;
 use App\Modules\Products\Filament\CommercialSelectors;
 use App\Modules\Products\Models\Product;
 use App\Modules\Sales\Models\SalesInvoiceItem;
@@ -78,8 +78,8 @@ class SalesCreditNoteForm
                             ->filter(fn ($row): bool => (blank($get('brand_id')) || (string) $row['brand_id'] === (string) $get('brand_id')) && (blank($get('product_id')) || (string) $row['product_id'] === (string) $get('product_id')))
                             ->mapWithKeys(fn ($row, $id) => [$id => $row['description'].' | '.__('credits.remaining').': '.$row['remaining'].' | '.__('credits.total').': '.$row['remaining_amount']])->all())
                         ->disableOptionsWhenSelectedInSiblingRepeaterItems()->columnSpan(['default' => 1, 'lg' => 2]),
-                    TextInput::make('quantity')->label(__('invoices.quantity'))->required()->type('number')->step('0.0001')->minValue('0.0001')->default('1')
-                        ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))->live(onBlur: true),
+                    TextInput::make('quantity')->label(__('invoices.quantity'))->required()->type('number')->step('1')->integer()->minValue(1)->default('1')
+                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(onBlur: true),
                     View::make('components.credit-note-line')->viewData(function (Get $get): array {
                         $row = app(SalesCreditNoteService::class)->details(auth()->user(), $get('../../sales_return_id'), $get('../../sales_invoice_id'))[$get('sales_return_posted_allocation_id')] ?? null;
 

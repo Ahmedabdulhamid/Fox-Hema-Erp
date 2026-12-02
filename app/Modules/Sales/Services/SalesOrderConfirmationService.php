@@ -4,6 +4,7 @@ namespace App\Modules\Sales\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\POS\Data\PosContext;
 use App\Modules\Sales\Models\SalesOrder;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -14,14 +15,14 @@ class SalesOrderConfirmationService
     public function __construct(private readonly SalesAccess $access, private readonly SalesOrderService $drafts,
         private readonly SalesReservationService $reservations) {}
 
-    public function confirm(User $actor, SalesOrder $order, ?string $revision = null): SalesOrder
+    public function confirm(User $actor, SalesOrder $order, ?string $revision = null, ?PosContext $posContext = null): SalesOrder
     {
-        $this->authorize($actor, $order, SalesPermissions::CONFIRM);
+        $this->authorize($actor, $order, SalesPermissions::CONFIRM, $posContext);
 
-        return DB::transaction(function () use ($actor, $order, $revision): SalesOrder {
+        return DB::transaction(function () use ($actor, $order, $revision, $posContext): SalesOrder {
             ModuleRegistryLock::acquire();
             $order = SalesOrder::whereKey($order->id)->lockForUpdate()->firstOrFail();
-            $this->authorize($actor, $order, SalesPermissions::CONFIRM);
+            $this->authorize($actor, $order, SalesPermissions::CONFIRM, $posContext);
             $order->items()->orderBy('id')->lockForUpdate()->get();
             $this->assertUnfulfilled($order);
             if ($order->status === 'confirmed') {
@@ -39,7 +40,7 @@ class SalesOrderConfirmationService
             }
             $this->assertNotCancelled($order);
             $this->checkRevision($order, $revision);
-            $lines = $this->drafts->validateForConfirmation($actor, $order);
+            $lines = $this->drafts->validateForConfirmation($actor, $order, $posContext);
             app(SalesProfitability::class)->capture($order);
             $hash = $this->fingerprint($order);
             $this->reservations->reserve($order, $lines);
@@ -149,8 +150,14 @@ class SalesOrderConfirmationService
         }
     }
 
-    private function authorize(User $actor, SalesOrder $order, string $permission): void
+    private function authorize(User $actor, SalesOrder $order, string $permission, ?PosContext $posContext = null): void
     {
+        if ($posContext !== null) {
+            abort_unless($order->channel === 'pos' && $order->uuid === $posContext->orderSubmissionId(), 403);
+            $this->access->authorize($actor, $permission, (int) $order->location_id, $posContext);
+
+            return;
+        }
         $this->access->authorize($actor, SalesPermissions::VIEW, (int) $order->location_id);
         $this->access->authorize($actor, $permission, (int) $order->location_id);
     }

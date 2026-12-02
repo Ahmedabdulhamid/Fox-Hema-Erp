@@ -15,6 +15,7 @@ use App\Modules\POS\Services\PosPermissions;
 use App\Modules\Sales\Models\SalesCreditNote;
 use App\Modules\Sales\Services\SalesCreditNoteService;
 use App\Modules\Treasury\Models\TreasuryAccount;
+use Brick\Math\BigDecimal;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -45,10 +46,14 @@ final readonly class PosRefundContext
                 && in_array($account->type, ['branch_cashbox', 'location_cashbox'], true)
                 && ($historical || $account->is_active)
             : $payment->treasury_account_id === null && $account === null;
+        $baseAmount = $payment->base_amount ?? $payment->amount;
+        $surchargeAmount = $payment->surcharge_amount ?? '0.0000';
+        $validPaymentSnapshot = BigDecimal::of($baseAmount)->plus($surchargeAmount)->isEqualTo($payment->amount)
+            && self::hasMatchingPaymentSnapshot($transaction, $payment, $method, $baseAmount, $surchargeAmount);
         if ($transaction === null || $session === null || $device === null || $method === null
             || ! $payment->isSettlementReceipt() || $payment->status !== 'posted' || $payment->direction !== 'in' || $payment->currency !== 'EGP'
             || ! in_array($method->type, PaymentMethod::TYPES, true) || $credit->status !== 'posted' || $credit->cancelled_at !== null
-            || ! $validAccount
+            || ! $validAccount || ! $validPaymentSnapshot
             || $credit->salesReturn?->status !== 'posted'
             || (int) $credit->location_id !== (int) $payment->location_id
             || (int) $transaction->sales_invoice_id !== (int) $credit->sales_invoice_id
@@ -56,7 +61,7 @@ final readonly class PosRefundContext
             || $payment->source_document_type !== 'sales_invoice' || $payment->source_document_reference !== $credit->salesInvoice->uuid
             || $transaction->transaction_type !== 'sale' || $transaction->sync_status !== 'completed'
             || ! collect($transaction->request_payload['tenders'] ?? [])->contains(fn (array $tender): bool => (int) ($tender['payment_method_id'] ?? 0) === (int) $method->id
-                && app(PaymentMoney::class)->normalize($tender['amount'] ?? null, 'EGP') === $payment->amount)
+                && app(PaymentMoney::class)->normalize($tender['amount'] ?? null, 'EGP') === $baseAmount)
             || (int) $transaction->pos_session_id !== (int) $session->id || (int) $transaction->pos_device_id !== (int) $device->id
             || (int) $transaction->cashier_id !== (int) $actor->id || (int) $session->opened_by !== (int) $actor->id
             || (int) $payment->created_by !== (int) $actor->id
@@ -71,6 +76,33 @@ final readonly class PosRefundContext
         app(SalesCreditNoteService::class)->verifyPosted($credit);
 
         return new self((int) $session->id, (int) $transaction->id, (int) $payment->id, (int) $credit->id);
+    }
+
+    private static function hasMatchingPaymentSnapshot(
+        ?PosTransaction $transaction,
+        Payment $payment,
+        ?PaymentMethod $method,
+        string $baseAmount,
+        string $surchargeAmount,
+    ): bool {
+        if ($transaction === null || $method === null) {
+            return false;
+        }
+
+        $snapshot = collect($transaction->result_payload['payments'] ?? [])
+            ->first(fn (mixed $entry): bool => is_array($entry)
+                && (int) ($entry['payment_method_id'] ?? 0) === (int) $method->id);
+        if (! is_array($snapshot)) {
+            return $payment->base_amount === null && BigDecimal::of($surchargeAmount)->isZero();
+        }
+
+        return app(PaymentMoney::class)->normalize($snapshot['amount'] ?? null, 'EGP') === $payment->amount
+            && (! array_key_exists('base_amount', $snapshot)
+                ? $payment->base_amount === null
+                : app(PaymentMoney::class)->normalize($snapshot['base_amount'], 'EGP') === $baseAmount)
+            && (! array_key_exists('surcharge_amount', $snapshot)
+                ? BigDecimal::of($surchargeAmount)->isZero()
+                : BigDecimal::of($snapshot['surcharge_amount'])->isEqualTo($surchargeAmount));
     }
 
     public function validate(User $actor, Payment $payment, SalesCreditNote $credit, bool $historical = false): void

@@ -6,6 +6,7 @@ use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Inventory\Models\StockBalance;
+use App\Modules\POS\Data\PosContext;
 use App\Modules\Products\Models\ProductVariant;
 use Brick\Math\BigDecimal;
 use Illuminate\Support\Collection;
@@ -22,12 +23,12 @@ class SalesStockAvailability
      * @param  array<array-key, array{variant_id: int, quantity: string}>  $lines
      * @param  Collection<int, ProductVariant>  $variants
      */
-    public function validate(User $actor, Location $branch, array $lines, Collection $variants): Collection
+    public function validate(User $actor, Location $branch, array $lines, Collection $variants, ?PosContext $posContext = null): Collection
     {
         if (DB::connection()->transactionLevel() === 0) {
             throw new LogicException('Sales stock validation requires the draft transaction.');
         }
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::VIEW, (int) $branch->id);
+        app(SalesAccess::class)->authorize($actor, SalesPermissions::VIEW, (int) $branch->id, $posContext);
         $requested = [];
         foreach ($lines as $line) {
             $id = $line['variant_id'];

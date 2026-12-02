@@ -2,7 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesReturns\Schemas;
 
-use App\Models\QuantityFormatter;
+use App\Models\NumericFormatter;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\Products\Filament\CommercialSelectors;
 use App\Modules\Products\Filament\ProductLinePreview;
@@ -56,8 +56,8 @@ class SalesReturnForm
 
                         return ProductLinePreview::byKeys(SalesDeliveryItem::where('sales_order_id', $order->id)->whereHas('salesDelivery', fn ($query) => $query->where('status', 'posted')), $ids)->with(['salesOrderItem.variant.images', 'salesOrderItem.variant.product.images'])->get()->keyBy('id');
                     }, 'salesOrderItem.variant'),
-                    TextInput::make('quantity')->label(__('returns.quantity'))->required()->default('1')->type('number')->step('0.0001')->minValue('0.0001')->inputMode('decimal')
-                        ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
+                    TextInput::make('quantity')->label(__('returns.quantity'))->required()->default('1')->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')
+                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
                     Select::make('disposition')->label(__('returns.disposition'))->required()->default('restock')->options([
                         'restock' => __('returns.restock'), 'damaged' => __('returns.damaged'), 'scrap' => __('returns.scrap'),
                     ]),

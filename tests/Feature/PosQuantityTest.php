@@ -28,4 +28,10 @@ class PosQuantityTest extends TestCase
         $validator = Validator::make(['quantity' => $quantity], ['quantity' => ['required', new WholeQuantity]]);
         $this->assertSame($valid, $validator->passes());
     }
+
+    public function test_inventory_quantity_may_be_zero_but_not_fractional(): void
+    {
+        $this->assertTrue(Validator::make(['quantity' => '0'], ['quantity' => ['required', new WholeQuantity(allowZero: true)]])->passes());
+        $this->assertFalse(Validator::make(['quantity' => '0.5'], ['quantity' => ['required', new WholeQuantity(allowZero: true)]])->passes());
+    }
 }

@@ -6,6 +6,8 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\CustomerInvoiceAccount;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentAllocation;
+use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Services\PosAccess;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Services\SalesAccess;
 use App\Modules\Sales\Services\SalesPermissions;
@@ -15,16 +17,20 @@ use Illuminate\Support\Facades\Validator;
 
 class CustomerAllocations
 {
-    public function allocate(User $actor, Payment $payment, SalesInvoice $invoice, mixed $amount, string $key): PaymentAllocation
+    public function allocate(User $actor, Payment $payment, SalesInvoice $invoice, mixed $amount, string $key, ?PosContext $posContext = null): PaymentAllocation
     {
-        return DB::transaction(function () use ($actor, $payment, $invoice, $amount, $key): PaymentAllocation {
+        return DB::transaction(function () use ($actor, $payment, $invoice, $amount, $key, $posContext): PaymentAllocation {
             $access = app(CustomerAccess::class);
             $access->lock();
             $access->key($key);
             $payment = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
             $invoice = SalesInvoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-            $access->operation($actor, PaymentsPermissions::ALLOCATE, (int) $payment->location_id);
-            app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id);
+            if ($posContext !== null) {
+                app(PosAccess::class)->payment($actor, $payment);
+                app(PosAccess::class)->invoice($actor, $posContext, $invoice);
+            }
+            $access->operation($actor, PaymentsPermissions::ALLOCATE, (int) $payment->location_id, $posContext);
+            app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
             $amount = app(PaymentMoney::class)->normalize($amount, 'EGP');
             $hash = app(PaymentFingerprint::class)->make('payments', 'allocate', ['payment_id' => $payment->id, 'invoice_id' => $invoice->id, 'amount' => $amount, 'actor_id' => $actor->id]);
             $existing = PaymentAllocation::where('operation_key', $key)->lockForUpdate()->first();
@@ -44,7 +50,8 @@ class CustomerAllocations
             }
             app(CustomerTreasury::class)->receipt($payment);
             $financials = app(CustomerFinancials::class);
-            if (BigDecimal::of($amount)->isGreaterThan($financials->available($payment, $actor, true)) || BigDecimal::of($amount)->isGreaterThan($financials->invoice($actor, $invoice, true)['outstanding'])) {
+            if (BigDecimal::of($amount)->isGreaterThan($financials->available($payment, $actor, true, $posContext))
+                || BigDecimal::of($amount)->isGreaterThan($financials->invoice($actor, $invoice, true, $posContext)['outstanding'])) {
                 $access->invalid('amount', 'Allocation exceeds the available receipt or invoice outstanding amount.');
             }
 

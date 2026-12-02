@@ -6,6 +6,7 @@ use App\Models\MoneyFormatter;
 use App\Models\NumericFormatter;
 use App\Models\PercentageFormatter;
 use App\Models\QuantityFormatter;
+use App\Modules\Purchasing\Filament\Resources\VendorBills\Schemas\VendorBillForm;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -15,9 +16,11 @@ class QuantityFormatterTest extends TestCase
     public static function quantities(): array
     {
         return [
-            ['20.0000', '20'], ['50.0000', '50'], ['12.5000', '12.5'], ['10.2500', '10.25'],
+            ['3500.0000', '3,500'], ['1500.5000', '1,500.5'], ['20.0000', '20'], ['50.0000', '50'],
+            ['12.5000', '12.5'], ['10.2500', '10.25'], ['3.0000', '3'], ['250.2500', '250.25'],
             ['3.1250', '3.125'], ['0.0000', '0'], ['-5.5000', '-5.5'], ['0.0001', '0.0001'],
             [null, '—'], [0, '0'], ['-0.0000', '0'], ['00012.5000', '12.5'],
+            ['857.1429', '857.1429'], ['49.6667', '49.6667'],
             ['999999999999999999999999.1234567890123456789000', '999,999,999,999,999,999,999,999.1234567890123456789'],
             ['0.00000000000000000001', '0.00000000000000000001'],
             ['1000.0000', '1,000'], ['-1500000.2500', '-1,500,000.25'],
@@ -44,6 +47,13 @@ class QuantityFormatterTest extends TestCase
         $this->assertSame('5.25', QuantityFormatter::formatInput('5.2500'));
         $this->assertSame('-5.25', QuantityFormatter::formatInput('-5.2500'));
         $this->assertNull(QuantityFormatter::formatInput(null));
+    }
+
+    public function test_numeric_input_formatting_accepts_float_state_without_grouping(): void
+    {
+        $this->assertSame('1500.5', NumericFormatter::formatInput(1500.5));
+        $this->assertSame('250.25', NumericFormatter::formatInput('250.2500'));
+        $this->assertSame('857.1429', NumericFormatter::formatInput('857.1429'));
     }
 
     public function test_money_formatting_is_separate_and_does_not_mutate_input(): void
@@ -85,5 +95,34 @@ class QuantityFormatterTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         QuantityFormatter::format(12.5);
+    }
+
+    public function test_vendor_bill_prefill_and_edit_state_trim_decimal_zeros_without_rounding(): void
+    {
+        $data = VendorBillForm::normalizeNumericInputs([
+            'items' => [[
+                'quantity' => '10.0000',
+                'unit_price' => '2500.000000',
+                'discount_amount' => '0.0000',
+                'tax_amount' => '0.0000',
+                'allocations' => [['quantity' => '10.0000']],
+            ], [
+                'quantity' => '1.5000',
+                'unit_price' => '250.250000',
+                'discount_amount' => '0.1250',
+                'tax_amount' => '0.0000',
+                'allocations' => [['quantity' => '1.5000']],
+            ]],
+        ]);
+
+        $this->assertSame('10', $data['items'][0]['quantity']);
+        $this->assertSame('2500', $data['items'][0]['unit_price']);
+        $this->assertSame('0', $data['items'][0]['discount_amount']);
+        $this->assertSame('0', $data['items'][0]['tax_amount']);
+        $this->assertSame('10', $data['items'][0]['allocations'][0]['quantity']);
+        $this->assertSame('1.5', $data['items'][1]['quantity']);
+        $this->assertSame('250.25', $data['items'][1]['unit_price']);
+        $this->assertSame('0.125', $data['items'][1]['discount_amount']);
+        $this->assertSame('1.5', $data['items'][1]['allocations'][0]['quantity']);
     }
 }

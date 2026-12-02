@@ -28,6 +28,16 @@ class ModuleAccess
         return $this->factsDenyPermission($this->accessFacts(), $permission);
     }
 
+    public function isPermissionMappedToModule(string $moduleCode, string $permission): bool
+    {
+        $facts = $this->modulePermissionsInstalled() ? $this->accessFacts() : null;
+
+        return $facts !== null
+            ? in_array(strtolower($moduleCode), $facts['permissionModules'][strtolower($permission)] ?? [], true)
+            : RequestAuthorizationFacts::remember('module-permission:'.json_encode([$moduleCode, $permission], JSON_THROW_ON_ERROR),
+                fn (): bool => Module::query()->where('code', $moduleCode)->whereHas('permissions', fn ($query) => $query->where('permissions.name', $permission)->where('guard_name', 'web'))->exists());
+    }
+
     /** @param array{activeModules: array<string, bool>, permissionModules: array<string, list<string>>} $facts */
     private function factsDenyPermission(array $facts, string $permission): bool
     {
@@ -49,11 +59,7 @@ class ModuleAccess
             : RequestAuthorizationFacts::remember('module-active:'.$moduleCode,
                 fn (): bool => Module::query()->where('code', $moduleCode)->where('is_active', true)->exists());
         abort_unless($moduleIsActive, 403);
-        $mappedToModule = $facts !== null
-            ? in_array(strtolower($moduleCode), $facts['permissionModules'][strtolower($permission)] ?? [], true)
-            : RequestAuthorizationFacts::remember('module-permission:'.json_encode([$moduleCode, $permission], JSON_THROW_ON_ERROR),
-                fn (): bool => Module::query()->where('code', $moduleCode)->whereHas('permissions', fn ($query) => $query->where('permissions.name', $permission)->where('guard_name', 'web'))->exists());
-        abort_unless($mappedToModule, 403);
+        abort_unless($this->isPermissionMappedToModule($moduleCode, $permission), 403);
         abort_unless(($facts === null || ! $this->factsDenyPermission($facts, $permission))
             && ($user->isGlobalSuperAdmin() || $user->can($permission)), 403);
     }

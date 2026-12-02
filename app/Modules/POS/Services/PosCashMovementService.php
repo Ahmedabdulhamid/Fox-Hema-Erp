@@ -6,12 +6,14 @@ use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\AuditLogger;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Services\PaymentMoney;
 use App\Modules\POS\Models\PosCashMovement;
 use App\Modules\POS\Models\PosDevice;
 use App\Modules\POS\Models\PosSession;
 use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Treasury\Models\TreasuryAccount;
+use App\Modules\Treasury\Models\TreasuryEntry;
 use App\Modules\Treasury\Models\TreasuryOperation;
 use App\Modules\Treasury\Services\TreasuryService;
 use Illuminate\Support\Facades\DB;
@@ -28,6 +30,139 @@ class PosCashMovementService
     public static function isPosting(int $movementId): bool
     {
         return isset(self::$posting[$movementId]);
+    }
+
+    public function recordTreasuryOperationCashEffect(
+        User $actor,
+        PosSession $session,
+        TreasuryOperation $operation,
+        string $direction,
+    ): PosCashMovement {
+        $entry = TreasuryEntry::query()
+            ->where('operation_id', $operation->id)
+            ->where('account_id', $session->cash_treasury_account_id)
+            ->lockForUpdate()
+            ->first();
+        $accountId = (int) $session->cash_treasury_account_id;
+        $account = TreasuryAccount::query()->whereKey($accountId)->lockForUpdate()->firstOrFail();
+        $device = PosDevice::query()->whereKey($session->pos_device_id)->lockForUpdate()->firstOrFail();
+        $branchIsActive = Location::query()
+            ->whereKey($session->location_id)
+            ->where('type', 'branch')
+            ->where('is_active', true)
+            ->exists();
+        $payment = in_array($operation->type, ['payment_receipt', 'payment_disbursement'], true)
+            && $operation->payment_id !== null
+            ? Payment::query()->whereKey($operation->payment_id)->lockForUpdate()->first()
+            : null;
+        $paymentMatches = $payment !== null
+            && $payment->status === 'posted'
+            && $payment->origin_module === 'payments'
+            && $payment->uuid === $operation->source_reference
+            && (int) $payment->treasury_account_id === $accountId
+            && $payment->amount === $operation->amount
+            && $payment->currency === $operation->currency
+            && $payment->direction === $direction
+            && ($operation->type !== 'payment_receipt' || $payment->isSettlementReceipt());
+        $isCashLeg = match ($operation->type) {
+            'cash_deposit' => $direction === 'in' && (int) $operation->account_id === $accountId
+                && $operation->destination_account_id === null,
+            'cash_withdrawal' => $direction === 'out' && (int) $operation->account_id === $accountId
+                && $operation->destination_account_id === null,
+            'payment_receipt' => $paymentMatches && $direction === 'in'
+                && $operation->source_type === 'payment' && (int) $operation->account_id === $accountId
+                && $operation->destination_account_id === null,
+            'payment_disbursement' => $paymentMatches && $direction === 'out'
+                && $operation->source_type === 'payment' && (int) $operation->account_id === $accountId
+                && $operation->destination_account_id === null,
+            'transfer' => ($direction === 'out' && (int) $operation->account_id === $accountId)
+                || ($direction === 'in' && (int) $operation->destination_account_id === $accountId),
+            'reversal' => $operation->reversal_of_id !== null
+                && $operation->source_type === 'treasury_reversal'
+                && ((int) $operation->account_id === $accountId
+                    || ($operation->destination_account_id !== null && (int) $operation->destination_account_id === $accountId)),
+            default => false,
+        };
+        if ($entry === null || ! $isCashLeg || ! in_array($direction, ['in', 'out'], true) || $operation->status !== 'posted'
+            || $operation->currency !== 'EGP' || $entry->direction !== $direction
+            || $entry->amount !== $operation->amount || $session->status !== 'open'
+            || $session->closing_started_at !== null || $session->closed_at !== null
+            || (int) $entry->account_id !== $accountId || ! $account->is_active
+            || $account->currency !== 'EGP' || $account->ownership !== 'location'
+            || ! in_array($account->type, ['branch_cashbox', 'location_cashbox'], true)
+            || (int) $session->location_id !== (int) $account->location_id
+            || (int) $device->location_id !== (int) $session->location_id
+            || ! $device->is_active || $device->revoked_at !== null || ! $branchIsActive) {
+            $this->invalid('cash_movement', __('treasury.validation.cash_movement_evidence_mismatch'));
+        }
+
+        $fingerprint = hash('sha256', json_encode([
+            'session_id' => (int) $session->id,
+            'treasury_operation_id' => (int) $operation->id,
+            'account_id' => $accountId,
+            'direction' => $direction,
+            'amount' => $operation->amount,
+            'actor_id' => (int) $actor->id,
+        ], JSON_THROW_ON_ERROR));
+        $existing = PosCashMovement::query()
+            ->where('treasury_operation_id', $operation->id)
+            ->where('pos_session_id', $session->id)
+            ->lockForUpdate()
+            ->first();
+        if ($existing !== null) {
+            if (! hash_equals((string) $existing->payload_fingerprint, $fingerprint)
+                || $existing->movement_type !== ($direction === 'in' ? 'cash_in' : 'cash_out')
+                || $existing->direction !== $direction || $existing->amount !== $operation->amount) {
+                $this->invalid('cash_movement', __('treasury.validation.cash_movement_duplicate'));
+            }
+
+            return $existing;
+        }
+
+        $linkedMovements = PosCashMovement::query()
+            ->where('treasury_operation_id', $operation->id)
+            ->lockForUpdate()
+            ->get();
+        foreach ($linkedMovements as $linkedMovement) {
+            $linkedSession = PosSession::query()->whereKey($linkedMovement->pos_session_id)
+                ->lockForUpdate()->firstOrFail();
+            $counterpartAccountId = $accountId === (int) $operation->account_id
+                ? (int) $operation->destination_account_id
+                : (int) $operation->account_id;
+            $isTwoLegTransfer = $operation->type === 'transfer'
+                || ($operation->type === 'reversal' && $operation->destination_account_id !== null);
+            if ((int) $linkedSession->cash_treasury_account_id !== $counterpartAccountId
+                || ! $isTwoLegTransfer
+                || $linkedMovement->direction === $direction
+                || $linkedMovement->amount !== $operation->amount) {
+                $this->invalid('cash_movement', __('treasury.validation.cash_movement_duplicate'));
+            }
+        }
+
+        $movement = PosCashMovement::create([
+            'reference_number' => 'TRS-'.$operation->id.'-'.$session->id,
+            'payload_fingerprint' => $fingerprint,
+            'treasury_operation_id' => $operation->id,
+            'pos_session_id' => $session->id,
+            'movement_type' => $direction === 'in' ? 'cash_in' : 'cash_out',
+            'direction' => $direction,
+            'amount' => $operation->amount,
+            'reason' => __('treasury.pos_cash_movement_reason', ['reference' => $operation->code ?? $operation->uuid]),
+            'created_by' => $actor->id,
+            'occurred_at' => $operation->posted_at,
+        ]);
+
+        app(AuditLogger::class)->record('pos_cash_movement_posted', metadata: [
+            'pos_cash_movement_id' => $movement->id,
+            'pos_session_id' => $session->id,
+            'treasury_operation_id' => $operation->id,
+            'movement_type' => $movement->movement_type,
+            'direction' => $direction,
+            'amount' => $operation->amount,
+            'source' => 'treasury',
+        ], actor: $actor);
+
+        return $movement;
     }
 
     public function recordVendorPaymentCashOut(

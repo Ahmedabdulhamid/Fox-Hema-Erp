@@ -30,14 +30,17 @@ class CustomerPayments
         return DB::transaction(function () use ($actor, $invoice, $data, $key, $posContext): Payment {
             app(CustomerAccess::class)->lock();
             $invoice = SalesInvoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-            app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id);
+            if ($posContext !== null) {
+                app(PosAccess::class)->invoice($actor, $posContext, $invoice);
+            }
+            app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
             if (array_key_exists('customer_id', $data)) {
                 app(CustomerAccess::class)->invalid('customer_id', 'Unsupported customer payment fields.');
             }
             $link = CustomerInvoiceAccount::where('sales_invoice_id', $invoice->id)->lockForUpdate()->first();
             $payment = $this->createDraft($actor, $data + ['customer_id' => $link?->customer_id], $key, $invoice, $posContext);
-            $payment = $this->post($actor, $payment);
-            app(CustomerAllocations::class)->allocate($actor, $payment, $invoice, $payment->base_amount ?? $payment->amount, $key);
+            $payment = $this->post($actor, $payment, $posContext);
+            app(CustomerAllocations::class)->allocate($actor, $payment, $invoice, $payment->base_amount ?? $payment->amount, $key, $posContext);
 
             return $payment;
         }, 3);
@@ -60,7 +63,10 @@ class CustomerPayments
             $customer = ($data['customer_id'] ?? null) === null ? null : Customer::whereKey($data['customer_id'])->lockForUpdate()->firstOrFail();
             if ($invoice !== null) {
                 $invoice = SalesInvoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-                app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id);
+                if ($posContext !== null) {
+                    app(PosAccess::class)->invoice($actor, $posContext, $invoice);
+                }
+                app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
                 if ($posContext === null && $invoice->salesOrder?->channel === 'pos') {
                     $access->invalid('pos_context', 'POS invoices require their validated POS context.');
                 }
@@ -70,7 +76,7 @@ class CustomerPayments
                 }
             }
             $location = (int) ($invoice?->location_id ?? $customer->location_id);
-            $access->operation($actor, PaymentsPermissions::CREATE, $location);
+            $access->operation($actor, PaymentsPermissions::CREATE, $location, $posContext);
             foreach (['customer_id', 'payment_method_id', 'treasury_account_id'] as $field) {
                 $data[$field] = $data[$field] === null ? null : (int) $data[$field];
             }
@@ -117,13 +123,19 @@ class CustomerPayments
         }, 3);
     }
 
-    public function post(User $actor, Payment $payment): Payment
+    public function post(User $actor, Payment $payment, ?PosContext $posContext = null): Payment
     {
-        return DB::transaction(function () use ($actor, $payment): Payment {
+        return DB::transaction(function () use ($actor, $payment, $posContext): Payment {
             $access = app(CustomerAccess::class);
             $access->lock();
             $payment = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
-            $access->operation($actor, PaymentsPermissions::POST, (int) $payment->location_id);
+            if ($posContext !== null) {
+                abort_unless((int) $payment->pos_session_id === $posContext->sessionId
+                    && (int) $payment->pos_transaction_id === $posContext->transactionId
+                    && (int) $payment->location_id === $posContext->locationId, 403);
+                $posContext->validate($actor);
+            }
+            $access->operation($actor, PaymentsPermissions::POST, (int) $payment->location_id, $posContext);
             $accountlessPosPayment = $payment->treasury_account_id === null
                 && $payment->pos_session_id !== null
                 && $payment->pos_transaction_id !== null
@@ -139,7 +151,7 @@ class CustomerPayments
                     || $invoice->cancelled_at !== null || (int) $invoice->location_id !== (int) $payment->location_id) {
                     $access->invalid('payment', 'Select a posted EGP invoice and an active customer in the same branch.');
                 }
-                app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id);
+                app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
             }
             if ($customer !== null && (int) $customer->location_id !== (int) $payment->location_id) {
                 $access->invalid('customer', 'Customer branch ownership changed.');
@@ -155,14 +167,14 @@ class CustomerPayments
             }
             $account = $payment->treasury_account_id === null
                 ? null
-                : app(CustomerTreasury::class)->account($actor, (int) $payment->treasury_account_id, (int) $payment->location_id, (int) $payment->payment_method_id, $payment->external_reference, true);
+                : app(CustomerTreasury::class)->account($actor, (int) $payment->treasury_account_id, (int) $payment->location_id, (int) $payment->payment_method_id, $payment->external_reference, true, posContext: $posContext);
             self::$posting++;
             try {
-                $payment = app(PaymentService::class)->post($actor, $payment);
+                $payment = app(PaymentService::class)->post($actor, $payment, $posContext);
                 if ($account !== null) {
                     $treasury = app(TreasuryService::class);
-                    $movement = $treasury->createPaymentDraft($actor, $account, $payment, $payment->idempotency_key, $payment->payment_date->format('Y-m-d'), 'Customer receipt '.$payment->payment_number);
-                    $treasury->post($actor, $movement);
+                    $movement = $treasury->createPaymentDraft($actor, $account, $payment, $payment->idempotency_key, $payment->payment_date->format('Y-m-d'), 'Customer receipt '.$payment->payment_number, $posContext);
+                    $treasury->post($actor, $movement, posContext: $posContext);
                 }
             } finally {
                 self::$posting--;

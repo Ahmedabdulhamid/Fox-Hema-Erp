@@ -121,11 +121,16 @@ class PurchaseOrderExcelManager
                             $receiptService->post($actor, $receipt, $receiptService->revision($receipt));
                         }
                         $order->refresh();
-                        throw_unless($order->status === 'received', ValidationException::withMessages(['status' => 'Purchase order was not fully received.']));
+                        throw_unless(
+                            $order->status === 'received',
+                            ValidationException::withMessages(['status' => __('purchasing.excel.order_not_fully_received')]),
+                        );
                         $group->update(['purchase_order_id' => $order->id, 'status' => 'completed']);
                     }, 3);
                 } catch (Throwable $exception) {
-                    $message = $exception instanceof ValidationException ? implode(' ', $exception->validator->errors()->all()) : __('Purchase order processing failed.');
+                    $message = $exception instanceof ValidationException
+                        ? implode(' ', $exception->validator->errors()->all())
+                        : __('purchasing.excel.processing_failed');
                     $error = ['reference' => $reference, 'sheet' => 'Purchase Orders', 'row' => $rowNumbers[$reference] ?? null, 'message' => $message];
                     $group->update(['status' => 'failed', 'error' => $error]);
                     $errors[] = $error;

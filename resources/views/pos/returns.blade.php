@@ -8,6 +8,13 @@
         x-data
         x-load-css="[@js(\Illuminate\Support\Facades\Vite::asset('resources/css/filament/admin/pos-terminal.css'))]"
         x-on:pos-print-receipt.window="$el.querySelector('.fox-pos-receipt:not([hidden]) [data-pos-print-receipt]')?.click()"
+        x-on:pos-return-stock-updated.window="
+            if (typeof BroadcastChannel === 'function') {
+                const channel = new BroadcastChannel(`fox-hema-pos-stock-${$event.detail.branchId}`)
+                channel.postMessage({ type: 'stock-updated' })
+                channel.close()
+            }
+        "
     >
         @include('pos.terminal-header', [
             'branding' => $branding,
@@ -213,6 +220,9 @@
                         <button class="fox-pos-drawer-close" type="button" wire:click="closeReturnModal" aria-label="{{ __('pos.actions.close') }}">@svg('heroicon-o-x-mark')</button>
                     </header>
                     <form wire:submit="submitPosReturn">
+                        @if ($errors->any())
+                            <p class="fox-pos-return-modal-notice" role="alert">{{ $errors->first() }}</p>
+                        @endif
                         <div class="fox-pos-return-modal-context">
                             <span>{{ $returnInvoice['branch'] ?? '—' }}</span>
                             <span>{{ $returnInvoice['cashier'] ?? '—' }}</span>

@@ -5,6 +5,7 @@ namespace App\Modules\Purchasing\Filament\Resources\VendorBills\Schemas;
 use App\Filament\ReadModelCache;
 use App\Filament\RequestDisplayData;
 use App\Models\MoneyFormatter;
+use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\Products\Filament\ProductLinePreview;
@@ -56,7 +57,9 @@ class VendorBillForm
 
                                 return;
                             }
-                            $data = BillMutation::run(fn (): array => app(VendorBillService::class)->prefill(auth()->user(), $order));
+                            $data = self::normalizeNumericInputs(
+                                BillMutation::run(fn (): array => app(VendorBillService::class)->prefill(auth()->user(), $order)),
+                            );
                             $data['purchase_order_id'] = $order->uuid;
                             foreach ($data as $field => $value) {
                                 $set($field, $value);
@@ -88,36 +91,87 @@ class VendorBillForm
                                 ->with(['variant.images', 'variant.product.images', 'variant.product.brand', 'variant.color', 'variant.size'])->get()->keyBy('variant_id');
                         }),
                         TextInput::make('description')->label(__('Product / Variant'))->required()->maxLength(255)->columnSpanFull(),
-                        TextInput::make('quantity')->label(__('Quantity to bill'))->required()->inputMode('decimal')->live(onBlur: true)
-                            ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
+                        TextInput::make('quantity')->label(__('Quantity to bill'))->required()->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')->live(onBlur: true)
+                            ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
                             ->afterStateUpdated(function ($state, Get $get, Set $set): void {
+                                $quantity = NumericFormatter::formatInput($state);
+                                if ($quantity !== $state) {
+                                    $set('quantity', $quantity);
+                                }
                                 $allocations = $get('allocations') ?? [];
                                 if (count($allocations) === 1) {
                                     $key = array_key_first($allocations);
-                                    $set('allocations.'.$key.'.quantity', $state);
+                                    $set('allocations.'.$key.'.quantity', $quantity);
                                 }
                             }),
-                        TextInput::make('unit_price')->label(__('Invoice unit price'))->required()->inputMode('decimal')->live(onBlur: true),
+                        TextInput::make('unit_price')->label(__('Invoice unit price'))->required()->inputMode('decimal')->live(onBlur: true)
+                            ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
+                            ->afterStateUpdated(fn (mixed $state, Set $set) => self::normalizeField($state, 'unit_price', $set)),
                         TextInput::make('discount_amount')->label(__('Invoice discount'))->default('0')->required()->inputMode('decimal')->live(onBlur: true)
+                            ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
+                            ->afterStateUpdated(fn (mixed $state, Set $set) => self::normalizeField($state, 'discount_amount', $set))
                             ->readOnly(fn (Get $get): bool => self::usesConfiguredPricing($get))
                             ->helperText(fn (Get $get): ?string => self::usesConfiguredPricing($get)
-                                ? __('Calculated from the confirmed purchase terms when the bill is saved.') : null),
+                                ? __('purchasing.vendor_bills.confirmed_terms_helper') : null),
                         TextInput::make('tax_amount')->label(__('Invoice tax'))->default('0')->required()->inputMode('decimal')->live(onBlur: true)
+                            ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
+                            ->afterStateUpdated(fn (mixed $state, Set $set) => self::normalizeField($state, 'tax_amount', $set))
                             ->readOnly(fn (Get $get): bool => self::usesConfiguredPricing($get))
                             ->helperText(fn (Get $get): string => self::usesConfiguredPricing($get)
-                                ? __('Calculated from confirmed purchase terms when the bill is saved. It does not revalue received inventory.')
-                                : __('Historical purchase pricing: review existing invoice amounts before posting.')),
+                                ? __('purchasing.vendor_bills.confirmed_terms_tax_helper')
+                                : __('purchasing.vendor_bills.historical_pricing_helper')),
                         Text::make(fn (Get $get): string => self::preview($get))->columnSpanFull(),
                         Repeater::make('allocations')->label(__('Receipt allocations'))->minItems(1)->maxItems(200)->addable(false)->reorderable(false)->deletable(false)->columnSpanFull()->schema([
                             Hidden::make('purchase_receipt_item_id')->required(),
                             Text::make(fn (Get $get): string => self::receiptSummary($get))->columnSpanFull(),
-                            TextInput::make('quantity')->label(__('Matched quantity'))->required()->inputMode('decimal')->live(onBlur: true)
-                                ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
+                            TextInput::make('quantity')->label(__('Matched quantity'))->required()->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')->live(onBlur: true)
+                                ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
                         ]),
                     ]),
                 Text::make(fn (Get $get): string => self::preview($get, true)),
             ]),
         ]);
+    }
+
+    /** @param array<string, mixed> $data @return array<string, mixed> */
+    public static function normalizeNumericInputs(array $data): array
+    {
+        if (! is_array($data['items'] ?? null)) {
+            return $data;
+        }
+
+        foreach ($data['items'] as $index => $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+
+            foreach (['quantity', 'unit_price', 'discount_amount', 'tax_amount'] as $field) {
+                if (array_key_exists($field, $item)) {
+                    $item[$field] = NumericFormatter::formatInput($item[$field]);
+                }
+            }
+
+            if (is_array($item['allocations'] ?? null)) {
+                foreach ($item['allocations'] as $allocationIndex => $allocation) {
+                    if (is_array($allocation) && array_key_exists('quantity', $allocation)) {
+                        $allocation['quantity'] = NumericFormatter::formatInput($allocation['quantity']);
+                        $item['allocations'][$allocationIndex] = $allocation;
+                    }
+                }
+            }
+
+            $data['items'][$index] = $item;
+        }
+
+        return $data;
+    }
+
+    private static function normalizeField(mixed $state, string $field, Set $set): void
+    {
+        $formatted = NumericFormatter::formatInput($state);
+        if ($formatted !== $state) {
+            $set($field, $formatted);
+        }
     }
 
     public static function authorizedOrder(mixed $id): ?PurchaseOrder
@@ -145,7 +199,7 @@ class VendorBillForm
     {
         $order = self::authorizedOrder($get('../../../../purchase_order_id'));
         if ($order === null) {
-            return __('Select a Purchase Order');
+            return __('purchasing.vendor_bills.ui.select_purchase_order');
         }
         $ids = collect($get('../../../../items') ?? [])->flatMap(fn (array $item): array => array_column($item['allocations'] ?? [], 'purchase_receipt_item_id'))
             ->filter(fn ($id): bool => is_scalar($id) && ctype_digit((string) $id))->map(fn ($id): int => (int) $id)->unique()->sort()->values()->all();
@@ -163,7 +217,7 @@ class VendorBillForm
         }, config('read_cache.report_ttl'), $order->getConnection()));
         $line = $summary['lines'][$get('purchase_receipt_item_id')] ?? null;
         if ($line === null) {
-            return __('Invalid receipt allocation.');
+            return __('purchasing.vendor_bills.ui.invalid_receipt_allocation');
         }
         $remaining = (string) BigDecimal::of($line['quantity'])->minus(($summary['billed'][$line['id']] ?? '0'))->toScale(4);
         $price = $get('../../unit_price');
@@ -171,16 +225,16 @@ class VendorBillForm
         try {
             $price = app(PurchaseOrderCalculator::class)->decimal($price, 'unit_price', 18, 6);
             if (! BigDecimal::of($price)->isEqualTo($line['unit_cost'])) {
-                $variance = ' | '.__('Price difference requires review').': '.MoneyFormatter::precise((string) BigDecimal::of($price)->minus($line['unit_cost']));
+                $variance = ' | '.__('purchasing.vendor_bills.ui.price_difference_requires_review').': '.MoneyFormatter::precise((string) BigDecimal::of($price)->minus($line['unit_cost']));
             }
         } catch (ValidationException $exception) {
         }
 
-        return $line['reference'].' | '.__('Received quantity').': '.QuantityFormatter::format($line['quantity'])
-            .' | '.__('Previously billed').': '.QuantityFormatter::format((string) BigDecimal::of($line['quantity'])->minus($remaining))
-            .' | '.__('Remaining billable').': '.QuantityFormatter::format($remaining)
-            .' | '.__('PO unit price').': '.MoneyFormatter::precise($line['unit_price'])
-            .' | '.__('Receipt purchase cost').': '.MoneyFormatter::precise($line['unit_cost']).$variance;
+        return $line['reference'].' | '.__('purchasing.vendor_bills.ui.received_quantity').': '.QuantityFormatter::format($line['quantity'])
+            .' | '.__('purchasing.vendor_bills.ui.previously_billed').': '.QuantityFormatter::format((string) BigDecimal::of($line['quantity'])->minus($remaining))
+            .' | '.__('purchasing.vendor_bills.ui.remaining_billable').': '.QuantityFormatter::format($remaining)
+            .' | '.__('purchasing.vendor_bills.ui.po_unit_price').': '.MoneyFormatter::precise($line['unit_price'])
+            .' | '.__('purchasing.vendor_bills.ui.receipt_purchase_cost').': '.MoneyFormatter::precise($line['unit_cost']).$variance;
     }
 
     private static function preview(Get $get, bool $total = false): string
@@ -190,12 +244,12 @@ class VendorBillForm
             if ($total) {
                 $lines = array_map(fn (array $line): array => $calculator->line($line), array_values($get('items') ?? []));
 
-                return __('Bill total').': '.MoneyFormatter::format($calculator->totals($lines)['total_amount']);
+                return __('purchasing.vendor_bills.ui.bill_total').': '.MoneyFormatter::format($calculator->totals($lines)['total_amount']);
             }
 
-            return __('Line total').': '.MoneyFormatter::format($calculator->line($get())['line_total']);
+            return __('purchasing.vendor_bills.ui.line_total').': '.MoneyFormatter::format($calculator->line($get())['line_total']);
         } catch (ValidationException $exception) {
-            return __('Enter valid line amounts to calculate totals.');
+            return __('purchasing.vendor_bills.ui.enter_valid_line_amounts');
         }
     }
 }

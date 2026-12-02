@@ -25,7 +25,7 @@ class TreasuryOperation extends Model
     public function save(array $options = []): bool
     {
         if (! TreasuryService::isWriting() || ($this->exists && $this->isDirty('code'))) {
-            throw ValidationException::withMessages(['operation' => 'Use controlled Treasury draft, posting, or reversal services.']);
+            throw ValidationException::withMessages(['operation' => __('treasury.validation.controlled_operation_required')]);
         }
 
         return parent::save($options);
@@ -33,7 +33,7 @@ class TreasuryOperation extends Model
 
     public function delete(): ?bool
     {
-        throw ValidationException::withMessages(['operation' => 'Treasury history cannot be deleted.']);
+        throw ValidationException::withMessages(['operation' => __('treasury.validation.history_is_immutable')]);
     }
 
     public function entries(): HasMany

@@ -18,12 +18,14 @@ use Brick\Math\RoundingMode;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Support\Enums\Width;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class PosReturns extends Page
 {
@@ -225,6 +227,28 @@ class PosReturns extends Page
 
     public function submitPosReturn(): void
     {
+        try {
+            $this->completePosReturn();
+        } catch (AuthorizationException) {
+            $this->notifyReturnFailure('return_unauthorized');
+        } catch (HttpException $exception) {
+            $message = match ($exception->getStatusCode()) {
+                403 => 'return_unauthorized',
+                409 => 'return_context_changed',
+                422 => 'return_invalid',
+                default => null,
+            };
+
+            if ($message === null) {
+                throw $exception;
+            }
+
+            $this->notifyReturnFailure($message);
+        }
+    }
+
+    private function completePosReturn(): void
+    {
         abort_unless($this->showReturnModal && $this->returnInvoiceId !== null
             && filled($this->posReturnIdempotencyKey), 409);
         abort_unless($this->currentSession !== null, 409);
@@ -300,6 +324,16 @@ class PosReturns extends Page
             ->title(__('pos.invoice_search.return_saved'))
             ->body($this->posReturnReceipt['return_number'])
             ->success()
+            ->send();
+        $this->dispatch('pos-return-stock-updated', branchId: $this->currentSession->location_id);
+    }
+
+    private function notifyReturnFailure(string $message): void
+    {
+        Notification::make()
+            ->title(__('pos.invoice_search.return_failed'))
+            ->body(__('pos.invoice_search.'.$message))
+            ->danger()
             ->send();
     }
 

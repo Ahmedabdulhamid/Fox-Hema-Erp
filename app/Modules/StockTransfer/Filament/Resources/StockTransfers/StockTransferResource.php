@@ -2,6 +2,7 @@
 
 namespace App\Modules\StockTransfer\Filament\Resources\StockTransfers;
 
+use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
@@ -148,10 +149,8 @@ class StockTransferResource extends Resource
                         ->options(fn (Get $get): array => self::variantOptions($get('product_id')))
                         ->disabled(fn (Get $get): bool => blank($get('product_id')))
                         ->afterStateUpdated(fn (Set $set) => $set('requested_quantity', null)),
-                    TextInput::make('requested_quantity')->label(__('Requested quantity'))->required()->numeric()->minValue(0.0001)->step('0.0001')
-                        ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput(
-                            is_float($state) ? number_format($state, 4, '.', '') : $state,
-                        ))
+                    TextInput::make('requested_quantity')->label(__('Requested quantity'))->required()->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')
+                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
                         ->live(debounce: 400)
                         ->rules([fn (Get $get): Closure => function (string $attribute, mixed $value, Closure $fail) use ($get): void {
                             if (! is_scalar($value) || ! preg_match('/^\d{1,14}(?:\.\d{1,4})?$/D', (string) $value)) {
@@ -159,7 +158,7 @@ class StockTransferResource extends Resource
                             }
                             $available = self::availableQuantity($get('../../from_location_id'), $get('variant_id'));
                             if ($available !== null && BigDecimal::of((string) $value)->isGreaterThan($available)) {
-                                $fail(__('Requested quantity exceeds available stock (:available).', [
+                                $fail(__('stock_transfer.validation.requested_exceeds_available', [
                                     'available' => QuantityFormatter::format($available),
                                 ]));
                             }

@@ -8,6 +8,7 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\AuditLogger;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Reporting\Services\ProfitabilityInvalidation;
 use App\Modules\Reporting\Services\SalesProjection;
@@ -316,7 +317,8 @@ class SalesCreditNoteService
             'sales_return_id' => 'required|integer|min:1', 'sales_invoice_id' => 'required|integer|min:1',
             'credit_date' => 'required|date_format:Y-m-d', 'reason' => 'nullable|string|max:16000',
             'items' => 'required|array|min:1|max:200', 'items.*' => 'required|array:sales_return_posted_allocation_id,quantity',
-            'items.*.sales_return_posted_allocation_id' => 'required|integer|min:1|distinct', 'items.*.quantity' => 'required',
+            'items.*.sales_return_posted_allocation_id' => 'required|integer|min:1|distinct',
+            'items.*.quantity' => ['required', new WholeQuantity],
         ])->validate();
         if (array_diff(array_keys($data), ['sales_return_id', 'sales_invoice_id', 'credit_date', 'reason', 'items']) !== []) {
             $this->invalid('workflow_only');

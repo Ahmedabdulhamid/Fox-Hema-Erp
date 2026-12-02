@@ -113,10 +113,11 @@ class SalesOrderForm
                                             $set('tax_ids', array_keys(self::taxOptions($get)));
                                         }),
                                 ]),
-                                TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Quantity'))->required()->default('1')->type('number')->step('0.0001')->inputMode('decimal')
-                                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))->live(onBlur: true)
+                                TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Quantity'))->required()->default('1')
+                                    ->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')
+                                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(onBlur: true)
                                     ->partiallyRenderComponentsAfterStateUpdated(['discount_amount', 'tax_amount', 'subtotal', 'line_total', 'line-profitability', '../../order-summary'])
-                                    ->extraInputAttributes(fn (Get $get): array => ['min' => '0.0001', 'max' => $get('available_quantity') ?? '0.0000'])
+                                    ->extraInputAttributes(fn (Get $get): array => ['min' => '1', 'max' => $get('available_quantity') ?? '0.0000'])
                                     ->hint(fn (Get $get): string => __('Available').': '.QuantityFormatter::format($get('available_quantity') ?? '0.0000')),
                                 TextInput::make('unit_price')->suffix('EGP')->label(__('Unit price'))->required()->default('0')->inputMode('decimal')->live(onBlur: true)
                                     ->partiallyRenderComponentsAfterStateUpdated(['discount_amount', 'tax_amount', 'subtotal', 'line_total', 'line-profitability', '../../order-summary']),

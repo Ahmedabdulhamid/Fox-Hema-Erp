@@ -4,6 +4,7 @@ namespace App\Modules\Purchasing\Filament\Resources\VendorBills\Pages;
 
 use App\Modules\Purchasing\Filament\BillMutation;
 use App\Modules\Purchasing\Filament\ReportsBillValidationErrors;
+use App\Modules\Purchasing\Filament\Resources\VendorBills\Schemas\VendorBillForm;
 use App\Modules\Purchasing\Filament\Resources\VendorBills\VendorBillResource;
 use App\Modules\Purchasing\Services\VendorBillService;
 use Filament\Actions\Action;
@@ -31,7 +32,7 @@ class EditVendorBill extends EditRecord
             'purchase_receipt_item_id' => $match->purchase_receipt_item_id, 'quantity' => $match->matched_quantity,
         ])->all()])->all();
 
-        return $data;
+        return VendorBillForm::normalizeNumericInputs($data);
     }
 
     protected function handleRecordUpdate(Model $record, array $data): Model

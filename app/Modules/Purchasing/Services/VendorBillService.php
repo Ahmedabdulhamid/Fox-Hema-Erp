@@ -8,6 +8,7 @@ use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\PurchaseReceipt;
 use App\Modules\Purchasing\Models\PurchaseReceiptItem;
@@ -107,16 +108,16 @@ class VendorBillService
             $lines = $this->lines($order, $data);
             foreach ($this->calculator->totals($lines) as $field => $amount) {
                 if (! BigDecimal::of($bill->{$field})->isEqualTo($amount)) {
-                    $this->invalid('totals', 'Bill totals changed. Save the draft again before posting.');
+                    $this->invalid('totals', 'purchasing.vendor_bills.validation.totals_changed');
                 }
             }
             foreach ($items as $index => $item) {
                 if ($this->normalizeSnapshot($item->commercial_snapshot) !== $this->normalizeSnapshot($lines[$index]['commercial_snapshot'] ?? null)) {
-                    $this->invalid('totals', 'Bill pricing evidence changed. Save the draft again before posting.');
+                    $this->invalid('totals', 'purchasing.vendor_bills.validation.pricing_evidence_changed');
                 }
                 foreach (['subtotal', 'line_total'] as $field) {
                     if (! BigDecimal::of($item->{$field})->isEqualTo($lines[$index][$field])) {
-                        $this->invalid('totals', 'Bill totals changed. Save the draft again before posting.');
+                        $this->invalid('totals', 'purchasing.vendor_bills.validation.totals_changed');
                     }
                 }
             }
@@ -166,7 +167,7 @@ class VendorBillService
         });
         if ($receipt !== null && ((int) $receipt->purchase_order_id !== (int) $order->id || $receipt->status !== 'posted'
             || (int) $receipt->location_id !== (int) $order->location_id)) {
-            $this->invalid('receipt', 'Select a posted receipt belonging to this purchase order and location.');
+            $this->invalid('receipt', 'purchasing.vendor_bills.validation.receipt_must_match_order');
         }
         $items = [];
         $lines = $this->receiptItemsQuery($order)->when($receipt !== null, fn ($query) => $query->where('purchase_receipt_id', $receipt->id))
@@ -206,7 +207,7 @@ class VendorBillService
             $items[] = $item;
         }
         if ($items === []) {
-            $this->invalid('items', 'There are no posted receipt quantities available to bill.');
+            $this->invalid('items', 'purchasing.vendor_bills.validation.no_receipt_quantity');
         }
 
         return ['supplier_id' => $order->supplier_id, 'purchase_order_id' => $order->id, 'bill_date' => now()->toDateString(), 'items' => $items];
@@ -239,18 +240,18 @@ class VendorBillService
     {
         $data = DocumentSelectors::normalizeInput($data);
         if (array_diff(array_keys($data), ['supplier_id', 'purchase_order_id', 'bill_number', 'bill_date', 'due_date', 'notes', 'items', 'settlement_terms', 'planned_immediate_amount']) !== []) {
-            $this->invalid('bill', 'Bill status, totals and audit fields are controlled by bill operations.');
+            $this->invalid('bill', 'purchasing.vendor_bills.validation.controlled_fields');
         }
         Validator::make($data, ['supplier_id' => ['required', 'integer'], 'purchase_order_id' => ['required', 'integer'],
             'bill_number' => ['required', 'string', 'max:255'], 'bill_date' => ['required', 'date'],
             'due_date' => ['nullable', 'date', 'after_or_equal:bill_date'], 'notes' => ['nullable', 'string', 'max:16000']])->validate();
         if ((int) $data['purchase_order_id'] !== (int) $order->id || (int) $data['supplier_id'] !== (int) $order->supplier_id
             || ! in_array($order->status, ['confirmed', 'partially_received', 'received'], true)) {
-            $this->invalid('purchase_order_id', 'Bill supplier and purchase order must match a confirmed receiving document.');
+            $this->invalid('purchase_order_id', 'purchasing.vendor_bills.validation.supplier_order_mismatch');
         }
         $data['bill_number'] = trim($data['bill_number']);
         if ($data['bill_number'] === '') {
-            $this->invalid('bill_number', 'Enter the supplier invoice number.');
+            $this->invalid('bill_number', 'purchasing.vendor_bills.validation.invoice_number_required');
         }
 
         return Arr::only($data, ['supplier_id', 'purchase_order_id', 'bill_number', 'bill_date', 'due_date', 'notes']);
@@ -261,8 +262,11 @@ class VendorBillService
     {
         Validator::make(['items' => $data], ['items' => ['required', 'array', 'min:1', 'max:200'], 'items.*' => ['array'],
             'items.*.variant_id' => ['required', 'integer'], 'items.*.description' => ['nullable', 'string', 'max:255'],
+            'items.*.quantity' => ['required', new WholeQuantity],
             'items.*.allocations' => ['required', 'array', 'min:1', 'max:200'],
-            'items.*.allocations.*' => ['array'], 'items.*.allocations.*.purchase_receipt_item_id' => ['required', 'integer']])->validate();
+            'items.*.allocations.*' => ['array'],
+            'items.*.allocations.*.purchase_receipt_item_id' => ['required', 'integer'],
+            'items.*.allocations.*.quantity' => ['required', new WholeQuantity]])->validate();
         $order->receipts()->orderBy('id')->lockForUpdate()->get();
         $receipts = $order->receiptItems()->with(['purchaseReceipt', 'purchaseOrderItem'])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $billedByOrderLine = $this->billedQuantitiesByOrderLine($order);
@@ -272,7 +276,7 @@ class VendorBillService
         foreach (array_values($data) as $index => $line) {
             $prefix = 'items.'.$index.'.';
             if (array_diff(array_keys($line), ['variant_id', 'description', 'quantity', 'unit_price', 'discount_amount', 'tax_amount', 'allocations']) !== []) {
-                $this->invalid($prefix.'quantity', 'Bill status, totals and audit fields are controlled by bill operations.');
+                $this->invalid($prefix.'quantity', 'purchasing.vendor_bills.validation.controlled_fields');
             }
             $base = $this->calculator->line(['quantity' => $line['quantity'] ?? null, 'unit_price' => $line['unit_price'] ?? null], $prefix);
             $sum = BigDecimal::zero();
@@ -281,7 +285,7 @@ class VendorBillService
             $allocations = [];
             foreach ($line['allocations'] as $allocation) {
                 if (array_diff(array_keys($allocation), ['purchase_receipt_item_id', 'quantity']) !== []) {
-                    $this->invalid($prefix.'allocations', 'Invalid receipt allocation.');
+                    $this->invalid($prefix.'allocations', 'purchasing.vendor_bills.validation.invalid_receipt_allocation');
                 }
                 $receipt = $receipts->get($allocation['purchase_receipt_item_id']);
                 if ($receipt === null || $receipt->purchaseReceipt->status !== 'posted'
@@ -290,23 +294,23 @@ class VendorBillService
                     || (int) $receipt->purchaseOrderItem->purchase_order_id !== (int) $order->id
                     || (int) $receipt->purchaseOrderItem->variant_id !== (int) $line['variant_id']
                     || ($poLineId !== null && $poLineId !== (int) $receipt->purchase_order_item_id)) {
-                    $this->invalid($prefix.'allocations', 'Receipt, purchase order, variant and location must match.');
+                    $this->invalid($prefix.'allocations', 'purchasing.vendor_bills.validation.receipt_order_variant_location_mismatch');
                 }
                 $poLineId = (int) $receipt->purchase_order_item_id;
                 if (isset($seen[$receipt->id])) {
-                    $this->invalid($prefix.'allocations', 'Duplicate receipt allocation within a bill line.');
+                    $this->invalid($prefix.'allocations', 'purchasing.vendor_bills.validation.duplicate_receipt_allocation');
                 }
                 $seen[$receipt->id] = true;
                 $quantity = $this->calculator->decimal($allocation['quantity'] ?? null, $prefix.'allocations', 18, 4);
                 if (! BigDecimal::of($quantity)->isPositive()) {
-                    $this->invalid($prefix.'allocations', 'Matched quantity must be positive.');
+                    $this->invalid($prefix.'allocations', 'purchasing.vendor_bills.validation.matched_quantity_positive');
                 }
                 $sum = $sum->plus($quantity);
                 $aggregate[$receipt->id] = (string) BigDecimal::of($aggregate[$receipt->id] ?? '0')->plus($quantity);
                 $allocations[] = ['purchase_receipt_item_id' => $receipt->id, 'matched_quantity' => $quantity];
             }
             if (! $sum->isEqualTo($base['quantity'])) {
-                $this->invalid($prefix.'quantity', 'Matched quantities must equal the bill line quantity.');
+                $this->invalid($prefix.'quantity', 'purchasing.vendor_bills.validation.matched_quantity_mismatch');
             }
             $source = $receipts->get(array_key_first($seen))->purchaseOrderItem;
             if ($source->commercial_snapshot !== null) {
@@ -336,7 +340,7 @@ class VendorBillService
             $remaining = BigDecimal::of($receipts[$receiptId]->quantity)
                 ->minus($billedByReceipt->get($receiptId, '0'))->toScale(4);
             if (BigDecimal::of($quantity)->isGreaterThan($remaining)) {
-                $this->invalid('items', 'Bill quantity exceeds the remaining posted receipt quantity.');
+                $this->invalid('items', 'purchasing.vendor_bills.validation.quantity_exceeds_receipt_remaining');
             }
         }
 
@@ -407,14 +411,14 @@ class VendorBillService
     private function draft(VendorBill $bill): void
     {
         if ($bill->status !== 'draft') {
-            $this->invalid('status', 'Only draft bills can be edited, posted or cancelled. Posted corrections require a future credit note workflow.');
+            $this->invalid('status', 'purchasing.vendor_bills.validation.draft_only');
         }
     }
 
     private function checkRevision(VendorBill $bill, string $revision): void
     {
         if (! hash_equals($this->revision($bill), $revision)) {
-            $this->invalid('revision', 'This bill changed. Reload before continuing.');
+            $this->invalid('revision', 'purchasing.vendor_bills.validation.revision_changed');
         }
     }
 
@@ -440,7 +444,7 @@ class VendorBillService
             if (! str_contains($exception->getMessage(), 'uq_vendor_bills_supplier_number')) {
                 throw $exception;
             }
-            $this->invalid('bill_number', 'This supplier invoice number already exists.');
+            $this->invalid('bill_number', 'purchasing.vendor_bills.validation.invoice_number_exists');
         }
     }
 

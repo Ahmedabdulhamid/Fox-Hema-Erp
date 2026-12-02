@@ -1,4 +1,4 @@
-import { formatNumeric, formatMoney as formatCurrency } from './numeric-format.js';
+import { formatNumeric, formatMoney as formatCurrency, normalizeNumericInput } from './numeric-format.js';
 
 const databaseName = 'fox-hema-pos';
 const databaseVersion = 10;
@@ -365,12 +365,8 @@ function wholeQuantityUnits(value) {
     return units;
 }
 
-function quantityText(value) {
-    return String(value).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
-}
-
 function formatQuantity(value) {
-    return formatNumeric(quantityText(value));
+    return formatNumeric(value);
 }
 
 function formatMoney(value) {
@@ -395,7 +391,7 @@ function formatMoneyUnits(units) {
 function returnQuantityStep(value, direction, available) {
     const current = wholeQuantityUnits(value);
     const next = current + BigInt(direction) * 10000n;
-    return quantityText(decimalText(next < 10000n || next > available ? current : next));
+    return normalizeNumericInput(decimalText(next < 10000n || next > available ? current : next));
 }
 
 async function validateSyncQuantities(record, items, update) {
@@ -1497,7 +1493,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 }
                 const cashReceived = wire.$get('cashReceived');
                 if (cashReceived !== undefined && cashReceived !== null) {
-                    elements.cashReceived.value = String(cashReceived);
+                    elements.cashReceived.value = normalizeNumericInput(String(cashReceived) || '0');
                     const cashApplied = Object.entries(offlineTenders).reduce((sum, [methodId, tender]) => {
                         const method = catalog?.payment_methods.find((item) => String(item.id) === methodId);
                         return method?.type === 'cash' ? sum + unitsOrZero(tender.amount) : sum;
@@ -1514,7 +1510,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                             const method = catalog?.payment_methods.find((item) => String(item.id) === methodId);
                             return method?.type === 'cash' ? sum + unitsOrZero(tender.amount) : sum;
                         }, 0n);
-                        await wire.$set('cashReceived', cashApplied > 0n ? (elements.cashReceived.value || '0.0000') : '0.0000');
+                        await wire.$set('cashReceived', cashApplied > 0n ? (elements.cashReceived.value || '0') : '0');
                         offlineCartDirty = false;
                         offlinePaymentDirty = false;
                     })
@@ -1809,7 +1805,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             selectedVariantIds[product.id] = variant.id;
             const card = makeElement('article', 'fox-pos-product-card');
             if (product.discounts?.length === 1) {
-                card.append(makeElement('span', 'fox-pos-product-badge', labels.discountBadge.replace(':value', String(product.discounts[0].value).replace(/\.?0+$/, ''))));
+                card.append(makeElement('span', 'fox-pos-product-badge', labels.discountBadge.replace(':value', normalizeNumericInput(product.discounts[0].value))));
             }
             const image = makeElement('img', 'fox-pos-product-image');
             image.src = imageSource(variant.image || product.image);
@@ -1905,7 +1901,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             offlineTenders = {};
             lastOfflineQuoteTotal = null;
             isAddingAdditionalPaymentMethod = false;
-            elements.cashReceived.value = '0.00';
+            elements.cashReceived.value = '0';
             cashReceivedEdited = false;
         } else if (catalog && Object.keys(offlineTenders).length === 0) {
             const method = catalog.payment_methods.find((item) => String(item.id) === elements.paymentMethod.value)
@@ -1916,7 +1912,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 offlineTenders = {
                     [method.id]: { amount: quote.total_amount, external_reference: '' },
                 };
-                elements.cashReceived.value = method.type === 'cash' ? quote.total_amount : '0.00';
+                elements.cashReceived.value = method.type === 'cash' ? normalizeNumericInput(quote.total_amount) : '0';
                 cashReceivedEdited = false;
                 lastOfflineQuoteTotal = quote.total_amount;
             }
@@ -1928,7 +1924,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                     tender.amount = quote.total_amount;
                     const method = catalog?.payment_methods.find((item) => String(item.id) === methodId);
                     if (method?.type === 'cash' && !cashReceivedEdited) {
-                        elements.cashReceived.value = quote.total_amount;
+                        elements.cashReceived.value = normalizeNumericInput(quote.total_amount);
                     }
                 }
             }
@@ -1970,7 +1966,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             let surchargeDetails = null;
             if (method.surcharge_enabled && method.type !== 'cash') {
                 surchargeDetails = makeElement('div', 'col-span-full grid gap-1');
-                const surchargeValue = String(method.surcharge_value ?? '0').replace(/\.?0+$/, '');
+                const surchargeValue = normalizeNumericInput(method.surcharge_value ?? '0');
                 surchargeDetails.append(makeElement('small', '', labels.surchargeRule
                     .replace(':value', surchargeValue)
                     .replace(':type', labels[method.surcharge_type] ?? method.surcharge_type)));
@@ -1987,7 +1983,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                     delete offlineTenders[methodId];
                     isAddingAdditionalPaymentMethod = false;
                     if (method.type === 'cash' && cashAllocatedUnits() === 0n) {
-                        elements.cashReceived.value = '0.00';
+                        elements.cashReceived.value = '0';
                         cashReceivedEdited = false;
                     }
                     offlinePaymentDirty = activeMode === true;
@@ -2001,7 +1997,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             amountInput.type = 'number';
             amountInput.min = '0';
             amountInput.step = '0.01';
-            amountInput.value = tender.amount;
+            amountInput.value = tender.amount === '' ? '' : normalizeNumericInput(tender.amount);
             amountInput.dataset.tenderAmount = methodId;
             const otherAllocated = allocated - amount;
             amountInput.max = decimalText(decimalUnits(quote.total_amount) > otherAllocated
@@ -2010,7 +2006,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             amountInput.addEventListener('input', () => {
                 tender.amount = amountInput.value;
                 if (method.type === 'cash' && !cashReceivedEdited) {
-                    elements.cashReceived.value = amountInput.value || '0.00';
+                    elements.cashReceived.value = amountInput.value || '0';
                 }
                 offlinePaymentDirty = activeMode === true;
                 renderPayment(quote, false);
@@ -2472,7 +2468,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             quantity.type = 'number';
             quantity.inputMode = 'numeric';
             quantity.min = '1';
-            quantity.max = quantityText(decimalText(available));
+            quantity.max = normalizeNumericInput(decimalText(available));
             quantity.step = '1';
             quantity.value = '1';
             quantity.disabled = true;
@@ -3248,7 +3244,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             await refreshLocalStock();
             stockChannel?.postMessage({ type: 'stock-updated' });
             elements.paymentModal.hidden = true;
-            elements.cashReceived.value = '0.00';
+            elements.cashReceived.value = '0';
             cashReceivedEdited = false;
             renderCart();
             renderReceipt(queuedSale);
@@ -3414,7 +3410,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         lastOfflineQuoteTotal = null;
         isAddingAdditionalPaymentMethod = false;
         cashReceivedEdited = false;
-        elements.cashReceived.value = '0.00';
+        elements.cashReceived.value = '0';
         offlineCartDirty = activeMode === true;
         renderCart();
     });
@@ -3425,7 +3421,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         offlineTenders = {
             [method.id]: { amount: quote.total_amount, external_reference: '' },
         };
-        elements.cashReceived.value = method.type === 'cash' ? quote.total_amount : '0.00';
+        elements.cashReceived.value = method.type === 'cash' ? normalizeNumericInput(quote.total_amount) : '0';
         cashReceivedEdited = false;
         lastOfflineQuoteTotal = quote.total_amount;
         isAddingAdditionalPaymentMethod = false;
@@ -3450,7 +3446,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         }
         offlineTenders[method.id] = { amount: decimalText(remaining), external_reference: '' };
         if (method.type === 'cash' && !cashReceivedEdited) {
-            elements.cashReceived.value = decimalText(remaining);
+            elements.cashReceived.value = normalizeNumericInput(decimalText(remaining));
         }
         isAddingAdditionalPaymentMethod = false;
         offlinePaymentDirty = activeMode === true;

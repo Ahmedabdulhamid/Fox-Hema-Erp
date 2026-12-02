@@ -6,7 +6,12 @@ use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\Inventory\Data\StockPostingCommand;
 use App\Modules\Inventory\Data\SystemPostingContext;
+use App\Modules\Inventory\Enums\StockMovementType;
+use App\Modules\InventoryCosting\Services\StockIssueValuationService;
+use App\Modules\POS\Data\PosContext;
+use App\Modules\Sales\Models\SalesDeliveryItem;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Spatie\Permission\PermissionRegistrar;
@@ -59,9 +64,21 @@ class InventoryAccess
         return $actor->isGlobalSuperAdmin() ? $query : $query->whereKey(getPermissionsTeamId());
     }
 
-    public function authorizePosting(User|SystemPostingContext $actor, int $locationId): void
+    public function authorizePosting(User|SystemPostingContext $actor, int $locationId, ?PosContext $posContext = null, ?StockPostingCommand $command = null): void
     {
         abort_unless(Location::whereKey($locationId)->where('is_active', true)->exists(), 403);
+        if ($posContext !== null) {
+            abort_unless($actor instanceof User && $command !== null
+                && $command->type === StockMovementType::Sale
+                && $command->reference instanceof SalesDeliveryItem
+                && app(StockIssueValuationService::class)->authorizesCommand($command, $actor)
+                && $posContext->locationId === $locationId
+                && app(ModuleAccess::class)->isActive('inventory')
+                && app(ModuleAccess::class)->isPermissionMappedToModule('inventory', InventoryPermissions::POST), 403);
+            $posContext->validate($actor);
+
+            return;
+        }
         if ($actor instanceof SystemPostingContext) {
             abort_unless(app()->runningInConsole() && preg_match('/^[a-z][a-z0-9_.-]{0,79}$/', $actor->name)
                 && in_array($actor->name, config('inventory.system_actors', []), true)
@@ -80,5 +97,14 @@ class InventoryAccess
             $registrar->setPermissionsTeamId($previous);
             $actor->unsetRelation('roles')->unsetRelation('permissions');
         }
+    }
+
+    public function authorizePosDelivery(User $actor, PosContext $context, int $locationId): void
+    {
+        abort_unless($context->locationId === $locationId
+            && Location::whereKey($locationId)->where('is_active', true)->exists()
+            && app(ModuleAccess::class)->isActive('inventory')
+            && app(ModuleAccess::class)->isPermissionMappedToModule('inventory', InventoryPermissions::POST), 403);
+        $context->validate($actor);
     }
 }

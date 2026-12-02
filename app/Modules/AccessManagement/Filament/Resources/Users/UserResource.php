@@ -185,15 +185,8 @@ class UserResource extends Resource
                     ->in(fn (): array => collect(app(PermissionGroups::class)->options(auth()->user()))
                         ->flatMap(fn (array $permissions): array => array_keys($permissions))->all())
                     ->live()->columnSpanFull(),
-                Text::make(function (Get $get): string {
-                    if ($get('access_location_id') === 'global') {
-                        return __('For regular users, select an assigned location to grant panel access.');
-                    }
-
-                    return app(UserAccessManager::class)->allowsPanelAccess($get('role_ids') ?? [], $get('permission_ids') ?? [])
-                        ? __('Selected permissions allow panel access in this location when the account is active.')
-                        : __('This selection does not grant panel access. Choose a role or additional permission that allows viewing a panel page.');
-                })->icon('heroicon-m-information-circle')->columnSpanFull(),
+                Text::make(__('role_templates.user_access_notice'))
+                    ->icon('heroicon-m-information-circle')->columnSpanFull(),
             ])->columnSpanFull(),
         ]);
     }

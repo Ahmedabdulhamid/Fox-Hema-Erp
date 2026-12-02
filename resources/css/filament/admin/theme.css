@@ -102,6 +102,10 @@ body:not(:has([data-pos-terminal])) .fi-modal-window {
     border-radius: var(--fox-radius);
     box-shadow: var(--fox-shadow);
 }
+body:not(:has([data-pos-terminal])) .fi-modal-window > :is(.fi-modal-header, .fi-modal-footer) {
+    background: var(--fox-surface);
+    color: var(--fox-ink);
+}
 .fi-section { overflow: visible; }
 .fi-section-header { min-width: 0; padding: .9rem 1.1rem; background: var(--fox-surface); border-block-end: 1px solid var(--fox-border); border-radius: var(--fox-radius) var(--fox-radius) 0 0; }
 .fi-section-header-heading { color: var(--fox-ink); font-size: .95rem; font-weight: 700; line-height: 1.4; }

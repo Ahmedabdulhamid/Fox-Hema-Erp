@@ -3,9 +3,15 @@
 namespace Tests\Feature\AccessManagement;
 
 use App\Modules\AccessManagement\Database\Seeders\AccessManagementSeeder;
+use App\Modules\AccessManagement\Filament\Pages\Dashboard;
+use App\Modules\AccessManagement\Filament\Resources\Permissions\PermissionResource;
 use App\Modules\AccessManagement\Filament\Resources\Roles\Pages\CreateRole;
+use App\Modules\AccessManagement\Filament\Widgets\AccessStats;
+use App\Modules\AccessManagement\Filament\Widgets\LocationsOverview;
+use App\Modules\AccessManagement\Filament\Widgets\RecentSecurityEvents;
 use App\Modules\AccessManagement\Models\AuthEvent;
 use App\Modules\AccessManagement\Models\Location;
+use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\Permission;
 use App\Modules\AccessManagement\Models\Role;
 use App\Modules\AccessManagement\Models\User;
@@ -13,13 +19,18 @@ use App\Modules\AccessManagement\Policies\RolePolicy;
 use App\Modules\AccessManagement\Services\AuditLogger;
 use App\Modules\AccessManagement\Services\LocationContext;
 use App\Modules\AccessManagement\Services\ModuleRegistry;
+use App\Modules\AccessManagement\Services\RoleAccessManager;
+use App\Modules\AccessManagement\Services\RoleTemplateCatalog;
 use App\Modules\AccessManagement\Services\SessionManager;
+use App\Modules\POS\Filament\Pages\PosTerminal;
+use App\Modules\Reporting\Filament\Pages\InventoryReports;
 use Filament\Facades\Filament;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\Concerns\RefreshDatabase;
@@ -73,6 +84,169 @@ class AccessManagementTest extends TestCase
         $unauthorized = User::factory()->create(['is_active' => true]);
         $this->assertFalse($inactive->canAccessPanel($panel));
         $this->assertFalse($unauthorized->canAccessPanel($panel));
+    }
+
+    public function test_permission_view_routes_use_the_non_nullable_primary_key(): void
+    {
+        $permission = new Permission;
+        $permission->forceFill(['id' => 42, 'slug' => null, 'uuid' => null]);
+
+        $this->assertSame('id', $permission->getRouteKeyName());
+        $this->assertSame(42, $permission->getRouteKey());
+        $this->assertSame('permissions.id', PermissionResource::getRecordRouteKeyName());
+        $this->assertStringContainsString(
+            '/admin/permissions/42',
+            PermissionResource::getUrl('view', ['record' => $permission], panel: 'admin'),
+        );
+    }
+
+    public function test_pos_only_user_can_access_the_panel_without_administrative_permissions(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        $location = Location::create(['name' => 'POS Branch', 'code' => 'POS-BR', 'type' => 'branch', 'is_active' => true]);
+        $user = $this->userAtLocationWithPermissions($location, 'pos_only', [
+            'pos.view', 'pos.checkout', 'pos.shifts.open', 'pos.shifts.close',
+        ]);
+        Module::query()->where('code', 'pos')->update(['is_active' => true]);
+
+        $this->assertTrue($user->canAccessPanel(Filament::getPanel('admin')));
+        $this->assertFalse($user->fresh()->can('users.view'));
+        $this->actingAs($user);
+        $this->assertTrue(PosTerminal::canAccess());
+        Module::query()->where('code', 'pos')->update(['is_active' => false]);
+        $this->assertFalse($user->fresh()->canAccessPanel(Filament::getPanel('admin')));
+    }
+
+    public function test_reporting_only_user_can_access_an_authorized_report_page(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        $location = Location::create(['name' => 'Reports Branch', 'code' => 'RPT-BR', 'type' => 'branch', 'is_active' => true]);
+        $user = $this->userAtLocationWithPermissions($location, 'reports_only', [
+            'reporting.inventory.view',
+            'inventory.stock_balances.view',
+            'inventory.stock_movements.view',
+        ]);
+        Module::query()->whereIn('code', ['reporting', 'inventory'])->update(['is_active' => true]);
+
+        $this->assertTrue($user->canAccessPanel(Filament::getPanel('admin')));
+        $this->assertFalse($user->fresh()->can('users.view'));
+        $this->actingAs($user);
+        $this->assertTrue(InventoryReports::canAccess());
+    }
+
+    public function test_panel_access_evaluates_permissions_in_each_assigned_location(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        $first = Location::create(['name' => 'First Branch', 'code' => 'FIRST-BR', 'type' => 'branch', 'is_active' => true]);
+        $second = Location::create(['name' => 'Second Branch', 'code' => 'SECOND-BR', 'type' => 'branch', 'is_active' => true]);
+        $user = $this->userAtLocationWithPermissions($first, 'first_branch_pos', ['pos.view']);
+        $user->locations()->attach($second);
+        Module::query()->where('code', 'pos')->update(['is_active' => true]);
+
+        app(LocationContext::class)->setFor($user, $second->id);
+        $this->assertFalse($user->fresh()->can('pos.view'));
+        $this->assertTrue($user->canAccessPanel(Filament::getPanel('admin')));
+        $this->assertSame((int) $first->id, (int) getPermissionsTeamId());
+    }
+
+    public function test_operational_dashboard_hides_ungranted_administrative_widgets(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        $location = Location::create(['name' => 'Dashboard Branch', 'code' => 'DASH-BR', 'type' => 'branch', 'is_active' => true]);
+        $user = $this->userAtLocationWithPermissions($location, 'dashboard_pos', ['pos.view']);
+        Module::query()->where('code', 'pos')->update(['is_active' => true]);
+        app(LocationContext::class)->setFor($user, $location->id);
+        $this->actingAs($user);
+
+        $this->assertTrue(Dashboard::canAccess());
+        $this->assertFalse(AccessStats::canView());
+        $this->assertFalse(LocationsOverview::canView());
+        $this->assertFalse(RecentSecurityEvents::canView());
+        $this->assertCount(0, app(LocationsOverview::class)->locations());
+        $this->assertCount(0, app(RecentSecurityEvents::class)->events());
+    }
+
+    public function test_role_template_defaults_respect_delegation_and_location_type(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        $branch = Location::create(['name' => 'Template Branch', 'code' => 'TMPL-BR', 'type' => 'branch', 'is_active' => true]);
+        $warehouse = Location::create(['name' => 'Template Warehouse', 'code' => 'TMPL-WH', 'type' => 'warehouse', 'is_active' => true]);
+        $actor = $this->userAtLocationWithPermissions($branch, 'template_author', [
+            'roles.create',
+            'permissions.assign',
+            'pos.view',
+            'pos.checkout',
+            'pos.shifts.open',
+            'pos.shifts.close',
+        ]);
+        $catalog = app(RoleTemplateCatalog::class);
+
+        $this->assertArrayHasKey('cashier', $catalog->optionsFor($actor, $branch->id));
+        $this->assertArrayNotHasKey('cashier', $catalog->optionsFor($actor, $warehouse->id));
+        $this->assertEqualsCanonicalizing(
+            Permission::query()->whereIn('name', ['pos.view', 'pos.checkout', 'pos.shifts.open', 'pos.shifts.close'])
+                ->pluck('id')->map(fn ($id): int => (int) $id)->all(),
+            $catalog->permissionIdsFor($actor, 'cashier', $branch->id),
+        );
+        $this->expectException(ValidationException::class);
+        $catalog->permissionIdsFor($actor, 'accountant', $branch->id);
+    }
+
+    public function test_selecting_a_role_template_populates_the_permission_matrix(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        $this->provisionTestSuperAdmin();
+        $admin = User::where('email', 'admin@example.test')->firstOrFail();
+        $admin->forceFill(['must_change_password' => false])->save();
+        $location = Location::create(['name' => 'Template UI Branch', 'code' => 'TMPL-UI', 'type' => 'branch', 'is_active' => true]);
+        $expectedPermissionIds = app(RoleTemplateCatalog::class)->permissionIdsFor($admin, 'cashier', $location->id);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+
+        $component = Livewire::actingAs($admin)->test(CreateRole::class)
+            ->fillForm(['name' => 'template_ui_test', 'scope' => 'location', 'location_id' => $location->id])
+            ->set('data.permission_template', 'cashier');
+
+        $this->assertEqualsCanonicalizing($expectedPermissionIds, $component->get('data.permission_ids'));
+    }
+
+    public function test_role_template_save_keeps_existing_permission_delegation_enforced(): void
+    {
+        $this->seed(AccessManagementSeeder::class);
+        $location = Location::create(['name' => 'Delegation Branch', 'code' => 'DELEG-BR', 'type' => 'branch', 'is_active' => true]);
+        $actor = $this->userAtLocationWithPermissions($location, 'template_delegator', [
+            'roles.create',
+            'permissions.assign',
+            'pos.view',
+            'pos.checkout',
+            'pos.shifts.open',
+            'pos.shifts.close',
+        ]);
+        $catalog = app(RoleTemplateCatalog::class);
+        $permissionIds = $catalog->permissionIdsFor($actor, 'cashier', $location->id);
+
+        $role = app(RoleAccessManager::class)->save($actor, [
+            'name' => 'scoped_cashier_template',
+            'scope' => 'location',
+            'location_id' => $location->id,
+            'permission_template' => 'cashier',
+            'permission_ids' => $permissionIds,
+        ]);
+        $this->assertEqualsCanonicalizing(
+            ['pos.view', 'pos.checkout', 'pos.shifts.open', 'pos.shifts.close'],
+            $role->permissions()->pluck('name')->all(),
+        );
+
+        $this->expectException(AuthorizationException::class);
+        app(RoleAccessManager::class)->save($actor, [
+            'name' => 'unowned_accountant_template',
+            'scope' => 'location',
+            'location_id' => $location->id,
+            'permission_template' => 'accountant',
+            'permission_ids' => Permission::query()->whereIn('name', [
+                'payments.view', 'sales.invoices.view', 'purchasing.vendor_bills.view',
+                'purchasing.vendor_payments.view', 'treasury.accounts.view', 'reporting.treasury.view',
+            ])->pluck('id')->all(),
+        ]);
     }
 
     public function test_global_super_admin_can_access_panel_and_system_role_is_protected(): void
@@ -260,5 +434,25 @@ class AccessManagementTest extends TestCase
 
         $role = Role::where('name', 'matrix_manager')->where('location_id', $location->id)->firstOrFail();
         $this->assertEqualsCanonicalizing($permissionIds, $role->permissions()->pluck('permissions.id')->all());
+    }
+
+    /**
+     * @param  list<string>  $permissionNames
+     */
+    private function userAtLocationWithPermissions(Location $location, string $roleName, array $permissionNames): User
+    {
+        $user = User::factory()->create(['is_active' => true]);
+        $user->locations()->attach($location);
+        app(LocationContext::class)->setFor($user, (int) $location->id);
+
+        $role = Role::create([
+            'name' => $roleName,
+            'guard_name' => 'web',
+            'location_id' => $location->id,
+        ]);
+        $role->syncPermissions($permissionNames);
+        $user->assignRole($role);
+
+        return $user;
     }
 }

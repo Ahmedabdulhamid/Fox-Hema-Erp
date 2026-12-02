@@ -11,4 +11,9 @@ class Permission extends SpatiePermission
     use HasPublicSlug, HasPublicUuid {
         HasPublicSlug::getRouteKeyName insteadof HasPublicUuid;
     }
+
+    public function getRouteKeyName(): string
+    {
+        return $this->getKeyName();
+    }
 }

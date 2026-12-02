@@ -4,6 +4,7 @@ namespace App\Modules\Purchasing\Filament\Resources\VendorBills\Pages;
 
 use App\Modules\Purchasing\Filament\BillMutation;
 use App\Modules\Purchasing\Filament\ReportsBillValidationErrors;
+use App\Modules\Purchasing\Filament\Resources\VendorBills\Schemas\VendorBillForm;
 use App\Modules\Purchasing\Filament\Resources\VendorBills\VendorBillResource;
 use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\PurchaseReceipt;
@@ -35,6 +36,7 @@ class CreateVendorBill extends CreateRecord
 
                 return app(VendorBillService::class)->prefill(auth()->user(), $order, $receipt);
             });
+            $data = VendorBillForm::normalizeNumericInputs($data);
             $data['purchase_order_id'] = PurchaseOrder::findOrFail($data['purchase_order_id'])->uuid;
             $this->form->fill($data);
         } catch (ValidationException $exception) {

@@ -21,12 +21,16 @@ use App\Modules\POS\Services\PosPermissions;
 use App\Modules\POS\Services\PosShiftService;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\Purchasing\Models\Supplier;
+use App\Modules\Purchasing\Services\PurchasingPermissions;
+use App\Modules\Purchasing\Services\VendorPaymentService;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Services\SalesOrderConfirmationService;
 use App\Modules\Sales\Services\SalesOrderService;
 use App\Modules\Sales\Services\SalesPermissions;
 use App\Modules\Treasury\Models\TreasuryAccount;
+use App\Modules\Treasury\Models\TreasuryOperation;
 use App\Modules\Treasury\Services\TreasuryAccounts;
 use App\Modules\Treasury\Services\TreasuryPermissions;
 use App\Modules\Treasury\Services\TreasuryService;
@@ -139,6 +143,51 @@ class PosFoundationIntegrationTest extends TestCase
         $this->assertDatabaseCount('treasury_operations', 1);
         $this->assertDatabaseCount('treasury_entries', 1);
         $this->assertDatabaseCount('stock_movements', 0);
+    }
+
+    public function test_non_pos_invoice_cash_receipt_reconciles_to_active_shift_once(): void
+    {
+        $order = SalesOrder::factory()->create([
+            'location_id' => $this->branch->id,
+            'channel' => 'manual',
+            'created_by' => $this->actor->id,
+        ]);
+        $invoice = SalesInvoice::factory()->create([
+            'sales_order_id' => $order->id,
+            'location_id' => $this->branch->id,
+            'total_amount' => '100',
+            'subtotal' => '100',
+            'created_by' => $this->actor->id,
+        ]);
+        DB::table('sales_invoices')->where('id', $invoice->id)->update([
+            'status' => 'posted',
+            'posted_at' => now(),
+            'posted_by' => $this->actor->id,
+        ]);
+
+        $key = (string) Str::uuid7();
+        $payment = app(CustomerPayments::class)->payInvoice($this->actor, $invoice, $this->data(), $key);
+        $replayedPayment = app(CustomerPayments::class)->payInvoice($this->actor, $invoice, $this->data(), $key);
+
+        $this->assertSame($payment->id, $replayedPayment->id);
+        $this->assertDatabaseCount('payment_allocations', 1);
+        $this->assertDatabaseCount('treasury_entries', 1);
+        $this->assertSame('100.0000', app(TreasuryService::class)->balance($this->actor, $this->cash));
+        $operation = TreasuryOperation::where('source_type', 'payment')
+            ->where('source_reference', $payment->uuid)
+            ->firstOrFail();
+        $this->assertSame(1, PosCashMovement::where('treasury_operation_id', $operation->id)->count());
+
+        $this->transaction->update(['sync_status' => 'completed']);
+        $closed = app(PosShiftService::class)->close(
+            $this->actor,
+            (int) $this->shift->id,
+            ['counted_cash' => '100', 'tender_counts' => []],
+            (string) Str::uuid7(),
+        );
+
+        $this->assertSame('closed', $closed->status);
+        $this->assertSame('100.0000', $closed->expected_cash);
     }
 
     public function test_context_is_part_of_idempotency_and_cannot_be_added_after_posting(): void
@@ -297,37 +346,183 @@ class PosFoundationIntegrationTest extends TestCase
 
     #[TestWith(['open'])]
     #[TestWith(['closing'])]
-    public function test_general_treasury_posting_cannot_change_an_active_drawer(string $status): void
+    public function test_treasury_vouchers_reconcile_with_open_drawers_and_wait_for_closing_shifts(string $status): void
     {
-        $this->shift->update(['status' => $status]);
+        $this->shift->update(['status' => $status, 'opening_cash' => '0']);
         $other = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'created_by' => $this->actor->id]);
         $treasury = app(TreasuryService::class);
-        foreach ([
-            ['type' => 'cash_deposit', 'account_id' => $this->cash->id],
-            ['type' => 'cash_withdrawal', 'account_id' => $this->cash->id],
-            ['type' => 'transfer', 'account_id' => $this->cash->id, 'destination_account_id' => $other->id],
-            ['type' => 'transfer', 'account_id' => $other->id, 'destination_account_id' => $this->cash->id],
-        ] as $data) {
-            $draft = $treasury->createDraft($this->actor, $data + [
-                'amount' => '10', 'effective_date' => today()->toDateString(),
-                'source_type' => 'external_other', 'source_reference' => 'pos-cash-movement:'.Str::uuid7(),
-                'reason' => 'General Treasury movement',
-            ], (string) Str::uuid7());
+        $receipt = $treasury->createDraft($this->actor, [
+            'type' => 'cash_deposit', 'account_id' => $this->cash->id, 'amount' => '25',
+            'effective_date' => today()->toDateString(), 'source_type' => 'external_other',
+            'source_reference' => 'TREASURY-RECEIPT-'.Str::uuid7(), 'reason' => 'Cash receipt',
+        ], (string) Str::uuid7());
+
+        if ($status === 'closing') {
             try {
-                $treasury->post($this->actor, $draft);
-                $this->fail('Active drawer accepted a general Treasury movement.');
+                $treasury->post($this->actor, $receipt);
+                $this->fail('A Treasury voucher posted while the shift was closing.');
             } catch (ValidationException $exception) {
                 $this->assertArrayHasKey('account', $exception->errors());
+                $this->assertSame(__('treasury.validation.drawer_closing'), $exception->errors()['account'][0]);
             }
-            $this->assertSame('draft', $draft->fresh()->status);
-        }
-        $this->assertDatabaseCount('treasury_entries', 0);
+            $this->assertSame('draft', $receipt->fresh()->status);
+            $this->assertDatabaseCount('treasury_entries', 0);
 
-        $allowed = $treasury->createDraft($this->actor, [
-            'type' => 'cash_deposit', 'account_id' => $other->id, 'amount' => '10',
-            'effective_date' => today()->toDateString(), 'source_type' => 'external_other', 'source_reference' => 'OTHER-1', 'reason' => 'Other drawer',
+            return;
+        }
+
+        $receipt = $treasury->post($this->actor, $receipt);
+        $this->assertSame($receipt->id, $treasury->post($this->actor, $receipt)->id);
+        $this->assertSame(1, PosCashMovement::where('treasury_operation_id', $receipt->id)->count());
+
+        $insufficientWithdrawal = $treasury->createDraft($this->actor, [
+            'type' => 'cash_withdrawal', 'account_id' => $this->cash->id, 'amount' => '26',
+            'effective_date' => today()->toDateString(), 'source_type' => 'external_other',
+            'source_reference' => 'TREASURY-PAYMENT-'.Str::uuid7(), 'reason' => 'Cash payment',
         ], (string) Str::uuid7());
-        $this->assertSame('posted', $treasury->post($this->actor, $allowed)->status);
+        try {
+            $treasury->post($this->actor, $insufficientWithdrawal);
+            $this->fail('A cash payment exceeding the available balance was accepted.');
+        } catch (ValidationException $exception) {
+            $this->assertSame(__('treasury.validation.insufficient_cash_balance'), $exception->errors()['balance'][0]);
+        }
+        $this->assertSame('draft', $insufficientWithdrawal->fresh()->status);
+
+        $withdrawal = $treasury->createDraft($this->actor, [
+            'type' => 'cash_withdrawal', 'account_id' => $this->cash->id, 'amount' => '10',
+            'effective_date' => today()->toDateString(), 'source_type' => 'external_other',
+            'source_reference' => 'TREASURY-PAYMENT-'.Str::uuid7(), 'reason' => 'Cash payment',
+        ], (string) Str::uuid7());
+        $treasury->post($this->actor, $withdrawal);
+
+        $destinationDevice = PosDevice::factory()->create(['location_id' => $this->branch->id]);
+        $destinationShift = PosSession::factory()->create([
+            'pos_device_id' => $destinationDevice->id,
+            'location_id' => $this->branch->id,
+            'opened_by' => $this->actor->id,
+            'cash_treasury_account_id' => $other->id,
+            'opening_cash' => '0',
+        ]);
+        $transfer = $treasury->createDraft($this->actor, [
+            'type' => 'transfer', 'account_id' => $this->cash->id, 'destination_account_id' => $other->id,
+            'amount' => '5', 'effective_date' => today()->toDateString(), 'reason' => 'Drawer transfer',
+        ], (string) Str::uuid7());
+        $treasury->post($this->actor, $transfer);
+
+        $reversalKey = (string) Str::uuid7();
+        $reversal = $treasury->reverse($this->actor, $withdrawal, $reversalKey, 'Return cash to drawer');
+        $this->assertSame(
+            $reversal->id,
+            $treasury->reverse($this->actor, $withdrawal, $reversalKey, 'Return cash to drawer')->id,
+        );
+
+        $this->assertSame(5, PosCashMovement::whereIn('treasury_operation_id', [
+            $receipt->id, $withdrawal->id, $transfer->id, $reversal->id,
+        ])->count());
+        $this->assertSame('20.0000', $treasury->balance($this->actor, $this->cash));
+        $this->assertSame('5.0000', $treasury->balance($this->actor, $other));
+
+        $this->transaction->update(['sync_status' => 'completed']);
+        $sourceClosed = app(PosShiftService::class)->close(
+            $this->actor,
+            (int) $this->shift->id,
+            ['counted_cash' => '20', 'tender_counts' => []],
+            (string) Str::uuid7(),
+        );
+        $destinationClosed = app(PosShiftService::class)->close(
+            $this->actor,
+            (int) $destinationShift->id,
+            ['counted_cash' => '5', 'tender_counts' => []],
+            (string) Str::uuid7(),
+        );
+
+        $this->assertSame('closed', $sourceClosed->status);
+        $this->assertSame('20.0000', $sourceClosed->expected_cash);
+        $this->assertSame('closed', $destinationClosed->status);
+        $this->assertSame('5.0000', $destinationClosed->expected_cash);
+    }
+
+    public function test_treasury_cash_balance_validation_respects_the_current_locale(): void
+    {
+        app()->setLocale('ar');
+        $withdrawal = app(TreasuryService::class)->createDraft($this->actor, [
+            'type' => 'cash_withdrawal', 'account_id' => $this->cash->id, 'amount' => '1',
+            'effective_date' => today()->toDateString(), 'source_type' => 'external_other',
+            'source_reference' => 'TREASURY-AR-'.Str::uuid7(), 'reason' => 'Cash payment',
+        ], (string) Str::uuid7());
+
+        try {
+            app(TreasuryService::class)->post($this->actor, $withdrawal);
+            $this->fail('An unfunded cash payment was accepted.');
+        } catch (ValidationException $exception) {
+            $this->assertSame('الرصيد النقدي المتاح غير كافٍ.', $exception->errors()['balance'][0]);
+        } finally {
+            app()->setLocale('en');
+        }
+
+        $englishWithdrawal = app(TreasuryService::class)->createDraft($this->actor, [
+            'type' => 'cash_withdrawal', 'account_id' => $this->cash->id, 'amount' => '1',
+            'effective_date' => today()->toDateString(), 'source_type' => 'external_other',
+            'source_reference' => 'TREASURY-EN-'.Str::uuid7(), 'reason' => 'Cash payment',
+        ], (string) Str::uuid7());
+        try {
+            app(TreasuryService::class)->post($this->actor, $englishWithdrawal);
+            $this->fail('An unfunded cash payment was accepted.');
+        } catch (ValidationException $exception) {
+            $this->assertSame('Insufficient cash balance.', $exception->errors()['balance'][0]);
+        }
+    }
+
+    public function test_vendor_cash_payment_and_recovery_reconcile_with_active_shift(): void
+    {
+        Module::where('code', 'purchasing')->update(['is_active' => true]);
+        $this->actor->givePermissionTo(PurchasingPermissions::all());
+
+        $treasury = app(TreasuryService::class);
+        $receipt = $treasury->createDraft($this->actor, [
+            'type' => 'cash_deposit',
+            'account_id' => $this->cash->id,
+            'amount' => '100',
+            'effective_date' => today()->toDateString(),
+            'source_type' => 'external_other',
+            'source_reference' => 'VENDOR-SHIFT-FUND-'.Str::uuid7(),
+            'reason' => 'Fund active shift for vendor payment.',
+        ], (string) Str::uuid7());
+        $treasury->post($this->actor, $receipt);
+
+        $service = app(VendorPaymentService::class);
+        $draft = $service->createDraft($this->actor, [
+            'supplier_id' => Supplier::factory()->create()->id,
+            'location_id' => $this->branch->id,
+            'treasury_account_id' => $this->cash->id,
+            'payment_method_id' => $this->method->id,
+            'payment_date' => today()->toDateString(),
+            'amount' => '40',
+        ], (string) Str::uuid7());
+        $payment = $service->post($this->actor, $draft);
+        $this->assertSame($payment->id, $service->post($this->actor, $draft)->id);
+
+        $operation = $payment->treasuryOperation()->firstOrFail();
+        $this->assertSame(1, PosCashMovement::where('treasury_operation_id', $operation->id)->count());
+        $recoveryKey = (string) Str::uuid7();
+        $service->recover($this->actor, $payment, $recoveryKey, 'Supplier returned the funds.', 'BANK-RETURN-001');
+        $service->recover($this->actor, $payment, $recoveryKey, 'Supplier returned the funds.', 'BANK-RETURN-001');
+        $reversal = TreasuryOperation::where('reversal_of_id', $operation->id)->firstOrFail();
+
+        $this->assertSame(1, PosCashMovement::where('treasury_operation_id', $reversal->id)->count());
+        $this->assertSame('100.0000', $treasury->balance($this->actor, $this->cash));
+        $this->assertSame(3, PosCashMovement::count());
+
+        $this->transaction->update(['sync_status' => 'completed']);
+        $closed = app(PosShiftService::class)->close(
+            $this->actor,
+            (int) $this->shift->id,
+            ['counted_cash' => '100', 'tender_counts' => []],
+            (string) Str::uuid7(),
+        );
+
+        $this->assertSame('closed', $closed->status);
+        $this->assertSame('100.0000', $closed->expected_cash);
     }
 
     #[TestWith(['open'])]

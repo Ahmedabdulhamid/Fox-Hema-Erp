@@ -5,6 +5,7 @@ namespace App\Modules\Payments\Services;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\POS\Data\PosContext;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Validator;
@@ -47,10 +48,10 @@ class CustomerAccess
         }
     }
 
-    public function operation(User $actor, string $permission, int $location): void
+    public function operation(User $actor, string $permission, int $location, ?PosContext $posContext = null): void
     {
-        $this->access->authorize($actor, PaymentsPermissions::VIEW, $location);
-        $this->access->authorize($actor, $permission, $location);
+        $this->access->authorize($actor, PaymentsPermissions::VIEW, $location, $posContext);
+        $this->access->authorize($actor, $permission, $location, $posContext);
         $this->requireReady();
     }
 

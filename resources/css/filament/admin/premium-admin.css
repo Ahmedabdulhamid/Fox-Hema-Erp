@@ -258,33 +258,12 @@
 .fi-page:not(:has([data-pos-terminal])) .fi-ta-filters-above-content-ctn,
 .fi-page:not(:has([data-pos-terminal])) .fi-ta-filters-below-content-ctn { border-color: var(--fox-border); background: var(--fox-canvas); }
 
-/* Dialogs and slide-overs stay within the viewport and preserve dropdown layering. */
+/* Keep native Filament dialog geometry; customize only the overlay and layering. */
 body:not(:has([data-pos-terminal])) .fi-modal-close-overlay { background: rgb(8 19 35 / 52%); backdrop-filter: blur(2px); }
-body:not(:has([data-pos-terminal])) .fi-modal-window { max-width: min(var(--width), calc(100vw - 1.25rem)); max-height: calc(100dvh - 1.25rem); }
 body:not(:has([data-pos-terminal])) .fi-modal-header-heading { color: var(--fox-ink); font-weight: 750; letter-spacing: -.015em; }
 body:not(:has([data-pos-terminal])) .fi-modal-description { color: var(--fox-muted); line-height: 1.6; }
 body:not(:has([data-pos-terminal])) .fi-modal-content { overscroll-behavior: contain; }
 body:not(:has([data-pos-terminal])) .fi-modal .fi-select-input .fi-dropdown-panel { z-index: 90; }
-
-body:not(:has([data-pos-terminal])) .fi-modal-window.fox-vendor-bill-payment-modal {
-    display: flex;
-    max-height: calc(100dvh - 2rem);
-    flex-direction: column;
-    overflow: hidden;
-    background: var(--fox-surface);
-    color: var(--fox-ink);
-}
-body:not(:has([data-pos-terminal])) .fi-modal-window.fox-vendor-bill-payment-modal > .fi-modal-header,
-body:not(:has([data-pos-terminal])) .fi-modal-window.fox-vendor-bill-payment-modal > .fi-modal-footer {
-    flex: 0 0 auto;
-    background: var(--fox-surface);
-}
-body:not(:has([data-pos-terminal])) .fi-modal-window.fox-vendor-bill-payment-modal > .fi-modal-content {
-    min-height: 0;
-    flex: 1 1 auto;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-}
 
 /* Loading, empty, and motion preferences. */
 .fi-page:not(:has([data-pos-terminal])) .fi-skeleton {

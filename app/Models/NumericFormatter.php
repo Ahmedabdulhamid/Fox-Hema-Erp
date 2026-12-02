@@ -18,7 +18,7 @@ class NumericFormatter
             || in_array($name, ['ordered', 'remaining', 'previously_received', 'summary_delivered', 'summary_posted', 'summary_claimed', 'summary_remaining'], true)) {
             return 'quantity';
         }
-        if (in_array($name, ['unit_price', 'unit_cost', 'valuation_unit_cost', 'purchase_unit_cost', 'avg_cost', 'cost_price', 'sale_price', 'variants_min_sale_price', 'variants_max_sale_price', 'variants_min_cost_price', 'price_difference'], true)) {
+        if (in_array($name, ['unit_price', 'unit_cost', 'valuation_unit_cost', 'purchase_unit_cost', 'avg_cost', 'cost_price', 'sale_price', 'surcharge_value', 'variants_min_sale_price', 'variants_max_sale_price', 'variants_min_cost_price', 'price_difference'], true)) {
             return 'precise';
         }
         if (in_array($name, ['margin', 'markup', 'percentage'], true)
@@ -49,6 +49,21 @@ class NumericFormatter
             'percentage' => PercentageFormatter::format($decimal),
             default => QuantityFormatter::format($decimal),
         };
+    }
+
+    public static function formatInput(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return $value;
+        }
+        if (is_float($value)) {
+            $value = (string) BigDecimal::of((string) $value);
+        }
+        if (! is_string($value) && ! is_int($value)) {
+            throw new \InvalidArgumentException('Numeric input requires a plain decimal value.');
+        }
+
+        return QuantityFormatter::formatInput((string) $value);
     }
 
     public static function definition(mixed $value, string $type): string

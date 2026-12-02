@@ -5,6 +5,7 @@ namespace App\Modules\Purchasing\Services;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Purchasing\Models\PurchaseOrder;
@@ -172,6 +173,7 @@ class PurchaseOrderService
             'items.*.id' => ['nullable', 'integer', 'min:1'], 'items.*.variant_id' => ['nullable', 'integer', 'min:1'],
             'items.*.product_id' => ['sometimes', 'required', 'integer', 'min:1'],
             'items.*.receiving_mode' => ['sometimes', 'required', 'in:unknown,known,standard'],
+            'items.*.quantity' => ['required', new WholeQuantity],
             'items.*.notes' => ['nullable', 'string', 'max:16000'],
         ])->validate();
         $this->access->authorize($actor, PurchasingPermissions::ORDERS_VIEW, (int) $validated['location_id']);

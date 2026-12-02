@@ -130,6 +130,19 @@ class PurchaseReceiptManagementTest extends TestCase
         $this->fail('Expected operation rejection.');
     }
 
+    public function test_new_purchase_orders_and_receipts_reject_fractional_quantities_without_mutating_receipts(): void
+    {
+        $this->reject(fn () => $this->order('1.5', confirm: false));
+
+        $order = $this->order('2');
+        $receipt = $this->draft($order);
+        $item = $receipt->items()->firstOrFail();
+
+        $this->reject(fn () => $this->save($receipt, ['1.5']));
+
+        $this->assertSame('0.0000', $item->fresh()->quantity);
+    }
+
     private function method(string $method): void
     {
         InventoryValuationSetting::where('category_id', $this->variant->product->category_id)->update(['costing_method' => $method]);

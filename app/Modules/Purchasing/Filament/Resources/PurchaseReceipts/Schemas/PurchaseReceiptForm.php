@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseReceipts\Schemas;
 
+use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\Products\Filament\ProductLinePreview;
 use Filament\Forms\Components\DateTimePicker;
@@ -43,8 +44,8 @@ class PurchaseReceiptForm
                 TextInput::make('expected')->formatStateUsing(fn (?string $state): string => QuantityFormatter::format($state))->label(__('Expected quantity'))->disabled()->dehydrated(false),
                 TextInput::make('previously_received')->formatStateUsing(fn (?string $state): string => QuantityFormatter::format($state))->label(__('Previously received quantity'))->disabled()->dehydrated(false),
                 TextInput::make('remaining')->formatStateUsing(fn (?string $state): string => QuantityFormatter::format($state))->label(__('Remaining quantity'))->disabled()->dehydrated(false),
-                TextInput::make('quantity')->label(__('Quantity to receive'))->required()->inputMode('decimal')
-                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state)),
+                TextInput::make('quantity')->label(__('Quantity to receive'))->required()->type('number')->step('1')->integer()->minValue(0)->inputMode('numeric')
+                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
                 TextInput::make('unit_cost')->label(__('Actual unit purchase cost (EGP)'))->required()->inputMode('decimal')
                     ->helperText(__('Supplier unit cost excludes tax; review discounts before validation.')),
             ]),

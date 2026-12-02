@@ -6,6 +6,7 @@ use App\Models\Concerns\HasPublicUuid;
 use App\Modules\AccessManagement\Database\Factories\UserFactory;
 use App\Modules\AccessManagement\Services\LocationContext;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\AccessManagement\Services\PanelAccessAuthorizer;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
 use App\Modules\AccessManagement\Services\SuperAdminProtection;
 use App\Modules\BackupRestore\Services\BackupAccess;
@@ -28,6 +29,7 @@ use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\StockTransfer\Models\StockTransfer;
 use App\Modules\StockTransfer\Models\StockTransferReceipt;
 use App\Modules\StockTransfer\Models\StockTransferShipment;
+use Filament\Facades\Filament;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Panel;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -45,13 +47,10 @@ use Spatie\Permission\Traits\HasRoles;
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable implements FilamentUser
 {
-    use HasPublicUuid;
-
-    public const PANEL_PERMISSIONS = ['users.view', 'roles.view', 'permissions.view', 'locations.view', 'sessions.view', 'auth_events.view', 'modules.view', 'products.view', 'products.brands.view', 'products.brands.import', 'products.brands.export', 'products.categories.view', 'products.categories.import', 'products.categories.export', 'products.sizes.view', 'products.sizes.import', 'products.sizes.export', 'products.colors.view', 'products.colors.import', 'products.colors.export', 'taxes.view', 'taxes.import', 'taxes.export', 'discounts.view', 'discounts.import', 'discounts.export', 'inventory.stock_balances.view', 'inventory.stock_movements.view', 'inventory.stock_replenishment_requests.list', 'stock_transfers.view', 'purchasing.suppliers.view', 'purchasing.suppliers.import', 'purchasing.suppliers.export', 'purchasing.purchase_orders.view', 'purchasing.receipts.view', 'purchasing.vendor_bills.view', 'purchasing.vendor_payments.view', 'payments.view', 'treasury.accounts.view', 'sales.orders.view', 'sales.deliveries.view'];
-
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable, SoftDeletes;
 
+    use HasPublicUuid;
     use HasRoles {
         syncRoles as protected syncRolesUsingSpatie;
         removeRole as protected removeRoleUsingSpatie;
@@ -238,7 +237,7 @@ class User extends Authenticatable implements FilamentUser
         }
         foreach ($locations as $locationId) {
             app(LocationContext::class)->setFor($this, (int) $locationId);
-            if ($this->hasPanelPermissions()) {
+            if (app(PanelAccessAuthorizer::class)->allows($this, $panel)) {
                 return true;
             }
         }
@@ -252,17 +251,9 @@ class User extends Authenticatable implements FilamentUser
 
     public function hasPanelPermissions(): bool
     {
-        if ($this->isGlobalSuperAdmin()) {
-            return true;
-        }
+        $panel = Filament::getPanel('admin');
 
-        foreach (self::PANEL_PERMISSIONS as $permission) {
-            if ($this->can($permission)) {
-                return true;
-            }
-        }
-
-        return false;
+        return $panel !== null && app(PanelAccessAuthorizer::class)->allows($this, $panel);
     }
 
     public function confirmedSalesOrders(): HasMany

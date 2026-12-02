@@ -183,8 +183,8 @@ class PosCheckoutService
                             ]);
                         }
                     }
-                    $delivery = $this->deliverOrder($actor, $order);
-                    $invoice = $this->invoiceDelivery($actor, $order, $delivery);
+                    $delivery = $this->deliverOrder($actor, $order, $context);
+                    $invoice = $this->invoiceDelivery($actor, $order, $delivery, $context);
                     if ($payload['customer_id'] !== null) {
                         app(CustomerAccounts::class)->linkInvoice(
                             $actor,
@@ -198,7 +198,7 @@ class PosCheckoutService
                         );
                     }
                     $tender = $this->collectTender($actor, $context, $invoice, $payload);
-                    $settlement = app(CustomerFinancials::class)->invoice($actor, $invoice, locking: true);
+                    $settlement = app(CustomerFinancials::class)->invoice($actor, $invoice, locking: true, posContext: $context);
 
                     if ($settlement['payment_status'] !== 'settled'
                         || ! BigDecimal::of($settlement['outstanding'])->isZero()
@@ -390,10 +390,11 @@ class PosCheckoutService
             $actor,
             $order,
             app(SalesOrderService::class)->revision($order),
+            $context,
         );
     }
 
-    private function deliverOrder(User $actor, SalesOrder $order): SalesDelivery
+    private function deliverOrder(User $actor, SalesOrder $order, PosContext $context): SalesDelivery
     {
         $order->loadMissing('items');
         $delivery = app(SalesDeliveryService::class)->create($actor, [
@@ -403,16 +404,17 @@ class PosCheckoutService
                 'sales_order_item_id' => (int) $item->id,
                 'quantity' => (string) $item->quantity,
             ])->all(),
-        ], $this->derivedUuid((string) $order->uuid, 'delivery'));
+        ], $this->derivedUuid((string) $order->uuid, 'delivery'), $context);
 
         return app(SalesDeliveryPostingService::class)->post(
             $actor,
             $delivery,
             app(SalesDeliveryService::class)->revision($delivery),
+            $context,
         );
     }
 
-    private function invoiceDelivery(User $actor, SalesOrder $order, SalesDelivery $delivery): SalesInvoice
+    private function invoiceDelivery(User $actor, SalesOrder $order, SalesDelivery $delivery, PosContext $context): SalesInvoice
     {
         $delivery->loadMissing('items');
         $invoice = app(SalesInvoiceService::class)->create($actor, [
@@ -422,12 +424,13 @@ class PosCheckoutService
                 'sales_delivery_item_id' => (int) $item->id,
                 'quantity' => (string) $item->quantity,
             ])->all(),
-        ], $this->derivedUuid((string) $order->uuid, 'invoice'));
+        ], $this->derivedUuid((string) $order->uuid, 'invoice'), $context);
 
         return app(SalesInvoiceService::class)->post(
             $actor,
             $invoice,
             app(SalesInvoiceService::class)->revision($invoice),
+            $context,
         );
     }
 

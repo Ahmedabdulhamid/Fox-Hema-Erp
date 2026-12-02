@@ -5,6 +5,7 @@ namespace App\Modules\Inventory\Services;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Inventory\Models\StockBalance;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Products\Models\ProductVariant;
 use Brick\Math\BigDecimal;
 use Illuminate\Support\Facades\DB;
@@ -27,7 +28,7 @@ class InventoryAdjustmentDrafts
             'uuid' => ['required', 'uuid'], 'variant_id' => ['required', 'integer'], 'location_id' => ['required', 'integer'],
             'observed_on_hand' => ['required', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/D'],
             'observed_reserved' => ['required', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/D'],
-            'physical_quantity' => ['required', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/D'],
+            'physical_quantity' => ['required', new WholeQuantity(allowZero: true)],
             'reason' => ['required', 'string', 'max:255'], 'notes' => ['nullable', 'string', 'max:8000'],
         ])->validate();
         $payload = [
@@ -39,7 +40,7 @@ class InventoryAdjustmentDrafts
             'created_by' => $actor->id,
         ];
         if ($payload['reason'] === '') {
-            throw ValidationException::withMessages(['reason' => __('An adjustment requires an explicit reason.')]);
+            throw ValidationException::withMessages(['reason' => __('inventory.adjustments.validation.reason_required')]);
         }
         $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
 
@@ -49,7 +50,7 @@ class InventoryAdjustmentDrafts
             $existing = DB::table('inventory_adjustment_drafts')->where('uuid', $data['uuid'])->lockForUpdate()->first();
             if ($existing !== null) {
                 if (! hash_equals($existing->payload_hash, $hash)) {
-                    throw ValidationException::withMessages(['physical_quantity' => __('This adjustment identity was already used with different details.')]);
+                    throw ValidationException::withMessages(['physical_quantity' => __('inventory.adjustments.validation.identity_conflict')]);
                 }
 
                 return $existing->uuid;
@@ -58,10 +59,10 @@ class InventoryAdjustmentDrafts
             $balance = StockBalance::where('variant_id', $data['variant_id'])->where('location_id', $data['location_id'])->lockForUpdate()->firstOrFail();
             if (! BigDecimal::of($balance->quantity_on_hand)->isEqualTo($payload['observed_on_hand'])
                 || ! BigDecimal::of($balance->quantity_reserved)->isEqualTo($payload['observed_reserved'])) {
-                throw ValidationException::withMessages(['physical_quantity' => __('Stock changed while you were counting. Refresh and review the quantities again.')]);
+                throw ValidationException::withMessages(['physical_quantity' => __('inventory.adjustments.validation.stock_changed')]);
             }
             if (BigDecimal::of($payload['physical_quantity'])->isLessThan($balance->quantity_reserved)) {
-                throw ValidationException::withMessages(['physical_quantity' => __('Physical quantity cannot be less than reserved stock.')]);
+                throw ValidationException::withMessages(['physical_quantity' => __('inventory.adjustments.validation.below_reserved')]);
             }
             DB::table('inventory_adjustment_drafts')->insert($payload + ['uuid' => $data['uuid'], 'payload_hash' => $hash, 'status' => 'draft', 'created_at' => now(), 'updated_at' => now()]);
 
@@ -74,7 +75,8 @@ class InventoryAdjustmentDrafts
         app(InventoryAccess::class)->authorize($actor, InventoryPermissions::BALANCES, $locationId);
         app(InventoryAccess::class)->authorize($actor, InventoryPermissions::POST, $locationId);
         Validator::make(['threshold' => $threshold, 'days' => $days], [
-            'threshold' => ['nullable', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/D'], 'days' => ['required', 'integer', 'min:1', 'max:3650'],
+            'threshold' => ['nullable', 'regex:/^\d{1,14}(?:\.0{1,4})?$/D', new WholeQuantity(allowZero: true)],
+            'days' => ['required', 'integer', 'min:1', 'max:3650'],
         ])->validate();
         ProductVariant::findOrFail($variantId);
         DB::table('inventory_stock_policies')->upsert([

@@ -5,7 +5,6 @@ namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Schemas;
 use App\Filament\ReadModelCache;
 use App\Filament\RequestDisplayData;
 use App\Models\NumericFormatter;
-use App\Models\QuantityFormatter;
 use App\Modules\Products\Filament\CommercialSelectors;
 use App\Modules\Products\Filament\ProductLinePreview;
 use App\Modules\Products\Models\Product;
@@ -113,8 +112,9 @@ class PurchaseOrderForm
                                         ->getOptionLabelUsing(fn (Get $get, $value): ?string => self::selectedVariant($get, $value)?->displayName())
                                         ->afterStateUpdated(fn (Get $get, Set $set) => $set('tax_ids', array_keys(self::taxOptions($get)))),
                                 ]),
-                                TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Ordered quantity'))->required()->default('1')->inputMode('decimal')
-                                    ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))->live(onBlur: true)
+                                TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Ordered quantity'))->required()->default('1')
+                                    ->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')
+                                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(onBlur: true)
                                     ->partiallyRenderComponentsAfterStateUpdated(['discount_amount', 'tax_amount', 'subtotal', 'line_total', '../../order-summary']),
                                 TextInput::make('unit_price')->suffix('EGP')->label(__('Unit price'))->required()->default('0')->inputMode('decimal')->live(onBlur: true)
                                     ->partiallyRenderComponentsAfterStateUpdated(['discount_amount', 'tax_amount', 'subtotal', 'line_total', '../../order-summary']),

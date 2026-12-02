@@ -66,7 +66,7 @@
                         'label' => __('purchasing_reporting.'.$label),
                         'value' => $value === null ? __('reporting.values.unavailable') : ($field === 'amount'
                             ? \App\Models\MoneyFormatter::precise($value, $currency)
-                            : (string) \Brick\Math\BigDecimal::of((string) $value)->toScale(4)),
+                            : \App\Models\NumericFormatter::format((string) $value, 'quantity')),
                         'icon' => $icon, 'tone' => $tone,
                     ])
                 @endforeach
@@ -121,7 +121,7 @@
                                     <td>@include('reporting::components.variant-attributes', ['brand' => $row['brand_name'], 'color' => $row['color_name'], 'hex' => $row['color_hex'], 'size' => $row['size_name']])</td>
                                     <td>{{ $row['supplier'] }}</td><td>{{ $row['location'] }}</td><td>{{ __('purchasing_reporting.events.'.$row['event']) }}</td>
                                     @foreach (['quantity', 'amount', 'remaining'] as $field)
-                                        <td class="reporting-table__numeric" dir="ltr">{{ $field === 'remaining' && $row['event'] !== 'order_line' ? __('reporting.values.not_applicable') : ($row[$field] === null ? __('reporting.values.unavailable') : ($field === 'amount' ? \App\Models\MoneyFormatter::precise($row[$field], $currency) : (string) \Brick\Math\BigDecimal::of((string) $row[$field])->toScale(4))) }}</td>
+                                        <td class="reporting-table__numeric" dir="ltr">{{ $field === 'remaining' && $row['event'] !== 'order_line' ? __('reporting.values.not_applicable') : ($row[$field] === null ? __('reporting.values.unavailable') : ($field === 'amount' ? \App\Models\MoneyFormatter::precise($row[$field], $currency) : \App\Models\NumericFormatter::format((string) $row[$field], 'quantity'))) }}</td>
                                     @endforeach
                                 </tr>
                             @empty

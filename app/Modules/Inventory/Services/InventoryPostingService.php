@@ -14,6 +14,7 @@ use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\InventoryCosting\Services\SalesReturnValuationService;
 use App\Modules\InventoryCosting\Services\StockIssueValuationService;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
+use App\Modules\POS\Data\PosContext;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Purchasing\Models\PurchaseReceiptItem;
 use App\Modules\Purchasing\Services\PurchaseReceiptService;
@@ -35,9 +36,9 @@ use InvalidArgumentException;
 
 class InventoryPostingService
 {
-    public function post(StockPostingCommand $command, User|SystemPostingContext $actor): StockMovement
+    public function post(StockPostingCommand $command, User|SystemPostingContext $actor, ?PosContext $posContext = null): StockMovement
     {
-        return $this->postMany([$command], $actor)[0];
+        return $this->postMany([$command], $actor, $posContext)[0];
     }
 
     /**
@@ -49,7 +50,7 @@ class InventoryPostingService
      * @param  list<StockPostingCommand>  $commands
      * @return list<StockMovement> Results in input order.
      */
-    public function postMany(array $commands, User|SystemPostingContext $actor): array
+    public function postMany(array $commands, User|SystemPostingContext $actor, ?PosContext $posContext = null): array
     {
         if ($commands === [] || count($commands) > 200 || ! array_is_list($commands)) {
             throw new InvalidArgumentException('Supply between one and 200 posting commands as a list.');
@@ -71,11 +72,11 @@ class InventoryPostingService
         // Roll back before replaying a global key won concurrently at another balance.
         for ($attempt = 1; $attempt <= 3; $attempt++) {
             try {
-                return $connection->transaction(function () use ($prepared, $actor): array {
+                return $connection->transaction(function () use ($prepared, $actor, $commands, $posContext): array {
                     ModuleRegistryLock::acquire();
                     $results = [];
                     foreach ($prepared as $index => $payload) {
-                        app(InventoryAccess::class)->authorizePosting($actor, $payload['location_id']);
+                        app(InventoryAccess::class)->authorizePosting($actor, $payload['location_id'], $posContext, $posContext === null ? null : $commands[$index]);
                         if (! ProductVariant::whereKey($payload['variant_id'])->exists()) {
                             $this->invalid('variant', 'The product variant no longer exists.');
                         }
@@ -200,7 +201,7 @@ class InventoryPostingService
             $this->invalid('quantity', 'Movement quantity is zero or has an invalid direction for its type.');
         }
         if ($command->type === StockMovementType::Adjustment && trim($command->notes ?? '') === '') {
-            $this->invalid('notes', 'An adjustment requires an explicit reason.');
+            $this->invalid('notes', __('inventory.adjustments.validation.reason_required'));
         }
         if ($command->reverses !== null && ($command->type !== StockMovementType::Adjustment || $command->reference?->is($command->reverses) !== true)) {
             $this->invalid('reverses', 'Corrections require an adjustment referencing the original stock movement.');

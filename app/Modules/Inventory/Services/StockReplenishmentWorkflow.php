@@ -4,6 +4,7 @@ namespace App\Modules\Inventory\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\POS\Models\StockReplenishmentRequest;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\StockTransfer\Models\StockTransfer;
 use App\Modules\StockTransfer\Services\StockTransferAccess;
@@ -20,7 +21,7 @@ class StockReplenishmentWorkflow
     public function approve(User $actor, int $requestId, int|float|string $approvedQuantity, ?string $notes = null): StockReplenishmentRequest
     {
         Validator::make(compact('approvedQuantity', 'notes'), [
-            'approvedQuantity' => ['required', 'numeric', 'gt:0'],
+            'approvedQuantity' => ['required', 'numeric', new WholeQuantity],
             'notes' => ['nullable', 'string', 'max:16000'],
         ])->validate();
         $quantity = app(PurchaseOrderCalculator::class)->decimal($approvedQuantity, 'approved_quantity');

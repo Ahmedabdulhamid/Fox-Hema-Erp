@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Filament\Resources\StockReplenishmentRequests;
 
+use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Inventory\Filament\Resources\StockReplenishmentRequests\Pages\ListStockReplenishmentRequests;
@@ -193,13 +194,13 @@ class StockReplenishmentRequestResource extends Resource
             TextColumn::make('available_quantity')->label(__('pos.stock_requests.available_at_request'))->formatStateUsing(fn ($state): string => QuantityFormatter::format($state))->alignEnd(),
             TextColumn::make('requested_quantity')->label(__('pos.stock_requests.requested_quantity'))->formatStateUsing(fn ($state): string => QuantityFormatter::format($state))->alignEnd(),
             TextColumn::make('approved_quantity')->label(__('pos.stock_requests.approved_quantity'))->formatStateUsing(fn ($state): string => QuantityFormatter::format($state))->placeholder('—')->alignEnd(),
-            TextColumn::make('requestedBy.name')->label(__('pos.fields.cashier'))->sortable()->toggleable(isToggledHiddenByDefault: true),
+            TextColumn::make('requestedBy.name')->label(__('pos.stock_requests.requested_by'))->sortable(),
             TextColumn::make('status')->label(__('pos.stock_requests.status'))->badge()
                 ->formatStateUsing(fn (string $state): string => __('pos.stock_requests.statuses.'.$state))
                 ->color(fn (string $state): string => match ($state) {
                     'approved', 'fulfilled' => 'success', 'rejected' => 'danger', default => 'warning',
                 }),
-            TextColumn::make('requested_at')->label(__('pos.stock_requests.requested_at'))->dateTime()->sortable(),
+            TextColumn::make('requested_at')->label(__('pos.stock_requests.requested_at'))->dateTime()->sortable()->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('notes')->label(__('pos.fields.notes'))->limit(48)->wrap()->toggleable(isToggledHiddenByDefault: true),
         ])->filters([
             SelectFilter::make('status')->label(__('pos.stock_requests.status'))->options(static::statusOptions()),
@@ -211,10 +212,13 @@ class StockReplenishmentRequestResource extends Resource
             ])->columns(2)->query(fn (Builder $query, array $data): Builder => $query
                 ->when($data['from'] ?? null, fn (Builder $query, $date): Builder => $query->whereDate('requested_at', '>=', $date))
                 ->when($data['until'] ?? null, fn (Builder $query, $date): Builder => $query->whereDate('requested_at', '<=', $date))),
-        ])->recordActions([
-            ViewAction::make()->visible(fn (StockReplenishmentRequest $record): bool => static::canView($record)),
-            ...static::workflowActions(),
-        ])->recordActionsPosition(RecordActionsPosition::BeforeColumns)
+        ])->columnManagerTriggerAction(fn (Action $action): Action => $action
+            ->label(__('pos.stock_requests.column_visibility'))
+            ->icon(Heroicon::OutlinedTableCells))
+            ->recordActions([
+                ViewAction::make()->visible(fn (StockReplenishmentRequest $record): bool => static::canView($record)),
+                ...static::workflowActions(),
+            ])->recordActionsPosition(RecordActionsPosition::BeforeColumns)
             ->recordUrl(fn (StockReplenishmentRequest $record): ?string => static::canView($record) ? static::getUrl('view', ['record' => $record]) : null)
             ->toolbarActions([])->defaultSort('requested_at', 'desc')->paginationPageOptions([25, 50, 100]);
     }
@@ -227,8 +231,8 @@ class StockReplenishmentRequestResource extends Resource
                 ->visible(fn (StockReplenishmentRequest $record): bool => $record->status === 'pending'
                     && app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::REPLENISHMENT_REQUESTS_APPROVE, (int) $record->location_id))
                 ->schema([
-                    TextInput::make('approved_quantity')->label(__('pos.stock_requests.approved_quantity'))->required()->inputMode('decimal')->rule('numeric')->minValue(0.0001)->step('0.0001')
-                        ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
+                    TextInput::make('approved_quantity')->label(__('pos.stock_requests.approved_quantity'))->required()->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')
+                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
                         ->maxValue(fn (StockReplenishmentRequest $record): string => $record->requested_quantity),
                     Textarea::make('approval_notes')->label(__('pos.stock_requests.approval_notes'))->maxLength(16000),
                 ])->fillForm(fn (StockReplenishmentRequest $record): array => ['approved_quantity' => $record->requested_quantity])

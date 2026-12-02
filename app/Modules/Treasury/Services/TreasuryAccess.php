@@ -5,12 +5,18 @@ namespace App\Modules\Treasury\Services;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\POS\Data\PosContext;
 use Illuminate\Database\Eloquent\Builder;
 
 class TreasuryAccess
 {
-    public function authorize(User $actor, string $permission, ?int $locationId): void
+    public function authorize(User $actor, string $permission, ?int $locationId, ?PosContext $posContext = null): void
     {
+        if ($posContext !== null) {
+            $this->authorizePosCheckout($actor, $posContext, $permission, $locationId);
+
+            return;
+        }
         abort_unless($actor->exists && ! $actor->trashed()
             && RequestAuthorizationFacts::actorIsActive($actor), 403);
         abort_unless(in_array($permission, TreasuryPermissions::all(), true), 403);
@@ -36,10 +42,22 @@ class TreasuryAccess
         }
     }
 
-    public function operation(User $actor, string $permission, ?int $locationId): void
+    public function operation(User $actor, string $permission, ?int $locationId, ?PosContext $posContext = null): void
     {
-        $this->authorize($actor, TreasuryPermissions::VIEW, $locationId);
-        $this->authorize($actor, $permission, $locationId);
+        $this->authorize($actor, TreasuryPermissions::VIEW, $locationId, $posContext);
+        $this->authorize($actor, $permission, $locationId, $posContext);
+    }
+
+    public function authorizePosCheckout(User $actor, PosContext $context, string $permission, ?int $locationId): void
+    {
+        abort_unless(in_array($permission, [
+            TreasuryPermissions::VIEW,
+            TreasuryPermissions::CREATE,
+            TreasuryPermissions::POST,
+        ], true) && $locationId !== null && $locationId === $context->locationId, 403);
+        $context->validate($actor);
+        $modules = app(ModuleAccess::class);
+        abort_unless($modules->isActive('treasury') && $modules->isPermissionMappedToModule('treasury', $permission), 403);
     }
 
     public function scope(Builder $query, User $actor): Builder

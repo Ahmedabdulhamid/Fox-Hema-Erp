@@ -12,6 +12,7 @@ use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\StockReplenishmentFulfillment;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\StockTransfer\Models\StockTransfer;
 use App\Modules\StockTransfer\Models\StockTransferItem;
 use App\Modules\StockTransfer\Models\StockTransferReceipt;
@@ -74,7 +75,7 @@ class StockTransferService
             $existingVariantIds = $record->items()->lockForUpdate()->pluck('variant_id')->map(fn ($id): int => (int) $id);
             $submittedVariantIds = collect($data['items'])->pluck('variant_id')->map(fn ($id): int => (int) $id);
             if ($existingVariantIds->diff($submittedVariantIds)->isNotEmpty()) {
-                throw ValidationException::withMessages(['items' => __('Existing draft lines cannot be removed.')]);
+                throw ValidationException::withMessages(['items' => __('stock_transfer.validation.existing_draft_lines_cannot_be_removed')]);
             }
             $record->fill([
                 'from_location_id' => $data['from_location_id'],
@@ -100,14 +101,14 @@ class StockTransferService
             $this->assertDraft($record);
             $items = $record->items()->orderBy('variant_id')->lockForUpdate()->get(['variant_id', 'requested_quantity']);
             if ($items->isEmpty()) {
-                throw ValidationException::withMessages(['items' => __('A transfer requires at least one product variant.')]);
+                throw ValidationException::withMessages(['items' => __('stock_transfer.validation.transfer_requires_variant')]);
             }
             $this->validateAvailability((int) $record->from_location_id, $items->map(fn (StockTransferItem $item): array => [
                 'variant_id' => (int) $item->variant_id,
                 'requested_quantity' => (string) $item->requested_quantity,
             ])->all());
             if ($record->requested_at !== null) {
-                throw ValidationException::withMessages(['status' => __('This transfer has already been submitted for approval.')]);
+                throw ValidationException::withMessages(['status' => __('stock_transfer.validation.already_submitted')]);
             }
             $record->forceFill(['requested_at' => now()])->save();
 
@@ -123,7 +124,7 @@ class StockTransferService
                 $actor, StockTransferPermissions::APPROVE, $record, (int) $record->from_location_id,
             );
             if ($record->status !== 'draft' || $record->requested_at === null) {
-                throw ValidationException::withMessages(['status' => __('Only a submitted draft can be approved.')]);
+                throw ValidationException::withMessages(['status' => __('stock_transfer.validation.submitted_draft_only')]);
             }
             $record->forceFill(['status' => 'approved', 'approved_at' => now(), 'approved_by' => $actor->id])->save();
 
@@ -138,7 +139,7 @@ class StockTransferService
             $record = StockTransfer::query()->whereKey($transfer->id)->lockForUpdate()->firstOrFail();
             $this->authorize($actor, StockTransferPermissions::DISPATCH, $record, (int) $record->from_location_id);
             if (! in_array($record->status, ['approved', 'in_transit'], true)) {
-                throw ValidationException::withMessages(['status' => __('Only approved transfers can be dispatched.')]);
+                throw ValidationException::withMessages(['status' => __('stock_transfer.validation.approved_transfer_only')]);
             }
             $items = $record->items()->orderBy('variant_id')->lockForUpdate()->get();
             $remainingItems = [];
@@ -149,7 +150,7 @@ class StockTransferService
                     ->sum('shipped_quantity');
                 $remaining = BigDecimal::of($item->requested_quantity)->minus($alreadyShipped);
                 if ($remaining->isNegative()) {
-                    throw ValidationException::withMessages(['items' => __('Dispatched quantity exceeds the requested quantity.')]);
+                    throw ValidationException::withMessages(['items' => __('stock_transfer.validation.dispatched_exceeds_requested')]);
                 }
                 if ($remaining->isPositive()) {
                     $remainingItems[] = [
@@ -160,7 +161,7 @@ class StockTransferService
                 }
             }
             if ($remainingItems === []) {
-                throw ValidationException::withMessages(['items' => __('There is no remaining quantity to dispatch.')]);
+                throw ValidationException::withMessages(['items' => __('stock_transfer.validation.no_remaining_quantity_to_dispatch')]);
             }
             $this->validateAvailability((int) $record->from_location_id, array_map(fn (array $line): array => [
                 'variant_id' => $line['variant_id'],
@@ -197,13 +198,13 @@ class StockTransferService
             $record = StockTransfer::query()->whereKey($transfer->id)->lockForUpdate()->firstOrFail();
             $this->authorize($actor, StockTransferPermissions::RECEIVE, $record, (int) $record->to_location_id);
             if (! in_array($record->status, ['in_transit', 'partially_received'], true)) {
-                throw ValidationException::withMessages(['status' => __('Only in-transit transfers can be received.')]);
+                throw ValidationException::withMessages(['status' => __('stock_transfer.validation.in_transit_only')]);
             }
             $shipment = StockTransferShipment::query()->where('stock_transfer_id', $record->id)->where('status', 'dispatched')
                 ->whereHas('items', fn ($query) => $query->whereDoesntHave('receiptItems.stockTransferReceipt', fn ($receipt) => $receipt->where('status', 'posted')))
                 ->orderBy('id')->lockForUpdate()->first();
             if ($shipment === null) {
-                throw ValidationException::withMessages(['items' => __('There is no outstanding shipment to receive.')]);
+                throw ValidationException::withMessages(['items' => __('stock_transfer.validation.no_outstanding_shipment')]);
             }
             $shipmentItems = $shipment->items()->with('stockTransferItem.variant')->orderBy('stock_transfer_item_id')->lockForUpdate()->get();
             $receipt = StockTransferReceipt::query()->create([
@@ -224,7 +225,7 @@ class StockTransferService
                     ->sum('received_quantity');
                 $remaining = BigDecimal::of($shipmentItem->shipped_quantity)->minus($received);
                 if ($remaining->isNegative()) {
-                    throw ValidationException::withMessages(['items' => __('Received quantity exceeds the shipped quantity.')]);
+                    throw ValidationException::withMessages(['items' => __('stock_transfer.validation.received_exceeds_shipped')]);
                 }
                 if ($remaining->isPositive()) {
                     $receiptItems[] = StockTransferReceiptItem::query()->create([
@@ -237,7 +238,7 @@ class StockTransferService
                 }
             }
             if ($receiptItems === []) {
-                throw ValidationException::withMessages(['items' => __('There is no outstanding quantity to receive.')]);
+                throw ValidationException::withMessages(['items' => __('stock_transfer.validation.no_outstanding_quantity')]);
             }
             app(StockTransferValuationService::class)->receive($record, $receiptItems, $actor);
             $receipt->forceFill(['status' => 'posted'])->save();
@@ -264,7 +265,7 @@ class StockTransferService
                     ->whereHas('stockTransferShipment', fn ($query) => $query->where('status', 'dispatched'))->exists()
                 || StockMovement::query()->where('reference_type', (new StockTransferShipmentItem)->getMorphClass())
                     ->whereIn('reference_id', $record->shipmentItems()->select('id'))->exists()) {
-                throw ValidationException::withMessages(['status' => __('A transfer cannot be cancelled after inventory has left the source location.')]);
+                throw ValidationException::withMessages(['status' => __('stock_transfer.validation.cannot_cancel_after_dispatch')]);
             }
             $record->forceFill(['status' => 'cancelled', 'closed_at' => now(), 'closed_by' => $actor->id,
                 'notes' => trim(implode("\n", array_filter([$record->notes, $reason]))) ?: null])->save();
@@ -301,7 +302,7 @@ class StockTransferService
             'notes' => ['nullable', 'string', 'max:10000'],
             'items' => ['required', 'array', 'min:1', 'max:200'],
             'items.*.variant_id' => ['required', 'integer', 'distinct', 'exists:product_variants,id'],
-            'items.*.requested_quantity' => ['required', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/', 'gt:0'],
+            'items.*.requested_quantity' => ['required', new WholeQuantity],
             'items.*.notes' => ['nullable', 'string', 'max:10000'],
         ])->validate();
         $validated['items'] = array_map(fn (array $item): array => [
@@ -332,13 +333,13 @@ class StockTransferService
                 if ($onHand->isNegative() || $reserved->isNegative() || $reserved->isGreaterThan($onHand)
                     || ! $onHand->minus($reserved)->isEqualTo($available)) {
                     throw ValidationException::withMessages([
-                        'items' => __('Source stock balance is inconsistent. Reconcile inventory before transferring stock.'),
+                        'items' => __('stock_transfer.validation.source_balance_inconsistent'),
                     ]);
                 }
             }
             if (BigDecimal::of($item['requested_quantity'])->isGreaterThan($available)) {
                 throw ValidationException::withMessages([
-                    "items.{$index}.requested_quantity" => __('Requested quantity exceeds available stock (:available).', [
+                    "items.{$index}.requested_quantity" => __('stock_transfer.validation.requested_exceeds_available', [
                         'available' => QuantityFormatter::format((string) $available),
                     ]),
                 ]);
@@ -358,14 +359,14 @@ class StockTransferService
     private function validateLocations(Location $source, Location $destination): void
     {
         if ($source->is($destination)) {
-            throw ValidationException::withMessages(['to_location_id' => __('Source and destination locations must be different.')]);
+            throw ValidationException::withMessages(['to_location_id' => __('stock_transfer.validation.locations_must_differ')]);
         }
     }
 
     private function assertDraft(StockTransfer $transfer): void
     {
         if ($transfer->status !== 'draft' || $transfer->requested_at !== null) {
-            throw ValidationException::withMessages(['status' => __('Only an unsubmitted draft can be edited.')]);
+            throw ValidationException::withMessages(['status' => __('stock_transfer.validation.unsubmitted_draft_only')]);
         }
     }
 

@@ -66,7 +66,7 @@ class SettlementActions
                 ->visible(fn (): bool => $bill->status === 'posted' && self::allows(PurchasingPermissions::PAYMENTS_CREATE, $locationId)
                     && self::allows(PurchasingPermissions::PAYMENTS_POST, $locationId) && self::allows(PurchasingPermissions::PAYMENTS_ALLOCATE, $locationId))
                 ->fillForm(fn (): array => ['supplier_id' => $bill->supplier_id, 'location_id' => $locationId, 'payment_date' => now()->toDateString(),
-                    'amount' => MoneyFormatter::amount(app(SupplierFinancialBalances::class)->billForDisplay(auth()->user(), $bill)['outstanding']),
+                    'amount' => app(SupplierFinancialBalances::class)->billForDisplay(auth()->user(), $bill)['outstanding'],
                     'operation_key' => (string) Str::uuid7(), 'allocation_key' => (string) Str::uuid7()])
                 ->schema(function (Schema $schema): Schema {
                     $paymentForm = VendorPaymentResource::form($schema);
@@ -76,7 +76,6 @@ class SettlementActions
                         Hidden::make('operation_key')->required(), Hidden::make('allocation_key')->required(),
                     ]);
                 })->modalWidth(Width::ThreeExtraLarge)->stickyModalHeader()->stickyModalFooter()
-                ->extraModalWindowAttributes(['class' => 'fox-vendor-bill-payment-modal'])
                 ->action(function (Action $action, array $data) use ($bill): void {
                     $key = $data['operation_key'];
                     $allocationKey = $data['allocation_key'];

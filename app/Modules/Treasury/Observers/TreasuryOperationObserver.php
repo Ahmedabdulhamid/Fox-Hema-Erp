@@ -14,7 +14,7 @@ class TreasuryOperationObserver
             'cash_deposit', 'bank_deposit', 'payment_receipt' => 'CR',
             'cash_withdrawal', 'bank_withdrawal', 'payment_disbursement' => 'CP',
             'transfer' => 'TRF', 'opening_balance' => 'OB', 'reversal' => 'REV',
-            default => throw ValidationException::withMessages(['type' => __('Unsupported Treasury document type.')]),
+            default => throw ValidationException::withMessages(['type' => __('treasury.validation.unsupported_document_type')]),
         };
     }
 
@@ -26,7 +26,7 @@ class TreasuryOperationObserver
     public function updating(TreasuryOperation $operation): void
     {
         if ($operation->isDirty('code')) {
-            throw ValidationException::withMessages(['code' => __('Generated codes cannot be changed.')]);
+            throw ValidationException::withMessages(['code' => __('treasury.validation.generated_code_immutable')]);
         }
     }
 }

@@ -49,13 +49,6 @@ class UserAccessManager
         return array_replace($data, $this->assignments($user, $locationId));
     }
 
-    public function allowsPanelAccess(array $roleIds, array $permissionIds): bool
-    {
-        return Permission::query()->where('guard_name', 'web')->whereIn('id', $permissionIds)->whereIn('name', User::PANEL_PERMISSIONS)->exists()
-            || Role::query()->where('guard_name', 'web')->whereIn('id', $roleIds)
-                ->whereHas('permissions', fn ($query) => $query->where('guard_name', 'web')->whereIn('name', User::PANEL_PERMISSIONS))->exists();
-    }
-
     public function sync(User $user, ?int $locationId, array $roleIds, array $permissionIds): void
     {
         DB::transaction(function () use ($user, $locationId, $roleIds, $permissionIds): void {

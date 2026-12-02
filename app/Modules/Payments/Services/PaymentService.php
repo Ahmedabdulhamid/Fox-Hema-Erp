@@ -6,6 +6,7 @@ use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Payments\Models\Payment;
+use App\Modules\POS\Data\PosContext;
 use App\Modules\POS\Services\PosAccess;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -74,12 +75,18 @@ class PaymentService
         }, 3);
     }
 
-    public function post(User $actor, Payment $payment): Payment
+    public function post(User $actor, Payment $payment, ?PosContext $posContext = null): Payment
     {
-        return DB::transaction(function () use ($actor, $payment): Payment {
+        return DB::transaction(function () use ($actor, $payment, $posContext): Payment {
             $this->lockRegistry();
             $payment = Payment::whereKey($payment->id)->lockForUpdate()->firstOrFail();
-            $this->authorizeOperation($actor, PaymentsPermissions::POST, (int) $payment->location_id);
+            if ($posContext !== null) {
+                abort_unless((int) $payment->pos_session_id === $posContext->sessionId
+                    && (int) $payment->pos_transaction_id === $posContext->transactionId
+                    && (int) $payment->location_id === $posContext->locationId, 403);
+                app(PosAccess::class)->payment($actor, $payment);
+            }
+            $this->authorizeOperation($actor, PaymentsPermissions::POST, (int) $payment->location_id, $posContext);
             $this->owned($payment, $actor);
             if ($payment->isSettlementReceipt() && ! CustomerPayments::isPosting()) {
                 $this->invalid('payment', 'Use the customer payment posting workflow.');
@@ -188,10 +195,10 @@ class PaymentService
         abort_unless(Module::where('code', 'access_management')->exists(), 403);
     }
 
-    private function authorizeOperation(User $actor, string $permission, int $locationId): void
+    private function authorizeOperation(User $actor, string $permission, int $locationId, ?PosContext $posContext = null): void
     {
-        $this->access->authorize($actor, PaymentsPermissions::VIEW, $locationId);
-        $this->access->authorize($actor, $permission, $locationId);
+        $this->access->authorize($actor, PaymentsPermissions::VIEW, $locationId, $posContext);
+        $this->access->authorize($actor, $permission, $locationId, $posContext);
     }
 
     private function invalid(string $field, string $message): never

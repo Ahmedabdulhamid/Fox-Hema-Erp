@@ -175,6 +175,6 @@ class PosAccess
 
     private function invalid(): never
     {
-        throw ValidationException::withMessages(['pos_context' => __('POS device, shift, cashier, document or tender context is invalid.')]);
+        throw ValidationException::withMessages(['pos_context' => __('pos.validation.invalid_context')]);
     }
 }

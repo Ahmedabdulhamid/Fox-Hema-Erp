@@ -12,6 +12,7 @@ use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryPostingService;
 use App\Modules\InventoryCosting\Services\StockIssueValuationService;
+use App\Modules\POS\Data\PosContext;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
@@ -29,17 +30,24 @@ class SalesDeliveryPostingService
         private readonly SalesFulfillmentService $fulfillment, private readonly SalesReservationService $reservations,
         private readonly StockIssueValuationService $valuation, private readonly InventoryPostingService $inventory) {}
 
-    public function post(User $actor, SalesDelivery $delivery, string $revision): SalesDelivery
+    public function post(User $actor, SalesDelivery $delivery, string $revision, ?PosContext $posContext = null): SalesDelivery
     {
-        return DB::transaction(function () use ($actor, $delivery, $revision): SalesDelivery {
+        return DB::transaction(function () use ($actor, $delivery, $revision, $posContext): SalesDelivery {
             ModuleRegistryLock::acquire();
             $orderId = SalesDelivery::whereKey($delivery->id)->value('sales_order_id');
             $order = SalesOrder::whereKey($orderId)->lockForUpdate()->firstOrFail();
             app(SalesDocumentLocks::class)->acquire($order);
             $delivery = $order->deliveries()->whereKey($delivery->id)->lockForUpdate()->firstOrFail();
-            $this->access->authorize($actor, SalesPermissions::DELIVERIES_VIEW, (int) $order->location_id);
-            $this->access->authorize($actor, SalesPermissions::DELIVERIES_POST, (int) $order->location_id);
-            app(InventoryAccess::class)->authorizePosting($actor, (int) $order->location_id);
+            if ($posContext !== null) {
+                abort_unless($order->channel === 'pos' && $order->uuid === $posContext->orderSubmissionId(), 403);
+            }
+            $this->access->authorize($actor, SalesPermissions::DELIVERIES_VIEW, (int) $order->location_id, $posContext);
+            $this->access->authorize($actor, SalesPermissions::DELIVERIES_POST, (int) $order->location_id, $posContext);
+            if ($posContext === null) {
+                app(InventoryAccess::class)->authorizePosting($actor, (int) $order->location_id);
+            } else {
+                app(InventoryAccess::class)->authorizePosDelivery($actor, $posContext, (int) $order->location_id);
+            }
             abort_unless(app(ModuleAccess::class)->isActive('inventory_costing'), 403);
             abort_unless(Location::whereKey($order->location_id)->where('type', 'branch')->where('is_active', true)->sharedLock()->exists(), 403);
             if ((int) $delivery->location_id !== (int) $order->location_id || $order->confirmed_at === null
@@ -105,7 +113,7 @@ class SalesDeliveryPostingService
             $postedAt = now();
             $fingerprint = $this->fingerprint($delivery);
             $movements = $this->valuation->post($delivery, $items, $actor, $postedAt,
-                fn () => $this->reservations->consume($order, $items, $actor, $postedAt));
+                fn () => $this->reservations->consume($order, $items, $actor, $postedAt), $posContext);
             foreach ($items as $index => $item) {
                 DB::table('sales_delivery_items')->where('id', $item->id)->update(['stock_movement_id' => $movements[$index]->id, 'updated_at' => $postedAt]);
             }

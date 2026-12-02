@@ -22,6 +22,7 @@ use App\Modules\Treasury\Filament\Pages\TreasuryDashboard;
 use App\Modules\Treasury\Filament\Pages\TreasuryHistory;
 use App\Services\AppearanceSettings;
 use Filament\Enums\ThemeMode;
+use Filament\Forms\Components\TextInput;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -86,6 +87,12 @@ class AdminPanelProvider extends PanelProvider
                 $field->alignEnd()->color(fn ($state): ?string => is_numeric($state) && str_starts_with((string) $state, '-') ? 'danger' : null);
             });
         }
+
+        TextInput::configureUsing(function (TextInput $field): void {
+            if (NumericFormatter::kind($field->getName()) !== null) {
+                $field->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state));
+            }
+        });
     }
 
     public function panel(Panel $panel): Panel

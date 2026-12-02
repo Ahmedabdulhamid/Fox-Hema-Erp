@@ -2,6 +2,7 @@
 
 namespace App\Modules\Taxes\Filament\Resources\Taxes\Schemas;
 
+use App\Models\NumericFormatter;
 use App\Modules\Purchasing\Models\Supplier;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\DateTimePicker;
@@ -32,7 +33,8 @@ class TaxForm
             Select::make('type')->label(__('Type'))->options(['percentage' => __('Percentage'), 'fixed' => __('Fixed')])->default('percentage')->live()->required(),
             TextInput::make($amount)->label(fn (Get $get): string => __($get('type') === 'fixed' ? 'Fixed amount per line' : ($tax ? 'Rate' : 'Value')))->numeric()->minValue(0)
                 ->maxValue(fn (Get $get): string => $get('type') === 'percentage' ? '100' : ($tax ? '99999999.9999' : '9999999999999999.9999'))
-                ->step('0.0001')->default('0.0000')->required(),
+                ->step('0.0001')->default('0')->required()
+                ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
         ];
         if ($tax) {
             return [...$fields,

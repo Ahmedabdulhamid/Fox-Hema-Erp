@@ -7,6 +7,8 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
@@ -23,16 +25,16 @@ class SalesDeliveryService
     public function __construct(private readonly SalesAccess $access, private readonly SalesFulfillmentService $fulfillment,
         private readonly PurchaseOrderCalculator $calculator) {}
 
-    public function create(User $actor, array $data, string $submissionId): SalesDelivery
+    public function create(User $actor, array $data, string $submissionId, ?PosContext $posContext = null): SalesDelivery
     {
         Validator::make(['submission_id' => $submissionId], ['submission_id' => ['required', 'uuid']])->validate();
 
-        return DB::transaction(function () use ($actor, $data, $submissionId): SalesDelivery {
+        return DB::transaction(function () use ($actor, $data, $submissionId, $posContext): SalesDelivery {
             ModuleRegistryLock::acquire();
             $data = DocumentSelectors::normalizeInput($data);
             Validator::make($data, ['sales_order_id' => ['required', 'integer', 'min:1']])->validate();
             $order = SalesOrder::whereKey($data['sales_order_id'])->lockForUpdate()->firstOrFail();
-            $this->authorize($actor, SalesPermissions::DELIVERIES_CREATE, $order);
+            $this->authorize($actor, SalesPermissions::DELIVERIES_CREATE, $order, $posContext);
             $this->eligible($order);
             [$header, $lines] = $this->prepare($order, $data);
             foreach ($data['items'] as $line) {
@@ -177,6 +179,7 @@ class SalesDeliveryService
             'items' => ['required', 'array', 'min:1', 'max:200'], 'items.*' => ['required', 'array'],
             'items.*.id' => ['nullable', 'integer', 'min:1'],
             'items.*.sales_order_item_id' => ['required', 'integer', 'distinct'],
+            'items.*.quantity' => ['required', new WholeQuantity],
         ])->validate();
         foreach (array_diff(array_keys($data), ['sales_order_id', 'location_id', 'notes', 'delivered_at', 'items']) as $field) {
             throw ValidationException::withMessages([$field => __('This field is controlled by delivery workflows.')]);
@@ -221,10 +224,15 @@ class SalesDeliveryService
         return [$order, $delivery];
     }
 
-    private function authorize(User $actor, string $permission, SalesOrder $order): void
+    private function authorize(User $actor, string $permission, SalesOrder $order, ?PosContext $posContext = null): void
     {
-        $this->access->authorize($actor, SalesPermissions::DELIVERIES_VIEW, (int) $order->location_id);
-        $this->access->authorize($actor, $permission, (int) $order->location_id);
+        if ($posContext !== null) {
+            abort_unless($order->channel === 'pos' && $order->uuid === $posContext->orderSubmissionId(), 403);
+            $this->access->authorize($actor, $permission, (int) $order->location_id, $posContext);
+        } else {
+            $this->access->authorize($actor, SalesPermissions::DELIVERIES_VIEW, (int) $order->location_id);
+            $this->access->authorize($actor, $permission, (int) $order->location_id);
+        }
         abort_unless(Location::whereKey($order->location_id)->where('type', 'branch')->where('is_active', true)->sharedLock()->exists(), 403);
     }
 

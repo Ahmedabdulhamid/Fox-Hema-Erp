@@ -3,6 +3,7 @@
 namespace App\Modules\POS\Filament\Pages;
 
 use App\Http\Middleware\BindPosOfflineContext;
+use App\Models\NumericFormatter;
 use App\Modules\AccessManagement\Filament\Pages\Dashboard;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
@@ -116,7 +117,7 @@ class PosTerminal extends Page
     /** @var array<int, array{amount: string, external_reference: string}> */
     public array $tenders = [];
 
-    public string $cashReceived = '0.00';
+    public string $cashReceived = '0';
 
     public bool $cashReceivedEdited = false;
 
@@ -126,7 +127,7 @@ class PosTerminal extends Page
 
     public ?string $manualDiscountType = null;
 
-    public string $manualDiscountValue = '0.00';
+    public string $manualDiscountValue = '0';
 
     public string $customerSearch = '';
 
@@ -422,20 +423,24 @@ class PosTerminal extends Page
             $this->resetValidation();
             if (preg_match('/^tenders\.(\d+)\.amount$/', $property, $matches) === 1) {
                 $methodId = (int) $matches[1];
+                $this->tenders[$methodId]['amount'] = $this->formatDecimalInput($this->tenders[$methodId]['amount'] ?? '0');
                 $method = collect($this->checkoutMethods)->firstWhere('id', $methodId);
                 if ($method !== null && $method['type'] === 'cash') {
                     $amount = $this->checkoutDecimal($this->tenders[$methodId]['amount'] ?? '0');
                     if (! $amount->isPositive()) {
-                        $this->cashReceived = '0.00';
+                        $this->cashReceived = '0';
                         $this->cashReceivedEdited = false;
                     } elseif (! $this->cashReceivedEdited) {
-                        $this->cashReceived = (string) $amount->toScale(4);
+                        $this->cashReceived = $this->formatDecimalInput((string) $amount->toScale(4));
                     }
                 }
             }
         } elseif ($field === 'cashReceived') {
             $this->resetValidation();
+            $this->cashReceived = $this->formatDecimalInput($this->cashReceived);
             $this->cashReceivedEdited = true;
+        } elseif ($field === 'manualDiscountValue') {
+            $this->manualDiscountValue = $this->formatDecimalInput($this->manualDiscountValue);
         }
         if (in_array($field, ['customerSearch', 'customerId', 'customerName', 'customerPhone', 'cashReceived', 'tenders', 'showCheckout', 'manualDiscountType', 'manualDiscountValue'], true)) {
             $this->renderPayment();
@@ -1048,12 +1053,12 @@ class PosTerminal extends Page
         $this->renderCart();
         $this->cart = [];
         $this->tenders = [];
-        $this->cashReceived = '0.00';
+        $this->cashReceived = '0';
         $this->cashReceivedEdited = false;
         $this->showAdditionalPaymentMethodSelector = false;
         $this->pendingPaymentMethodId = null;
         $this->manualDiscountType = null;
-        $this->manualDiscountValue = '0.00';
+        $this->manualDiscountValue = '0';
         $this->refreshCartQuote();
     }
 
@@ -1074,10 +1079,10 @@ class PosTerminal extends Page
         $this->tenders = [];
         $method = collect($methods)->firstWhere('type', 'cash') ?? $methods[0];
         $this->tenders[$method['id']] = [
-            'amount' => $this->cartQuote['total_amount'],
+            'amount' => $this->formatDecimalInput($this->cartQuote['total_amount']),
             'external_reference' => '',
         ];
-        $this->cashReceived = $method['type'] === 'cash' ? $this->cartQuote['total_amount'] : '0.00';
+        $this->cashReceived = $method['type'] === 'cash' ? $this->formatDecimalInput($this->cartQuote['total_amount']) : '0';
         $this->cashReceivedEdited = false;
         $this->showAdditionalPaymentMethodSelector = false;
         $this->pendingPaymentMethodId = null;
@@ -1092,10 +1097,10 @@ class PosTerminal extends Page
         $method = collect($this->checkoutMethods)->firstWhere('id', $paymentMethodId);
         abort_unless($method !== null, 403);
         $this->tenders = [$paymentMethodId => [
-            'amount' => (string) BigDecimal::of($this->cartQuote['total_amount'])->toScale(4),
+            'amount' => $this->formatDecimalInput((string) BigDecimal::of($this->cartQuote['total_amount'])->toScale(4)),
             'external_reference' => '',
         ]];
-        $this->cashReceived = $method['type'] === 'cash' ? $this->tenders[$paymentMethodId]['amount'] : '0.00';
+        $this->cashReceived = $method['type'] === 'cash' ? $this->tenders[$paymentMethodId]['amount'] : '0';
         $this->cashReceivedEdited = false;
         $this->showAdditionalPaymentMethodSelector = false;
         $this->pendingPaymentMethodId = null;
@@ -1143,11 +1148,11 @@ class PosTerminal extends Page
         }
 
         $this->tenders[$paymentMethodId] = [
-            'amount' => (string) $remaining->toScale(4),
+            'amount' => $this->formatDecimalInput((string) $remaining->toScale(4)),
             'external_reference' => '',
         ];
         if ($method['type'] === 'cash' && ! $this->cashReceivedEdited) {
-            $this->cashReceived = (string) $remaining->toScale(4);
+            $this->cashReceived = $this->formatDecimalInput((string) $remaining->toScale(4));
         }
         $this->showAdditionalPaymentMethodSelector = false;
         $this->pendingPaymentMethodId = null;
@@ -1169,7 +1174,7 @@ class PosTerminal extends Page
             return $method !== null && $method['type'] === 'cash';
         });
         if ($cashTenderId === null) {
-            $this->cashReceived = '0.00';
+            $this->cashReceived = '0';
             $this->cashReceivedEdited = false;
         }
         $this->showAdditionalPaymentMethodSelector = false;
@@ -1276,6 +1281,15 @@ class PosTerminal extends Page
         }
 
         return BigDecimal::of($amount);
+    }
+
+    private function formatDecimalInput(mixed $value): string
+    {
+        if (is_string($value) && preg_match('/^[+-]?\d+(?:\.\d+)?$/D', $value) !== 1) {
+            return $value;
+        }
+
+        return NumericFormatter::formatInput($value) ?? '0';
     }
 
     private function isValidCheckoutAmount(mixed $value): bool
@@ -1385,9 +1399,9 @@ class PosTerminal extends Page
         $this->customerId = null;
         $this->customerSearch = '';
         $this->manualDiscountType = null;
-        $this->manualDiscountValue = '0.00';
+        $this->manualDiscountValue = '0';
         $this->refreshCartQuote();
-        $this->cashReceived = '0.00';
+        $this->cashReceived = '0';
         $this->cashReceivedEdited = false;
         $this->pendingPaymentMethodId = null;
         $this->showAdditionalPaymentMethodSelector = false;
@@ -1623,7 +1637,7 @@ class PosTerminal extends Page
 
         $this->manualDiscountType = in_array($draft['manual_discount_type'] ?? null, ['fixed', 'percentage'], true)
             ? $draft['manual_discount_type'] : null;
-        $this->manualDiscountValue = is_string($draft['manual_discount_value'] ?? null) ? $draft['manual_discount_value'] : '0.00';
+        $this->manualDiscountValue = $this->formatDecimalInput(is_string($draft['manual_discount_value'] ?? null) ? $draft['manual_discount_value'] : '0');
         $this->customerId = is_int($draft['customer_id'] ?? null) ? $draft['customer_id'] : null;
         $this->customerName = is_string($draft['customer_name'] ?? null) ? $draft['customer_name'] : null;
         $this->customerPhone = is_string($draft['customer_phone'] ?? null) ? $draft['customer_phone'] : null;

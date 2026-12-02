@@ -19,7 +19,7 @@ class PermissionResource extends Resource
 {
     protected static ?string $model = Permission::class;
 
-    protected static ?string $recordRouteKeyName = 'slug';
+    protected static ?string $recordRouteKeyName = 'id';
 
     protected static string|\BackedEnum|null $navigationIcon = Heroicon::OutlinedKey;
 
@@ -52,7 +52,7 @@ class PermissionResource extends Resource
 
     public static function getRecordRouteKeyName(): string
     {
-        return 'permissions.slug';
+        return 'permissions.id';
     }
 
     public static function infolist(Schema $schema): Schema

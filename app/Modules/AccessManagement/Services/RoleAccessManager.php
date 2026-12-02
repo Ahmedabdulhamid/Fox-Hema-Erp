@@ -18,6 +18,14 @@ class RoleAccessManager
         $scope = Arr::pull($data, 'scope', 'location');
         abort_unless(in_array($scope, ['global', 'location'], true), 403);
         $locationId = $scope === 'global' ? null : (filled($data['location_id'] ?? null) ? (int) $data['location_id'] : null);
+        $templateKey = Arr::pull($data, 'permission_template');
+        if (filled($templateKey)) {
+            if (! is_string($templateKey) || ! app(RoleTemplateCatalog::class)->allowsLocation($templateKey, $locationId)) {
+                throw ValidationException::withMessages([
+                    'data.permission_template' => __('role_templates.errors.location_mismatch'),
+                ]);
+            }
+        }
         abort_if(strtolower(trim($data['name'] ?? '')) === 'super_admin' || $role?->isSystemRole(), 403);
         if ($locationId !== null) {
             abort_unless(Location::query()->whereKey($locationId)->where('is_active', true)->exists(), 403);

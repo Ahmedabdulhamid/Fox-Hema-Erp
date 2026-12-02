@@ -18,7 +18,7 @@ class PurchaseSettlementTerms
             return ['settlement_terms' => null, 'planned_immediate_amount' => null];
         }
         if ($terms === null) {
-            throw ValidationException::withMessages(['settlement_terms' => __('Select commercial settlement terms.')]);
+            throw ValidationException::withMessages(['settlement_terms' => __('purchasing.settlement.validation.terms_required')]);
         }
         $amount = app(PurchaseOrderCalculator::class)->decimal($amount, 'planned_immediate_amount', 20, 4);
         $planned = BigDecimal::of($amount);
@@ -27,7 +27,7 @@ class PurchaseSettlementTerms
             || ($terms === 'cash' && ! $planned->isEqualTo($bill))
             || ($terms === 'credit' && ! $planned->isZero())
             || ($terms === 'mixed' && (! $planned->isPositive() || ! $planned->isLessThan($bill)))) {
-            throw ValidationException::withMessages(['planned_immediate_amount' => __('Cash requires the full total, credit requires zero, and mixed requires an amount between zero and the bill total.')]);
+            throw ValidationException::withMessages(['planned_immediate_amount' => __('purchasing.settlement.validation.amount_mismatch')]);
         }
         if (in_array($terms, ['credit', 'mixed'], true)) {
             Validator::make($data, ['due_date' => ['required', 'date', 'after_or_equal:bill_date']])->validate();

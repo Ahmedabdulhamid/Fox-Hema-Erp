@@ -22,7 +22,7 @@ class PurchaseLinePricing
     public function line(ProductVariant $variant, array $input, string $prefix = '', int|string|null $supplierId = null): array
     {
         if (array_key_exists('supplier_discount_id', $input)) {
-            throw ValidationException::withMessages([$prefix.'discount_id' => __('Choose an eligible configured supplier discount.')]);
+            throw ValidationException::withMessages([$prefix.'discount_id' => __('purchasing.pricing.validation.discount_not_eligible')]);
         }
         // Customer product promotions are never purchase defaults.
         $input['discount_id'] ??= null;
@@ -40,19 +40,19 @@ class PurchaseLinePricing
     {
         $snapshot = $line['commercial_snapshot'] ?? null;
         if (! is_array($snapshot)) {
-            throw ValidationException::withMessages([$prefix.'commercial_snapshot' => __('Purchase pricing evidence is missing.')]);
+            throw ValidationException::withMessages([$prefix.'commercial_snapshot' => __('purchasing.pricing.validation.evidence_missing')]);
         }
         if (($snapshot['discount']['type'] ?? null) === 'fixed'
             && BigDecimal::of($snapshot['discount']['value'] ?? '0')->isGreaterThan($snapshot['subtotal'] ?? '0')) {
-            throw ValidationException::withMessages([$prefix.'discount_id' => __('Discount cannot exceed the line subtotal.')]);
+            throw ValidationException::withMessages([$prefix.'discount_id' => __('purchasing.pricing.validation.discount_exceeds_subtotal')]);
         }
         foreach ($snapshot['taxes'] ?? [] as $tax) {
             if (! is_array($tax) || ($tax['price_inclusion'] ?? 'excluded') !== 'excluded') {
-                throw ValidationException::withMessages([$prefix.'tax_ids' => __('Purchase tax policy is unsupported.')]);
+                throw ValidationException::withMessages([$prefix.'tax_ids' => __('purchasing.pricing.validation.tax_policy_unsupported')]);
             }
             if (! in_array($tax['purchase_treatment'] ?? null, ['recoverable', 'capitalizable'], true)
                 && ! BigDecimal::of($tax['amount'] ?? '0')->isZero()) {
-                throw ValidationException::withMessages([$prefix.'tax_ids' => __('Purchase tax treatment is missing.')]);
+                throw ValidationException::withMessages([$prefix.'tax_ids' => __('purchasing.pricing.validation.tax_treatment_missing')]);
             }
         }
     }
@@ -71,7 +71,7 @@ class PurchaseLinePricing
         $alreadyAllocatedQuantity = $calculator->decimal($alreadyAllocatedQuantity, $prefix.'allocated_quantity', 18, 4);
         if (BigDecimal::of($quantity)->isZero()
             || BigDecimal::of($alreadyAllocatedQuantity)->plus($quantity)->isGreaterThan($orderedQuantity)) {
-            throw ValidationException::withMessages([$prefix.'quantity' => __('Commercial amounts cannot be allocated beyond the ordered quantity.')]);
+            throw ValidationException::withMessages([$prefix.'quantity' => __('purchasing.pricing.validation.quantity_exceeds_ordered')]);
         }
         $base = $calculator->line(['quantity' => $quantity, 'unit_price' => $unitPrice], $prefix);
         $discount = $sourceSnapshot['discount'] ?? null;
@@ -85,11 +85,11 @@ class PurchaseLinePricing
                 $discountAmount = (string) BigDecimal::of($base['subtotal'])->multipliedBy($discount['value'])
                     ->dividedBy('100', 4, RoundingMode::HalfUp);
             } else {
-                throw ValidationException::withMessages([$prefix.'discount_id' => __('The confirmed purchase discount policy is invalid.')]);
+                throw ValidationException::withMessages([$prefix.'discount_id' => __('purchasing.pricing.validation.confirmed_discount_policy_invalid')]);
             }
         }
         if (BigDecimal::of($discountAmount)->isGreaterThan($base['subtotal'])) {
-            throw ValidationException::withMessages([$prefix.'discount_id' => __('Discount cannot exceed the line subtotal.')]);
+            throw ValidationException::withMessages([$prefix.'discount_id' => __('purchasing.pricing.validation.discount_exceeds_subtotal')]);
         }
         $taxableAmount = BigDecimal::of($base['subtotal'])->minus($discountAmount)->toScale(4);
         $taxes = [];
@@ -98,7 +98,7 @@ class PurchaseLinePricing
         $capitalizableTaxAmount = BigDecimal::zero();
         foreach ($sourceSnapshot['taxes'] ?? [] as $tax) {
             if (! is_array($tax) || ($tax['price_inclusion'] ?? 'excluded') !== 'excluded') {
-                throw ValidationException::withMessages([$prefix.'tax_ids' => __('The confirmed purchase tax policy is invalid or unsupported.')]);
+                throw ValidationException::withMessages([$prefix.'tax_ids' => __('purchasing.pricing.validation.confirmed_tax_policy_invalid')]);
             }
             if (($tax['type'] ?? null) === 'fixed') {
                 $amount = $this->allocateFixed((string) ($tax['rate'] ?? ''), $quantity, $orderedQuantity,
@@ -107,12 +107,12 @@ class PurchaseLinePricing
                 $this->assertPercentage((string) $tax['rate'], $prefix.'tax_ids');
                 $amount = (string) $taxableAmount->multipliedBy($tax['rate'])->dividedBy('100', 4, RoundingMode::HalfUp);
             } else {
-                throw ValidationException::withMessages([$prefix.'tax_ids' => __('The confirmed purchase tax type is invalid.')]);
+                throw ValidationException::withMessages([$prefix.'tax_ids' => __('purchasing.pricing.validation.confirmed_tax_type_invalid')]);
             }
             $treatment = $tax['purchase_treatment'] ?? null;
             if (! in_array($treatment, ['recoverable', 'capitalizable'], true)
                 && ! BigDecimal::of($amount)->isZero()) {
-                throw ValidationException::withMessages([$prefix.'tax_ids' => __('Purchase tax treatment is missing from the confirmed pricing snapshot.')]);
+                throw ValidationException::withMessages([$prefix.'tax_ids' => __('purchasing.pricing.validation.confirmed_tax_treatment_missing')]);
             }
             $taxAmount = $taxAmount->plus($amount);
             if ($treatment === 'recoverable') {
@@ -174,7 +174,7 @@ class PurchaseLinePricing
     {
         $value = app(PurchaseOrderCalculator::class)->decimal($value, $field);
         if (BigDecimal::of($value)->isGreaterThan('100')) {
-            throw ValidationException::withMessages([$field => __('Configured percentages must be between zero and 100.')]);
+            throw ValidationException::withMessages([$field => __('purchasing.pricing.validation.percentage_range')]);
         }
     }
 }

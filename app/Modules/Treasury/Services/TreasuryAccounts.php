@@ -40,7 +40,7 @@ class TreasuryAccounts
                 ? ['name', 'type', 'ownership', 'location_id', 'currency', 'is_active', 'bank_name', 'account_identifier']
                 : ['name', 'is_active', 'bank_name', 'account_identifier'];
             if (array_diff(array_keys($data), $allowed) !== []) {
-                throw ValidationException::withMessages(['account' => 'Unsupported fields; account identity and ownership cannot be changed.']);
+                throw ValidationException::withMessages(['account' => __('treasury.validation.account_fields_unsupported')]);
             }
             $values = array_replace($account?->only(['name', 'type', 'ownership', 'location_id', 'currency', 'is_active', 'bank_name', 'account_identifier'])
                 ?? ['currency' => 'EGP', 'location_id' => null, 'is_active' => true, 'bank_name' => null, 'account_identifier' => null], $data);
@@ -58,7 +58,7 @@ class TreasuryAccounts
                 || ($values['type'] === 'central_cashbox' && $values['ownership'] !== 'central')
                 || (in_array($values['type'], ['branch_cashbox', 'location_cashbox', 'provider_settlement'], true) && $locationId === null)
                 || ($values['type'] !== 'bank' && ($values['bank_name'] !== null || $values['account_identifier'] !== null))) {
-                throw ValidationException::withMessages(['ownership' => 'Select explicit central ownership or an active operational location; bank details belong only to bank accounts.']);
+                throw ValidationException::withMessages(['ownership' => __('treasury.validation.account_ownership_invalid')]);
             }
             $this->access->operation($actor, $values['type'] === 'bank' || $values['type'] === 'provider_settlement'
                 ? TreasuryPermissions::MANAGE_BANKS : TreasuryPermissions::MANAGE_CASHBOXES, $locationId);
@@ -71,7 +71,7 @@ class TreasuryAccounts
             if ($locationId !== null) {
                 $location = Location::whereKey($locationId)->lockForUpdate()->firstOrFail();
                 if (! $location->is_active || ($values['type'] === 'branch_cashbox' && $location->type !== 'branch')) {
-                    throw ValidationException::withMessages(['location_id' => 'Branch cashboxes require an active branch.']);
+                    throw ValidationException::withMessages(['location_id' => __('treasury.validation.active_branch_required')]);
                 }
             }
             if ($account === null) {

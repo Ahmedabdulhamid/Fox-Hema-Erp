@@ -21,7 +21,7 @@ class TreasuryEntry extends Model
     public function save(array $options = []): bool
     {
         if ($this->exists || ! TreasuryService::isWriting()) {
-            throw ValidationException::withMessages(['entry' => 'Treasury ledger entries are append-only.']);
+            throw ValidationException::withMessages(['entry' => __('treasury.validation.entries_append_only')]);
         }
 
         return parent::save($options);
@@ -29,7 +29,7 @@ class TreasuryEntry extends Model
 
     public function delete(): ?bool
     {
-        throw ValidationException::withMessages(['entry' => 'Treasury ledger entries cannot be deleted.']);
+        throw ValidationException::withMessages(['entry' => __('treasury.validation.entries_cannot_be_deleted')]);
     }
 
     public function operation(): BelongsTo

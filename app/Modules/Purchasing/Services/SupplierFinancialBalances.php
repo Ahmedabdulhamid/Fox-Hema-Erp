@@ -91,7 +91,7 @@ class SupplierFinancialBalances
             if (VendorPayment::where('supplier_id', $supplierId)->where('status', 'posted')->whereNull('voided_at')
                 ->where(fn ($query) => $query->whereNull('location_id')->orWhereNull('currency')->orWhereNull('payment_method_id')->orWhereNull('idempotency_key')->orWhereNull('payload_fingerprint'))->exists()
                 || VendorBill::where('supplier_id', $supplierId)->where('status', 'posted')->whereDoesntHave('purchaseOrder', fn ($query) => $query->where('supplier_id', $supplierId))->exists()) {
-                $this->payments->invalid('supplier', 'Unreconciled legacy financial ownership prevents a reliable supplier balance.');
+                $this->payments->invalid('supplier', __('purchasing.supplier_financial.unreconciled'));
             }
             $open = BigDecimal::zero();
             $advances = BigDecimal::zero();

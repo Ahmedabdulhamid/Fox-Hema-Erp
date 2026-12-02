@@ -4,7 +4,6 @@ namespace App\Modules\Treasury\Filament\Resources\TreasuryOperations;
 
 use App\Modules\Products\Filament\MasterDetail;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
-use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Treasury\Models\TreasuryOperation;
 use App\Modules\Treasury\Services\TreasuryWorkspace;
 use Filament\Actions\ViewAction;
@@ -107,17 +106,11 @@ class TreasuryOperationResource extends Resource
             TextEntry::make('cancellation_reason')->label(__('Cancellation reason')),
             TextEntry::make('reversal.uuid')->label(__('Reversal reference')),
             TextEntry::make('supplier_payment')->label(__('Supplier payment'))->state(function (TreasuryOperation $record): ?string {
-                if ($record->vendor_payment_id === null) {
-                    return null;
-                }
-                $payment = VendorPayment::find($record->vendor_payment_id);
+                $payment = $record->vendorPayment;
 
                 return $payment !== null && Gate::allows('view', $payment) ? $payment->payment_number : null;
             })->url(function (TreasuryOperation $record): ?string {
-                if ($record->vendor_payment_id === null) {
-                    return null;
-                }
-                $payment = VendorPayment::find($record->vendor_payment_id);
+                $payment = $record->vendorPayment;
 
                 return $payment !== null && Gate::allows('view', $payment) ? VendorPaymentResource::getUrl('view', ['record' => $payment]) : null;
             }),

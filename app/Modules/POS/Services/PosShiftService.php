@@ -623,54 +623,164 @@ class PosShiftService
                 $cashTenders = $cashTenders->plus($tender['expected_amount'])->toScale(4);
             }
         }
-        $inconsistentMovement = DB::table('pos_cash_movements as movements')
+        $movementRows = DB::table('pos_cash_movements as movements')
             ->join('treasury_operations as operations', 'operations.id', '=', 'movements.treasury_operation_id')
-            ->where('movements.pos_session_id', $session->id)
-            ->where(function ($query) use ($session): void {
-                $query->where('operations.status', '!=', 'posted')
-                    ->orWhere('operations.account_id', '!=', $session->cash_treasury_account_id)
-                    ->orWhere('operations.amount', '!=', DB::raw('movements.amount'))
-                    ->orWhere(function ($query): void {
-                        $query->where('operations.type', '!=', DB::raw("CASE WHEN movements.direction = 'in' THEN 'cash_deposit' ELSE 'cash_withdrawal' END"))
-                            ->where(function ($query): void {
-                                $query->where('operations.type', '!=', 'payment_disbursement')
-                                    ->orWhereNull('operations.vendor_payment_id')
-                                    ->orWhere('movements.movement_type', '!=', 'cash_out')
-                                    ->orWhere('movements.direction', '!=', 'out')
-                                    ->orWhereNotExists(fn ($payments) => $payments->selectRaw('1')
-                                        ->from('vendor_payments')
-                                        ->whereColumn('vendor_payments.id', 'operations.vendor_payment_id')
-                                        ->whereColumn('vendor_payments.uuid', 'operations.source_reference')
-                                        ->whereColumn('vendor_payments.treasury_account_id', 'operations.account_id')
-                                        ->whereColumn('vendor_payments.amount', 'operations.amount')
-                                        ->whereColumn('vendor_payments.currency', 'operations.currency')
-                                        ->whereIn('vendor_payments.status', ['posted', 'void']));
-                            });
-                    })
-                    ->orWhereNotExists(fn ($entries) => $entries->selectRaw('1')
-                        ->from('treasury_entries')
-                        ->whereColumn('treasury_entries.operation_id', 'operations.id')
-                        ->where('treasury_entries.account_id', $session->cash_treasury_account_id)
-                        ->whereColumn('treasury_entries.amount', 'movements.amount')
-                        ->whereColumn('treasury_entries.direction', 'movements.direction'));
-            })
-            ->exists();
-        if ($inconsistentMovement) {
-            $this->invalid('cash_movement', __('pos.validation.cash_movement_evidence_mismatch'));
-        }
-        $movement = DB::table('pos_cash_movements as movements')
-            ->join('treasury_operations as operations', 'operations.id', '=', 'movements.treasury_operation_id')
-            ->join('treasury_entries as entries', function ($join) use ($session): void {
+            ->leftJoin('treasury_entries as entries', function ($join) use ($session): void {
                 $join->on('entries.operation_id', '=', 'operations.id')
                     ->where('entries.account_id', '=', $session->cash_treasury_account_id);
             })
+            ->leftJoin('vendor_payments as vendor_payments', 'vendor_payments.id', '=', 'operations.vendor_payment_id')
+            ->leftJoin('payments as payments', 'payments.id', '=', 'operations.payment_id')
+            ->leftJoin('treasury_operations as originals', 'originals.id', '=', 'operations.reversal_of_id')
+            ->leftJoin('treasury_entries as original_entries', function ($join) use ($session): void {
+                $join->on('original_entries.operation_id', '=', 'originals.id')
+                    ->where('original_entries.account_id', '=', $session->cash_treasury_account_id);
+            })
+            ->leftJoin('payments as original_payments', 'original_payments.id', '=', 'originals.payment_id')
+            ->leftJoin('vendor_payments as original_vendor_payments', 'original_vendor_payments.id', '=', 'originals.vendor_payment_id')
             ->where('movements.pos_session_id', $session->id)
-            ->where('operations.status', 'posted')
-            ->selectRaw("COALESCE(SUM(CASE WHEN entries.direction = 'in' THEN entries.amount ELSE -entries.amount END), 0.0000) AS net_amount")
-            ->value('net_amount');
+            ->select([
+                'movements.amount as movement_amount',
+                'movements.direction as movement_direction',
+                'movements.movement_type',
+                'operations.idempotency_key',
+                'operations.type as operation_type',
+                'operations.status as operation_status',
+                'operations.account_id as source_account_id',
+                'operations.destination_account_id',
+                'operations.amount as operation_amount',
+                'operations.currency',
+                'operations.source_type',
+                'operations.source_reference',
+                'operations.reversal_of_id',
+                'operations.payment_id',
+                'entries.amount as entry_amount',
+                'entries.direction as entry_direction',
+                'vendor_payments.uuid as vendor_uuid',
+                'vendor_payments.treasury_account_id as vendor_account_id',
+                'vendor_payments.amount as vendor_amount',
+                'vendor_payments.currency as vendor_currency',
+                'vendor_payments.status as vendor_status',
+                'payments.uuid as payment_uuid',
+                'payments.status as payment_status',
+                'payments.direction as payment_direction',
+                'payments.origin_module as payment_origin_module',
+                'payments.treasury_account_id as payment_account_id',
+                'payments.amount as payment_amount',
+                'payments.currency as payment_currency',
+                'payments.reversal_of_id as payment_reversal_of_id',
+                'originals.uuid as original_uuid',
+                'originals.status as original_status',
+                'originals.type as original_type',
+                'originals.source_type as original_source_type',
+                'originals.source_reference as original_source_reference',
+                'originals.account_id as original_account_id',
+                'originals.amount as original_operation_amount',
+                'originals.currency as original_currency',
+                'original_entries.amount as original_entry_amount',
+                'original_entries.direction as original_entry_direction',
+                'original_payments.uuid as original_payment_uuid',
+                'original_payments.status as original_payment_status',
+                'original_payments.direction as original_payment_direction',
+                'original_payments.origin_module as original_payment_origin_module',
+                'original_payments.treasury_account_id as original_payment_account_id',
+                'original_payments.amount as original_payment_amount',
+                'original_payments.currency as original_payment_currency',
+                'original_vendor_payments.uuid as original_vendor_uuid',
+                'original_vendor_payments.status as original_vendor_status',
+                'original_vendor_payments.treasury_account_id as original_vendor_account_id',
+                'original_vendor_payments.amount as original_vendor_amount',
+                'original_vendor_payments.currency as original_vendor_currency',
+            ])->get();
+        $movement = BigDecimal::zero()->toScale(4);
+        foreach ($movementRows as $row) {
+            $amountMatches = $row->entry_amount !== null
+                && BigDecimal::of($row->operation_amount)->isEqualTo($row->movement_amount)
+                && BigDecimal::of($row->entry_amount)->isEqualTo($row->movement_amount);
+            $cashReceipt = $row->operation_type === 'cash_deposit'
+                && $row->movement_direction === 'in'
+                && $row->movement_type === 'cash_in'
+                && (int) $row->source_account_id === (int) $session->cash_treasury_account_id
+                && $row->destination_account_id === null;
+            $cashPayment = $row->operation_type === 'cash_withdrawal'
+                && $row->movement_direction === 'out'
+                && in_array($row->movement_type, ['cash_out', 'cash_drop'], true)
+                && (int) $row->source_account_id === (int) $session->cash_treasury_account_id
+                && $row->destination_account_id === null;
+            $vendorPayment = $row->operation_type === 'payment_disbursement'
+                && $row->source_type === 'vendor_payment'
+                && $row->movement_type === 'cash_out'
+                && $row->movement_direction === 'out'
+                && $row->vendor_uuid === $row->source_reference
+                && (int) $row->vendor_account_id === (int) $session->cash_treasury_account_id
+                && $row->vendor_status !== null
+                && in_array($row->vendor_status, ['posted', 'void'], true)
+                && BigDecimal::of($row->vendor_amount)->isEqualTo($row->movement_amount)
+                && $row->vendor_currency === $row->currency;
+            $foundationPayment = $row->operation_type === ($row->payment_direction === 'in' ? 'payment_receipt' : 'payment_disbursement')
+                && $row->source_type === 'payment'
+                && $row->payment_id !== null
+                && $row->payment_uuid === $row->source_reference
+                && $row->payment_status === 'posted'
+                && $row->payment_origin_module === 'payments'
+                && (int) $row->payment_account_id === (int) $session->cash_treasury_account_id
+                && BigDecimal::of($row->payment_amount)->isEqualTo($row->movement_amount)
+                && $row->payment_currency === $row->currency
+                && $row->payment_direction === $row->movement_direction
+                && $row->payment_reversal_of_id === null
+                && $row->movement_type === ($row->movement_direction === 'in' ? 'cash_in' : 'cash_out');
+            $transfer = $row->operation_type === 'transfer'
+                && $row->source_type === 'internal_transfer'
+                && $row->source_reference === $row->idempotency_key
+                && (($row->movement_direction === 'out'
+                        && $row->movement_type === 'cash_out'
+                        && (int) $row->source_account_id === (int) $session->cash_treasury_account_id)
+                    || ($row->movement_direction === 'in'
+                        && $row->movement_type === 'cash_in'
+                        && (int) $row->destination_account_id === (int) $session->cash_treasury_account_id));
+            $originalCustomerPayment = in_array($row->original_type, ['payment_receipt', 'payment_disbursement'], true)
+                && $row->original_source_type === 'payment'
+                && $row->original_source_reference === $row->original_payment_uuid
+                && $row->original_payment_status === 'posted'
+                && $row->original_payment_origin_module === 'payments'
+                && (int) $row->original_payment_account_id === (int) $session->cash_treasury_account_id
+                && BigDecimal::of($row->original_payment_amount)->isEqualTo($row->movement_amount)
+                && $row->original_payment_currency === $row->currency
+                && $row->original_payment_direction !== $row->movement_direction;
+            $originalVendorPayment = $row->original_type === 'payment_disbursement'
+                && $row->original_source_type === 'vendor_payment'
+                && $row->original_source_reference === $row->original_vendor_uuid
+                && in_array($row->original_vendor_status, ['posted', 'void'], true)
+                && (int) $row->original_vendor_account_id === (int) $session->cash_treasury_account_id
+                && BigDecimal::of($row->original_vendor_amount)->isEqualTo($row->movement_amount)
+                && $row->original_vendor_currency === $row->currency
+                && $row->original_entry_direction === 'out'
+                && $row->movement_direction === 'in';
+            $originalCashOperation = in_array($row->original_type, ['cash_deposit', 'cash_withdrawal', 'transfer'], true);
+            $reversal = $row->operation_type === 'reversal'
+                && $row->source_type === 'treasury_reversal'
+                && $row->reversal_of_id !== null
+                && $row->source_reference === $row->original_uuid
+                && $row->original_status === 'posted'
+                && ($originalCashOperation || $originalCustomerPayment || $originalVendorPayment)
+                && $row->original_entry_direction !== null
+                && $row->original_entry_direction !== $row->movement_direction
+                && BigDecimal::of($row->original_entry_amount)->isEqualTo($row->movement_amount)
+                && $row->movement_type === ($row->movement_direction === 'in' ? 'cash_in' : 'cash_out');
+
+            if ($row->operation_status !== 'posted' || $row->currency !== 'EGP'
+                || $row->entry_direction !== $row->movement_direction || ! $amountMatches
+                || ! ($cashReceipt || $cashPayment || $vendorPayment || $foundationPayment || $transfer || $reversal)) {
+                $this->invalid('cash_movement', __('pos.validation.cash_movement_evidence_mismatch'));
+            }
+
+            $movement = $row->movement_direction === 'in'
+                ? $movement->plus($row->movement_amount)->toScale(4)
+                : $movement->minus($row->movement_amount)->toScale(4);
+        }
         $expected = BigDecimal::of($session->opening_cash)
             ->plus($cashTenders)
-            ->plus($movement ?? '0.0000')
+            ->plus($movement)
             ->toScale(4);
         if ($expected->isNegative() || $expected->isGreaterThanOrEqualTo('10000000000000000')) {
             $this->invalid('expected_cash', __('pos.validation.expected_cash_range'));

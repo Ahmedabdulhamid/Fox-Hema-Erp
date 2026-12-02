@@ -19,6 +19,7 @@ use App\Modules\StockTransfer\Models\StockTransferReceiptItem;
 use App\Modules\StockTransfer\Models\StockTransferShipment;
 use App\Modules\StockTransfer\Models\StockTransferShipmentItem;
 use Filament\Facades\Filament;
+use Filament\Tables\Columns\TextColumn;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
@@ -91,6 +92,23 @@ class StockReplenishmentWorkflowTest extends TestCase
             ->mountTableAction('approve', $request)
             ->assertSuccessful()
             ->assertActionMounted('approve');
+    }
+
+    public function test_requester_is_visible_request_date_is_toggleable_and_creator_is_shown(): void
+    {
+        $request = $this->pendingRequest();
+        $this->actingAs($this->inventoryUser);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+
+        $component = Livewire::test(ListStockReplenishmentRequests::class)
+            ->assertTableColumnExists('requestedBy.name', fn (TextColumn $column): bool => ! $column->isToggledHiddenByDefault())
+            ->assertTableColumnExists('requested_at', fn (TextColumn $column): bool => $column->isToggledHiddenByDefault())
+            ->assertTableColumnStateSet('requestedBy.name', $this->cashier->name, $request);
+
+        $this->assertSame(
+            __('pos.stock_requests.column_visibility'),
+            $component->instance()->getTable()->getColumnManagerTriggerAction()->getLabel(),
+        );
     }
 
     public function test_rejection_requires_a_reason_and_cannot_be_processed_twice(): void

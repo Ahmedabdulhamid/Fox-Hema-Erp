@@ -26,7 +26,7 @@ final class ExplicitTreasuryPaymentGateway implements TreasuryPaymentGateway
         return DB::transaction(function () use ($payment): string {
             $record = Payment::where('uuid', $payment->uuid)->firstOrFail();
             if (PostedPaymentReference::fromPayment($record) != $payment) {
-                throw ValidationException::withMessages(['payment' => 'Posted payment evidence changed.']);
+                throw ValidationException::withMessages(['payment' => __('treasury.validation.posted_payment_evidence_changed')]);
             }
             $service = app(TreasuryService::class);
             $draft = $service->createPaymentDraft($this->actor, $this->account, $record, $this->operationKey, $this->effectiveDate, $this->reason);

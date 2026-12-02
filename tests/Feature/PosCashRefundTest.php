@@ -328,6 +328,7 @@ class PosCashRefundTest extends TestCase
     #[TestWith(['drawer'])]
     #[TestWith(['receipt_account'])]
     #[TestWith(['receipt_method'])]
+    #[TestWith(['payment_snapshot'])]
     public function test_invalid_pos_context_rolls_back_every_financial_change(string $case): void
     {
         [$credit, $payment] = $this->creditedSale();
@@ -347,6 +348,13 @@ class PosCashRefundTest extends TestCase
         } elseif ($case === 'drawer') {
             $drawer = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'created_by' => $this->actor->id]);
             DB::table('pos_sessions')->where('id', $this->shift->id)->update(['cash_treasury_account_id' => $drawer->id]);
+        } elseif ($case === 'payment_snapshot') {
+            $transaction = DB::table('pos_transactions')->where('id', $payment->pos_transaction_id)->firstOrFail();
+            $resultPayload = json_decode($transaction->result_payload, true, flags: JSON_THROW_ON_ERROR);
+            $resultPayload['payments'][0]['amount'] = '101.0000';
+            DB::table('pos_transactions')->where('id', $payment->pos_transaction_id)->update([
+                'result_payload' => json_encode($resultPayload, JSON_THROW_ON_ERROR),
+            ]);
         } elseif ($case === 'receipt_account') {
             $payment->treasury_account_id = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'created_by' => $this->actor->id])->id;
             DB::table('payments')->where('id', $payment->id)->update(['treasury_account_id' => $payment->treasury_account_id]);
