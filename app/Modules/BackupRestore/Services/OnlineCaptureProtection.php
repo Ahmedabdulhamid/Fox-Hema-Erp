@@ -7,7 +7,7 @@ use Throwable;
 
 final class OnlineCaptureProtection implements CaptureProtection
 {
-    private ?MariaDbDdlLock $lock = null;
+    private ?NativeBackupLock $lock = null;
 
     private ?BackupLease $owner = null;
 
@@ -32,8 +32,9 @@ final class OnlineCaptureProtection implements CaptureProtection
         if ($reasons === []) {
             try {
                 $source = app(DatabaseDumper::class)->connection();
-                if (! str_starts_with($source->selectOne('SELECT VERSION() AS version')->version, '10.4.32-MariaDB')
-                    || $source->select("SHOW GLOBAL VARIABLES LIKE 'wsrep_on'") !== []) {
+                $version = (string) $source->selectOne('SELECT VERSION() AS version')->version;
+                $wsrepAvailable = $source->select("SHOW GLOBAL VARIABLES LIKE 'wsrep_on'") !== [];
+                if (! app(NativeBackupLockFactory::class)->supports($version, $wsrepAvailable)) {
                     $reasons[] = 'dump_incompatible';
                 }
             } catch (Throwable) {
@@ -84,7 +85,9 @@ final class OnlineCaptureProtection implements CaptureProtection
             throw new BackupFailure('capture_protection_unavailable');
         }
         $guard = $this->account('guard');
-        $this->lock = new MariaDbDdlLock($guard['host'], (int) $guard['port'], $guard['username'], $guard['password']);
+        $version = (string) $source->selectOne('SELECT VERSION() AS version')->version;
+        $wsrepAvailable = $source->select("SHOW GLOBAL VARIABLES LIKE 'wsrep_on'") !== [];
+        $this->lock = app(NativeBackupLockFactory::class)->make($version, $wsrepAvailable, $guard);
         $this->owner = $lease;
         try {
             return $this->lock->during(function () use ($source, $lease, $capture): mixed {

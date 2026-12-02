@@ -9,7 +9,7 @@ use Throwable;
 /** Server-wide native DDL exclusion on the tested standalone MariaDB release.
  * Owns a nonpersistent connection with no automatic reconnection. Not a capture authorization.
  */
-final class MariaDbDdlLock
+final class MariaDbDdlLock implements NativeBackupLock
 {
     private ?PDO $connection = null;
 
@@ -39,7 +39,7 @@ final class MariaDbDdlLock
             ]);
             $identity = $this->connection->query('SELECT VERSION() AS version, @@port AS port, CONNECTION_ID() AS owner')->fetch(PDO::FETCH_ASSOC);
             $wsrep = $this->connection->query("SHOW GLOBAL VARIABLES LIKE 'wsrep_on'")->fetch(PDO::FETCH_ASSOC);
-            if (! str_starts_with($identity['version'], '10.4.32-MariaDB') || (int) $identity['port'] !== $this->port || $wsrep !== false) {
+            if (! str_starts_with($identity['version'], NativeBackupLockFactory::MARIADB_VERSION) || (int) $identity['port'] !== $this->port || $wsrep !== false) {
                 throw new BackupFailure('capture_protection_unavailable');
             }
             $this->owner = (int) $identity['owner'];

@@ -40,17 +40,33 @@ class DatabaseDumper
             if (! $help->isSuccessful()) {
                 throw new BackupFailure('dump_binary_unavailable');
             }
-            $server = (string) $this->connection()->selectOne('SELECT VERSION() AS version')->version;
+            $connection = $this->connection();
+            $server = (string) $connection->selectOne('SELECT VERSION() AS version')->version;
+            $wsrepAvailable = $connection->select("SHOW GLOBAL VARIABLES LIKE 'wsrep_on'") !== [];
             $helpOutput = $help->getOutput();
             $client = trim(strtok($helpOutput, "\r\n") ?: '');
-            $family = str_contains($server, 'MariaDB') ? 'mariadb' : 'mysql';
+            $family = app(NativeBackupLockFactory::class)->detect($server, $wsrepAvailable);
+            if ($family === null) {
+                throw new BackupFailure('dump_incompatible');
+            }
             if (($family === 'mariadb') !== str_contains($client, 'MariaDB') || ! preg_match('/\b(?:Distrib|Ver)\s+(\d+\.\d+)\.\d+/', $client, $clientVersion)
                 || ! preg_match('/(?:\A|5\.5\.5-)(\d+\.\d+)\.\d+/', $server, $serverVersion) || $clientVersion[1] !== $serverVersion[1]) {
+                throw new BackupFailure('dump_incompatible');
+            }
+            if ($family === 'mysql' && preg_match('/\bVer\s+(\d+\.\d+\.\d+)/', $client, $fullClientVersion) !== 1
+                || $family === 'mysql' && $fullClientVersion[1] !== NativeBackupLockFactory::MYSQL_VERSION) {
                 throw new BackupFailure('dump_incompatible');
             }
             foreach (['single-transaction', 'routines', 'events', 'triggers', 'result-file', 'hex-blob', 'dump-date'] as $flag) {
                 if (! str_contains($helpOutput, $flag)) {
                     throw new BackupFailure('dump_incompatible');
+                }
+            }
+            if ($family === 'mysql') {
+                foreach (['set-gtid-purged', 'column-statistics', 'no-tablespaces'] as $flag) {
+                    if (! str_contains($helpOutput, $flag)) {
+                        throw new BackupFailure('dump_incompatible');
+                    }
                 }
             }
 
