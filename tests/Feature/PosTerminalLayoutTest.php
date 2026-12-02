@@ -54,6 +54,10 @@ class PosTerminalLayoutTest extends TestCase
         $component->assertOk();
         $html = $component->html();
         $this->assertStringContainsString('dir="'.$direction.'"', $html);
+        $this->assertStringContainsString('data-pos-boot-state="loading"', $html);
+        $this->assertStringContainsString('data-pos-loading-overlay', $html);
+        $this->assertStringContainsString(__('pos.boot.loading'), $html);
+        $this->assertStringNotContainsString('x-load-css=', $html);
         foreach (['data-pos-terminal', 'data-pos-shell-readiness', 'data-pos-catalog-readiness', 'data-pos-offline-sales-readiness',
             'data-pos-local', 'data-pos-scope', 'data-pos-sync-url', 'data-pos-csrf',
             'wire:model.live.debounce.300ms="search"', '$wire.addProduct(', '$wire.openCheckout()',

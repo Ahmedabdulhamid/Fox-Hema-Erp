@@ -6,7 +6,17 @@
 
 @media screen {
     [data-pos-terminal] .fox-pos-mobile-more-menu:not([open]) { display: none; }
-    [data-pos-terminal] .fox-pos-mobile-more-menu[open] { width:min(22rem,calc(100vw - 1rem)); margin:auto; border:1px solid var(--pos-border); border-radius:.85rem; background:var(--fox-surface); color:var(--pos-ink); padding:.65rem; box-shadow:0 1.25rem 3rem #10244035; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu[open] { width:min(22rem,calc(100vw - 1rem)); max-height:min(30rem,calc(100dvh - 2rem)); margin:auto; overflow:auto; border:1px solid var(--pos-border); border-radius:1rem; background:var(--fox-surface); color:var(--pos-ink); padding:.7rem; box-shadow:0 1.25rem 3rem #10244035; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu::backdrop { background:rgb(7 21 38 / 58%); backdrop-filter:blur(2px); }
+    [data-pos-terminal] .fox-pos-mobile-more-menu header { position:sticky; inset-block-start:-.7rem; z-index:1; min-height:3rem; margin:-.7rem -.7rem .35rem; padding:.7rem; border-block-end:1px solid var(--pos-border); background:var(--fox-surface); }
+    [data-pos-terminal] .fox-pos-mobile-more-menu header h2 { margin:0; font-size:1rem; font-weight:800; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu [data-pos-dialog-close] { display:grid; place-items:center; flex:0 0 2.35rem; width:2.35rem; height:2.35rem; padding:0; border:0; border-radius:.65rem; background:var(--fox-canvas); color:var(--pos-ink); }
+    [data-pos-terminal] .fox-pos-mobile-more-menu [data-pos-dialog-close]:hover { background:var(--fox-primary-soft); color:var(--fox-primary-dark); }
+    [data-pos-terminal] .fox-pos-mobile-more-menu [data-pos-dialog-close] svg { width:1.2rem; height:1.2rem; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu > :is(a,button) { display:grid; grid-template-columns:1.5rem minmax(0,1fr); align-items:center; gap:.7rem; width:100%; min-height:3.25rem; padding:.65rem .75rem; border:0; border-radius:.7rem; background:transparent; color:var(--pos-ink); font:inherit; font-weight:700; text-align:start; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu > :is(a,button):hover { background:var(--fox-primary-soft); color:var(--fox-primary-dark); }
+    [data-pos-terminal] .fox-pos-mobile-more-menu > :is(a,button) svg { width:1.35rem; height:1.35rem; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu > :is(a,button) span { min-width:0; }
     [data-pos-terminal] .fox-pos-mobile-filter-button { display: none; }
     [data-pos-terminal] .fox-pos-mobile-filter-sheet { width:min(34rem,100vw); margin:auto 0 0 auto; max-height:92dvh; border:0; border-start-start-radius:1rem; border-start-end-radius:1rem; background:var(--fox-surface); color:var(--pos-ink); padding:.8rem; }
     [data-pos-terminal] .fox-pos-mobile-filter-sheet header, [data-pos-terminal] .fox-pos-mobile-more-menu header { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
@@ -1075,8 +1085,7 @@
     [data-pos-terminal] .fox-pos-navigation > :is(a,button,span) { display:none !important; }
     [data-pos-terminal] .fox-pos-navigation > :is(a,button)[data-pos-nav="sales"], [data-pos-terminal] .fox-pos-navigation > :is(a,button)[data-pos-nav="returns"], [data-pos-terminal] .fox-pos-navigation > :is(a,button)[data-pos-nav="stock-explorer"], [data-pos-terminal] .fox-pos-navigation > button[data-pos-nav="more"] { display:flex !important; }
     [data-pos-terminal] .fox-pos-mobile-more { display:flex !important; }
-    [data-pos-terminal] .fox-pos-mobile-more-menu { width:min(22rem,calc(100vw - 1rem)); margin:auto auto 5.25rem; border:1px solid var(--pos-border); border-radius:.85rem; background:var(--fox-surface); color:var(--pos-ink); padding:.65rem; }
-    [data-pos-terminal] .fox-pos-mobile-more-menu > :is(a,button) { display:flex; width:100%; align-items:center; gap:.6rem; min-height:3.2rem; padding:.6rem; border:0; border-radius:.55rem; background:transparent; color:var(--pos-ink); }
+    [data-pos-terminal] .fox-pos-mobile-more-menu { width:min(22rem,calc(100vw - 1rem)); max-height:min(24rem,calc(100dvh - 6.25rem)); margin:auto auto 5.25rem; }
     [data-pos-terminal] .fox-pos-workspace, [data-pos-terminal] .fox-pos-stock-explorer { padding-bottom:5.25rem; }
     [data-pos-terminal] .fox-pos-stock-explorer-header { align-items:flex-start; flex-direction:column; }
     [data-pos-terminal] .fox-pos-stock-explorer-context { justify-content:flex-start; }

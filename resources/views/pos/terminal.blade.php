@@ -35,13 +35,31 @@
         data-pos-show-brand="{{ (int) $branding['pos']['show_brand'] }}"
         data-pos-show-stock="{{ (int) $branding['pos']['show_stock'] }}"
         data-pos-show-variants="{{ (int) $branding['pos']['show_variant_details'] }}"
+        data-pos-boot-state="loading"
+        data-pos-boot-failure="{{ __('pos.boot.failed') }}"
         dir="{{ app()->isLocale('ar') ? 'rtl' : 'ltr' }}"
         lang="{{ app()->getLocale() }}"
         x-data
-        x-load-css="[@js(\Illuminate\Support\Facades\Vite::asset('resources/css/filament/admin/pos-terminal.css'))]"
+        x-init="$nextTick(() => document.dispatchEvent(new CustomEvent('pos-terminal:client-ready', { detail: { root: $el } })))"
         x-on:pos-print-receipt.window="$el.querySelector('.fox-pos-receipt:not([hidden]) [data-pos-print-receipt]')?.click()"
         x-on:keydown.f12.window.prevent="navigator.onLine && !$el.querySelector('[data-pos-online]').hidden && $wire.openCheckout()"
     >
+        <div data-pos-loading-overlay role="status" aria-live="polite" aria-label="{{ __('pos.boot.loading') }}">
+            <div data-pos-loading-card>
+                <svg data-pos-loading-logo viewBox="0 0 260 72" role="img" aria-label="Fox &amp; Hema POS">
+                    <g fill="#13b8a6" transform="translate(3 4)">
+                        <path d="M7 9c18 3 29 12 29 30C18 35 8 25 7 9Z"/>
+                        <path d="M36 30C37 11 51 4 65 2c-1 18-11 27-29 28Z"/>
+                        <path d="M21 62c0-20 16-36 43-38-3 21-19 36-43 38Z"/>
+                    </g>
+                    <text x="81" y="32" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="700">Fox &amp; Hema</text>
+                    <text x="82" y="54" fill="#c5d2e5" font-family="Segoe UI,Arial,sans-serif" font-size="14" letter-spacing="3">POS</text>
+                </svg>
+                <span data-pos-loading-spinner aria-hidden="true"></span>
+                <p data-pos-loading-message>{{ __('pos.boot.loading') }}</p>
+                <button data-pos-loading-retry type="button" hidden onclick="window.location.reload()">{{ __('pos.boot.retry') }}</button>
+            </div>
+        </div>
         @php($offlineContext = app(\App\Http\Middleware\BindPosOfflineContext::class)->bind(request(), $this->offlineScope))
         @include('pos.terminal-header', [
             'branding' => $branding,

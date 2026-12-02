@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'boot' => [
+        'loading' => 'Preparing the point of sale...',
+        'failed' => 'The point of sale could not finish loading. Check the connection and try again.',
+        'retry' => 'Try again',
+    ],
     'late_summary' => ':count late sale(s), EGP :amount; current cash difference: :difference',
     'late_review_required' => 'Supervisor review required',
     'cash_refund' => [
