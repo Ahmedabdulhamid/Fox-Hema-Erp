@@ -57,6 +57,49 @@ class PrivateFiles
         }
     }
 
+    public function assertBackupEncryptionKey(string $path, ?string $approvedGroup): void
+    {
+        clearstatcache(true, $path);
+        if (is_link($path) || ! is_file($path)) {
+            throw new BackupFailure('private_storage_unavailable');
+        }
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->windowsAcl($path, false);
+
+            return;
+        }
+        if ((fileperms($path) & 0077) === 0 && (! function_exists('posix_geteuid') || fileowner($path) === posix_geteuid())) {
+            return;
+        }
+        if (! is_string($approvedGroup) || preg_match('/\A[a-z_][a-z0-9_-]{0,31}\z/D', $approvedGroup) !== 1
+            || ! function_exists('posix_getgrnam') || ! function_exists('posix_geteuid') || ! function_exists('posix_getgroups')) {
+            throw new BackupFailure('private_storage_unavailable');
+        }
+        $group = posix_getgrnam($approvedGroup);
+        if (! is_array($group) || ! isset($group['gid']) || ! is_int($group['gid']) || ! str_starts_with($path, '/')) {
+            throw new BackupFailure('private_storage_unavailable');
+        }
+
+        $file = $this->linuxMetadata($path);
+        $directories = [];
+        $directory = dirname($path);
+        $immediate = true;
+        while (true) {
+            $directories[] = [...$this->linuxMetadata($directory), 'immediate' => $immediate];
+            if ($directory === '/') {
+                break;
+            }
+            $parent = dirname($directory);
+            if ($parent === $directory) {
+                throw new BackupFailure('private_storage_unavailable');
+            }
+            $directory = $parent;
+            $immediate = false;
+        }
+
+        app(LinuxBackupKeyPermissions::class)->assert($file, $directories, $group['gid'], posix_geteuid(), array_values(posix_getgroups()));
+    }
+
     /** @return resource */
     public function create(string $path): mixed
     {
@@ -142,6 +185,22 @@ class PrivateFiles
                 unlink($metadata);
             }
         }
+    }
+
+    /** @return array{uid: int, gid: int, mode: int, link: bool} */
+    private function linuxMetadata(string $path): array
+    {
+        $metadata = @lstat($path);
+        if (! is_array($metadata)) {
+            throw new BackupFailure('private_storage_unavailable');
+        }
+
+        return [
+            'uid' => (int) $metadata['uid'],
+            'gid' => (int) $metadata['gid'],
+            'mode' => (int) $metadata['mode'] & 0777,
+            'link' => (($metadata['mode'] & 0170000) === 0120000),
+        ];
     }
 
     /** @param list<string> $arguments */

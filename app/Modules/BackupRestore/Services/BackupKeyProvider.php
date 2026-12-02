@@ -14,7 +14,7 @@ class BackupKeyProvider
             throw new BackupFailure('key_unavailable');
         }
         try {
-            app(PrivateFiles::class)->assertPrivate($path);
+            app(PrivateFiles::class)->assertBackupEncryptionKey($path, config('backup-restore.key_group'));
             $key = base64_decode(trim((string) file_get_contents($path)), true);
             if (! is_string($key) || strlen($key) !== SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_KEYBYTES) {
                 throw new BackupFailure('key_unavailable');
