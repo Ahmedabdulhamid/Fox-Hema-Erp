@@ -43,8 +43,8 @@ class TrustedTreasuryTriggers
         $rows = $this->inventory($database);
         $this->assertInventory($rows);
         $definers = array_unique(array_column($rows, 'DEFINER'));
-        if (count($definers) !== 1 || ! in_array(reset($definers), ['root@localhost', 'root@127.0.0.1'], true)) {
-            throw new BackupFailure('restore_identity_mismatch');
+        if (count($definers) !== 1 || ! $this->isTrustedDefiner(reset($definers))) {
+            throw new BackupFailure('trigger_definer_untrusted');
         }
 
         return $this->reviewedProfile(reset($definers));
@@ -53,8 +53,8 @@ class TrustedTreasuryTriggers
     /** @return array<string, mixed> */
     public function reviewedProfile(string $definer): array
     {
-        if (! in_array($definer, ['root@localhost', 'root@127.0.0.1'], true)) {
-            throw new BackupFailure('restore_identity_mismatch');
+        if (! $this->isTrustedDefiner($definer)) {
+            throw new BackupFailure('trigger_definer_untrusted');
         }
 
         return ['version' => 1, 'release_id' => $this->releaseId(), 'source_definer' => $definer, 'inventory_checksum' => $this->checksum($this->expected())];
@@ -77,7 +77,7 @@ class TrustedTreasuryTriggers
         if (! is_array($profile) || array_keys($profile) !== ['version', 'release_id', 'source_definer', 'inventory_checksum']
             || $profile['version'] !== 1 || $profile['release_id'] !== $this->releaseId()
             || ($manifest['release_id'] ?? null) !== $profile['release_id'] || config('backup-restore.release_id') !== $profile['release_id']
-            || ! in_array($profile['source_definer'], ['root@localhost', 'root@127.0.0.1'], true)
+            || ! is_string($profile['source_definer']) || ! $this->isTrustedDefiner($profile['source_definer'])
             || $profile['inventory_checksum'] !== $this->checksum($this->expected())) {
             throw new BackupFailure('restore_identity_mismatch');
         }
@@ -182,8 +182,8 @@ class TrustedTreasuryTriggers
     private function nativeBlock(string $block, string $definer): string
     {
         $setting = '/\*!50003 SET (?:@saved_cs_client\s*=\s*@@character_set_client|@saved_cs_results\s*=\s*@@character_set_results|@saved_col_connection\s*=\s*@@collation_connection|character_set_client\s*=\s*utf8mb4|character_set_results\s*=\s*utf8mb4|collation_connection\s*=\s*utf8mb4_unicode_ci|@saved_sql_mode\s*=\s*@@sql_mode|sql_mode\s*=\s*\x27'.self::MODE.'\x27|sql_mode\s*=\s*@saved_sql_mode|character_set_client\s*=\s*@saved_cs_client|character_set_results\s*=\s*@saved_cs_results|collation_connection\s*=\s*@saved_col_connection)\s*\*/;;';
-        $pattern = '~\A\s*(?:'.$setting.'\s*)*/\*!50003 CREATE\*/ /\*!50017 DEFINER=`(root)`@`(localhost|127\.0\.0\.1)`\*/ /\*!50003 TRIGGER (?<name>`[a-z_]+`|[a-z_]+) BEFORE (?<event>UPDATE|DELETE|INSERT) ON (?<table>`[a-z_]+`|[a-z_]+) FOR EACH ROW\s+(?<body>.*?)\s*\*/;;\s*(?:'.$setting.'\s*)*\z~sD';
-        if (! preg_match($pattern, $block, $match) || $definer !== $match[1].'@'.$match[2]) {
+        $pattern = '~\A\s*(?:'.$setting.'\s*)*/\*!50003 CREATE\*/ /\*!50017 DEFINER=`(?<definer_user>[a-zA-Z0-9_.$-]+)`@`(?<definer_host>[a-zA-Z0-9_.:-]+)`\*/ /\*!50003 TRIGGER (?<name>`[a-z_]+`|[a-z_]+) BEFORE (?<event>UPDATE|DELETE|INSERT) ON (?<table>`[a-z_]+`|[a-z_]+) FOR EACH ROW\s+(?<body>.*?)\s*\*/;;\s*(?:'.$setting.'\s*)*\z~sD';
+        if (! preg_match($pattern, $block, $match) || $definer !== $match['definer_user'].'@'.$match['definer_host'] || ! $this->isTrustedDefiner($definer)) {
             throw new BackupFailure('restore_sql_unsupported');
         }
         $name = trim($match['name'], '`');
@@ -256,5 +256,29 @@ class TrustedTreasuryTriggers
     public function sqlMode(): string
     {
         return self::MODE;
+    }
+
+    private function isTrustedDefiner(mixed $definer): bool
+    {
+        return is_string($definer) && in_array($definer, $this->trustedDefiners(), true);
+    }
+
+    /** @return list<string> */
+    private function trustedDefiners(): array
+    {
+        $definers = config('backup-restore.trusted_trigger_definers');
+        if (! is_array($definers) || $definers === []) {
+            throw new BackupFailure('trigger_definer_untrusted');
+        }
+
+        $trusted = [];
+        foreach ($definers as $definer) {
+            if (! is_string($definer) || preg_match('/\A[a-zA-Z0-9_.$-]{1,128}@[a-zA-Z0-9_.:-]{1,255}\z/D', $definer) !== 1) {
+                throw new BackupFailure('trigger_definer_untrusted');
+            }
+            $trusted[] = $definer;
+        }
+
+        return array_values(array_unique($trusted));
     }
 }

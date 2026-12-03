@@ -44,6 +44,10 @@ return [
     'key_files' => [env('BACKUP_ENCRYPTION_KEY_ID', 'v1') => env('BACKUP_ENCRYPTION_KEY_FILE')],
     'key_group' => env('BACKUP_ENCRYPTION_KEY_GROUP'),
     'release_id' => env('BACKUP_RELEASE_ID'),
+    'trusted_trigger_definers' => array_values(array_filter(array_map(
+        static fn (string $definer): string => trim($definer),
+        explode(',', (string) env('BACKUP_TRUSTED_TRIGGER_DEFINERS', 'root@localhost,root@127.0.0.1')),
+    ), static fn (string $definer): bool => $definer !== '')),
     'max_files' => 10000,
     'max_manifest_bytes' => 8 * 1024 * 1024,
     'max_archive_bytes' => 64 * 1024 * 1024 * 1024,

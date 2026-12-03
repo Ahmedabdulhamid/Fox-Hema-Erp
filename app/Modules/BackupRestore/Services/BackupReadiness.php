@@ -58,6 +58,11 @@ class BackupReadiness
 
             return $blockers;
         }
+        try {
+            app(TrustedTreasuryTriggers::class)->profile($connection->getPdo());
+        } catch (Throwable $failure) {
+            $reasons[] = BackupFailure::sanitized($failure, 'trigger_definer_untrusted')->getMessage();
+        }
         if (! BackupDestination::query()->where('status', 'active')->where('probe_status', 'passed')->exists()) {
             $reasons[] = 'r2_not_configured';
         }

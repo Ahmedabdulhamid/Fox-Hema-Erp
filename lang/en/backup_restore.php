@@ -138,6 +138,7 @@ return [
         'restore_disabled' => 'Isolated recovery verification is unavailable; no production restore was attempted.',
         'restore_schema_missing' => 'Required isolated recovery records are unavailable; no restore was attempted.',
         'restore_identity_mismatch' => 'The selected backup or verification request could not be matched; no restore was attempted.',
+        'trigger_definer_untrusted' => 'The reviewed database triggers are not owned by an explicitly trusted account.',
         'restore_sql_unsupported' => 'The isolated recovery database configuration is unsupported; no restore was attempted.',
         'restore_target_unsafe' => 'The isolated recovery target did not pass safety checks.',
         'restore_failed' => 'Isolated recovery verification failed. Production data was not restored.',

@@ -66,6 +66,51 @@ class TrustedTreasuryTriggersTest extends TestCase
         app(TrustedTreasuryTriggers::class)->authenticate(['database' => ['database' => 'fox_hema_pos']]);
     }
 
+    public function test_explicitly_configured_application_definer_is_authenticated_exactly(): void
+    {
+        $this->setUpBackupFiles();
+        $catalog = app(TrustedTreasuryTriggers::class);
+        config([
+            'backup-restore.release_id' => $catalog->releaseId(),
+            'backup-restore.trusted_trigger_definers' => ['fox_hema_app@localhost'],
+        ]);
+        $profile = $catalog->reviewedProfile('fox_hema_app@localhost');
+        $blocks = [];
+        foreach ($catalog->definitions() as $name => $definition) {
+            $blocks[] = "DELIMITER ;;\n/*!50003 CREATE*/ /*!50017 DEFINER=`fox_hema_app`@`localhost`*/ /*!50003 TRIGGER `{$name}` BEFORE {$definition['event']} ON `{$definition['table']}` FOR EACH ROW\n{$definition['body']} */;;\nDELIMITER ;\n";
+        }
+        $source = $this->backupTestRoot.'/configured-native.sql';
+        $output = $this->backupTestRoot.'/configured-checked.sql';
+        file_put_contents($source, "CREATE TABLE `sentinel` (`id` int);\n".implode('', $blocks));
+
+        try {
+            $catalog->prepare($source, $output, $profile, static fn () => null);
+            $this->assertStringNotContainsString('TRIGGER', file_get_contents($output));
+        } finally {
+            $this->removeBackupTestDirectory($this->backupTestRoot);
+        }
+    }
+
+    #[DataProvider('untrustedDefinerConfigurations')]
+    public function test_unconfigured_or_non_exact_definers_are_rejected(array $trustedDefiners, string $candidate): void
+    {
+        config(['backup-restore.trusted_trigger_definers' => $trustedDefiners]);
+        $this->expectException(BackupFailure::class);
+        $this->expectExceptionMessage('trigger_definer_untrusted');
+
+        app(TrustedTreasuryTriggers::class)->reviewedProfile($candidate);
+    }
+
+    public static function untrustedDefinerConfigurations(): array
+    {
+        return [
+            'not configured' => [[], 'fox_hema_app@localhost'],
+            'different exact account' => [['root@localhost'], 'fox_hema_app@localhost'],
+            'username wildcard' => [['%@localhost'], 'fox_hema_app@localhost'],
+            'host wildcard' => [['fox_hema_app@%'], 'fox_hema_app@localhost'],
+        ];
+    }
+
     public static function mutations(): array
     {
         return array_map(static fn (string $value): array => [$value], ['valid', 'modified_body', 'malicious_body', 'unknown_definer', 'unexpected_name', 'wrong_table', 'wrong_timing', 'duplicate', 'wrong_order', 'missing', 'routine', 'injected_wrapper', 'unterminated', 'wrong_release', 'wrong_inventory']);

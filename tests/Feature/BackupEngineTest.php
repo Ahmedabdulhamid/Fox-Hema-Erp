@@ -91,8 +91,10 @@ class BackupEngineTest extends TestCase
         $this->assertSame('mysql', DB::getDriverName());
         $this->assertStringStartsWith('codex_public_ids_test_', DB::connection()->getDatabaseName());
         $this->setUpBackupFiles();
+        $catalog = app(TrustedTreasuryTriggers::class);
         config(['backup-restore.dump_binary' => 'C:/xampp/mysql/bin/mysqldump.exe',
-            'backup-restore.release_id' => app(TrustedTreasuryTriggers::class)->releaseId()]);
+            'backup-restore.release_id' => $catalog->releaseId(),
+            'backup-restore.trusted_trigger_definers' => array_values(array_unique(array_column($catalog->inventory(DB::connection()->getPdo()), 'DEFINER')))]);
         app(ModuleRegistry::class)->register();
         Module::query()->where('code', 'backup_restore')->update(['is_active' => true]);
         $this->actor = $this->provisionTestSuperAdmin();
@@ -733,6 +735,14 @@ class BackupEngineTest extends TestCase
             $this->assertDatabaseCount('backup_runs', 0);
             Queue::assertNothingPushed();
         }
+    }
+
+    public function test_readiness_rejects_a_live_trigger_definer_that_is_not_explicitly_trusted(): void
+    {
+        config(['backup-restore.trusted_trigger_definers' => ['different_account@localhost']]);
+
+        $this->assertContains('trigger_definer_untrusted', app(BackupReadiness::class)->blockers());
+        Queue::assertNothingPushed();
     }
 
     public function test_dispatch_failure_is_durable_and_sanitized_after_request_commit(): void
