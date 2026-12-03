@@ -54,6 +54,8 @@ class ModuleMigrator extends Migrator
         $phase = str_contains($name, '_add_public_identifiers_') ? 1 : 0;
         if (str_ends_with($name, '_create_pos_device_payment_methods_table')
             || str_ends_with($name, '_extend_pos_foundation_context')
+            || str_ends_with($name, '_make_pos_payment_method_treasury_account_nullable')
+            || str_ends_with($name, '_allow_treasury_transfers_to_affect_two_pos_shifts')
             || str_ends_with($name, '_add_pos_discounts_and_payment_surcharges')) {
             $phase = 2;
         }
