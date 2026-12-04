@@ -7,6 +7,8 @@ class TrustedTreasuryTriggers
 {
     public const DATABASE_COLLATION = 'utf8mb4_general_ci';
 
+    public const REVIEWED_DATABASE_COLLATIONS = [self::DATABASE_COLLATION, 'utf8mb4_unicode_ci'];
+
     private const MODE = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 
     /** @return array<string, array{table: string, event: string, order: int, body: string}> */
@@ -34,7 +36,7 @@ class TrustedTreasuryTriggers
         }
         ksort($files);
 
-        return 'fh-treasury-v1-'.hash('sha256', json_encode([$this->definitions(), self::MODE, self::DATABASE_COLLATION, $files, hash_file('sha256', base_path('composer.lock'))], JSON_THROW_ON_ERROR));
+        return 'fh-treasury-v1-'.hash('sha256', json_encode([$this->definitions(), self::MODE, self::REVIEWED_DATABASE_COLLATIONS, $files, hash_file('sha256', base_path('composer.lock'))], JSON_THROW_ON_ERROR));
     }
 
     /** @return array<string, mixed> */
@@ -47,17 +49,20 @@ class TrustedTreasuryTriggers
             throw new BackupFailure('trigger_definer_untrusted');
         }
 
-        return $this->reviewedProfile(reset($definers));
+        return $this->reviewedProfile(reset($definers), array_values(array_unique(array_column($rows, 'DATABASE_COLLATION')))[0]);
     }
 
     /** @return array<string, mixed> */
-    public function reviewedProfile(string $definer): array
+    public function reviewedProfile(string $definer, string $databaseCollation = self::DATABASE_COLLATION): array
     {
         if (! $this->isTrustedDefiner($definer)) {
             throw new BackupFailure('trigger_definer_untrusted');
         }
+        if (! in_array($databaseCollation, self::REVIEWED_DATABASE_COLLATIONS, true)) {
+            throw new BackupFailure('restore_verification_failed');
+        }
 
-        return ['version' => 1, 'release_id' => $this->releaseId(), 'source_definer' => $definer, 'inventory_checksum' => $this->checksum($this->expected())];
+        return ['version' => 1, 'release_id' => $this->releaseId(), 'source_definer' => $definer, 'inventory_checksum' => $this->checksum($this->expected($databaseCollation))];
     }
 
     /** @param array<string, mixed> $manifest
@@ -78,7 +83,7 @@ class TrustedTreasuryTriggers
             || $profile['version'] !== 1 || $profile['release_id'] !== $this->releaseId()
             || ($manifest['release_id'] ?? null) !== $profile['release_id'] || config('backup-restore.release_id') !== $profile['release_id']
             || ! is_string($profile['source_definer']) || ! $this->isTrustedDefiner($profile['source_definer'])
-            || $profile['inventory_checksum'] !== $this->checksum($this->expected())) {
+            || ! is_string($profile['inventory_checksum']) || ! $this->isReviewedInventoryChecksum($profile['inventory_checksum'])) {
             throw new BackupFailure('restore_identity_mismatch');
         }
 
@@ -204,17 +209,20 @@ class TrustedTreasuryTriggers
     /** @param list<array<string, mixed>> $rows */
     public function assertInventory(array $rows, ?string $definer = null): void
     {
-        if ($this->checksum($rows) !== $this->checksum($this->expected()) || ($definer !== null && array_unique(array_column($rows, 'DEFINER')) !== [$definer])) {
+        $collations = array_values(array_unique(array_column($rows, 'DATABASE_COLLATION')));
+        if (count($collations) !== 1 || ! in_array($collations[0], self::REVIEWED_DATABASE_COLLATIONS, true)
+            || $this->checksum($rows) !== $this->checksum($this->expected($collations[0]))
+            || ($definer !== null && array_unique(array_column($rows, 'DEFINER')) !== [$definer])) {
             throw new BackupFailure('restore_verification_failed');
         }
     }
 
     /** @return list<array<string, mixed>> */
-    private function expected(): array
+    private function expected(string $databaseCollation): array
     {
         $rows = [];
         foreach ($this->definitions() as $name => $definition) {
-            $rows[] = ['TRIGGER_NAME' => $name, 'EVENT_OBJECT_TABLE' => $definition['table'], 'ACTION_TIMING' => 'BEFORE', 'EVENT_MANIPULATION' => $definition['event'], 'ACTION_ORDER' => $definition['order'], 'ACTION_STATEMENT' => $definition['body'], 'SQL_MODE' => self::MODE, 'CHARACTER_SET_CLIENT' => 'utf8mb4', 'COLLATION_CONNECTION' => 'utf8mb4_unicode_ci', 'DATABASE_COLLATION' => self::DATABASE_COLLATION];
+            $rows[] = ['TRIGGER_NAME' => $name, 'EVENT_OBJECT_TABLE' => $definition['table'], 'ACTION_TIMING' => 'BEFORE', 'EVENT_MANIPULATION' => $definition['event'], 'ACTION_ORDER' => $definition['order'], 'ACTION_STATEMENT' => $definition['body'], 'SQL_MODE' => self::MODE, 'CHARACTER_SET_CLIENT' => 'utf8mb4', 'COLLATION_CONNECTION' => 'utf8mb4_unicode_ci', 'DATABASE_COLLATION' => $databaseCollation];
         }
 
         return $rows;
@@ -230,6 +238,17 @@ class TrustedTreasuryTriggers
         usort($normalized, static fn (array $left, array $right): int => strcmp($left[0], $right[0]));
 
         return hash('sha256', json_encode($normalized, JSON_THROW_ON_ERROR));
+    }
+
+    private function isReviewedInventoryChecksum(string $checksum): bool
+    {
+        foreach (self::REVIEWED_DATABASE_COLLATIONS as $databaseCollation) {
+            if (hash_equals($this->checksum($this->expected($databaseCollation)), $checksum)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Token comparison preserves literals and rejects comments and unknown syntax. @return list<string> */

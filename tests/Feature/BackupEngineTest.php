@@ -82,7 +82,7 @@ class BackupEngineTest extends TestCase
         $this->assertSame('127.0.0.1', $connection->getConfig('host'));
         $this->assertSame(33316, (int) $connection->getConfig('port'));
         $this->assertMatchesRegularExpression('/\Acodex_public_ids_test_treasury_[0-9]+_[a-f0-9]{8}\z/D', $database);
-        DB::statement('ALTER DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE '.TrustedTreasuryTriggers::DATABASE_COLLATION);
+        DB::statement('ALTER DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     }
 
     protected function setUp(): void

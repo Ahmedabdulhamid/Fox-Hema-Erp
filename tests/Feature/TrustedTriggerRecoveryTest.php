@@ -21,15 +21,15 @@ class TrustedTriggerRecoveryTest extends TestCase
     use BackupFileEnvironment;
 
     #[DataProvider('installationModes')]
-    public function test_native_migration_triggers_reconstruct_with_matching_invariants_and_safe_quarantine(bool $interrupt): void
+    public function test_native_migration_triggers_reconstruct_with_matching_invariants_and_safe_quarantine(bool $interrupt, string $sourceCollation): void
     {
         $this->assertTrue(app()->environment('testing'));
         $this->assertSame(33316, (int) DB::connection()->getConfig('port'));
         $databaseName = DB::connection()->getDatabaseName();
         $this->assertMatchesRegularExpression('/\Acodex_public_ids_test_treasury_[0-9]+_[a-f0-9]{8}\z/D', $databaseName);
         $this->assertSame([], DB::connection()->getSchemaBuilder()->getTableListing(DB::connection()->getDatabaseName(), false));
-        DB::statement('ALTER DATABASE `'.$databaseName.'` CHARACTER SET utf8mb4 COLLATE '.TrustedTreasuryTriggers::DATABASE_COLLATION);
-        $this->assertSame(TrustedTreasuryTriggers::DATABASE_COLLATION, DB::selectOne('SELECT DEFAULT_COLLATION_NAME AS collation FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()')->collation);
+        DB::statement('ALTER DATABASE `'.$databaseName.'` CHARACTER SET utf8mb4 COLLATE '.$sourceCollation);
+        $this->assertSame($sourceCollation, DB::selectOne('SELECT DEFAULT_COLLATION_NAME AS collation FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()')->collation);
         $this->setUpBackupFiles();
         $catalog = app(TrustedTreasuryTriggers::class);
         config(['backup-restore.release_id' => $catalog->releaseId(), 'backup-restore.restore.root' => $this->backupTestRoot.'/recovery', 'backup-restore.restore.client_binary' => 'C:/xampp/mysql/bin/mysql.exe']);
@@ -38,7 +38,7 @@ class TrustedTriggerRecoveryTest extends TestCase
         $workspace = RecoveryWorkspace::create($operation, $owner);
         fclose(app(PrivateFiles::class)->create(dirname($workspace->files->path).'/recovery.lock'));
         $target = 'fh_recovery_'.$operation;
-        $settings = ['host' => '127.0.0.1', 'port' => 33316, 'username' => 'root', 'password' => ''];
+        $settings = ['host' => '127.0.0.1', 'port' => 33316, 'username' => DB::connection()->getConfig('username'), 'password' => DB::connection()->getConfig('password')];
         $created = false;
         try {
             foreach (['users', 'locations', 'payments'] as $table) {
@@ -63,24 +63,34 @@ class TrustedTriggerRecoveryTest extends TestCase
             $this->assertCount(8, $sourceInventory);
             $definers = array_values(array_unique(array_column($sourceInventory, 'DEFINER')));
             $this->assertCount(1, $definers);
-            $this->assertContains($definers[0], ['root@localhost', 'root@127.0.0.1']);
+            $this->assertSame($source->query('SELECT CURRENT_USER()')->fetchColumn(), $definers[0]);
+            $this->assertStringStartsWith('fox_hema_test@', $definers[0]);
+            config(['backup-restore.trusted_trigger_definers' => $definers]);
             foreach ($sourceInventory as $trigger) {
                 $this->assertSame($catalog->sqlMode(), $trigger['SQL_MODE']);
                 $this->assertSame('utf8mb4', $trigger['CHARACTER_SET_CLIENT']);
                 $this->assertSame('utf8mb4_unicode_ci', $trigger['COLLATION_CONNECTION']);
-                $this->assertSame(TrustedTreasuryTriggers::DATABASE_COLLATION, $trigger['DATABASE_COLLATION']);
+                $this->assertSame($sourceCollation, $trigger['DATABASE_COLLATION']);
             }
-            $untrustedInventory = $sourceInventory;
-            $untrustedInventory[0]['DATABASE_COLLATION'] = 'utf8mb4_unicode_ci';
+            $untrustedInventory = array_map(static function (array $trigger): array {
+                $trigger['DATABASE_COLLATION'] = 'utf8mb4_0900_ai_ci';
+
+                return $trigger;
+            }, $sourceInventory);
             try {
                 $catalog->assertInventory($untrustedInventory);
-                $this->fail('A different database collation must not match the reviewed trigger inventory.');
+                $this->fail('An unsupported database collation must not match the reviewed trigger inventory.');
             } catch (BackupFailure $failure) {
                 $this->assertSame('restore_verification_failed', $failure->getMessage());
             }
             $profile = $catalog->profile($source);
             $native = $workspace->files->file('native.sql');
-            (new Process(['C:/xampp/mysql/bin/mysqldump.exe', '--no-defaults', '--protocol=tcp', '--host=127.0.0.1', '--port=33316', '--user=root', '--single-transaction', '--skip-lock-tables', '--hex-blob', '--tz-utc', '--triggers', '--result-file='.$native, DB::connection()->getDatabaseName()]))->setTimeout(15)->mustRun();
+            $defaults = $workspace->files->file('dump-client.cnf');
+            $stream = app(PrivateFiles::class)->create($defaults);
+            PrivateFiles::write($stream, "[client]\nprotocol=tcp\nhost=127.0.0.1\nport=33316\nuser=\"".$settings['username']."\"\npassword=\"".$settings['password']."\"\n");
+            fclose($stream);
+            (new Process(['C:/xampp/mysql/bin/mysqldump.exe', '--defaults-file='.$defaults, '--single-transaction', '--skip-lock-tables', '--hex-blob', '--tz-utc', '--triggers', '--result-file='.$native, DB::connection()->getDatabaseName()]))->setTimeout(15)->mustRun();
+            $workspace->files->remove('dump-client.cnf');
             file_put_contents(storage_path('framework/testing/phase6c2/native-trigger-fixture.sql'), file_get_contents($native));
             $catalog->prepare($native, $workspace->files->file('trusted-tables.sql'), $profile, static fn () => null);
             app(RecoverySql::class)->prepare($workspace->files->file('trusted-tables.sql'), $workspace->files->file('import.sql'), static fn () => null);
@@ -177,6 +187,11 @@ class TrustedTriggerRecoveryTest extends TestCase
 
     public static function installationModes(): array
     {
-        return [[false], [true]];
+        return [
+            [false, 'utf8mb4_general_ci'],
+            [true, 'utf8mb4_general_ci'],
+            [false, 'utf8mb4_unicode_ci'],
+            [true, 'utf8mb4_unicode_ci'],
+        ];
     }
 }

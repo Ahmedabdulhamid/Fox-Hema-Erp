@@ -91,6 +91,30 @@ class TrustedTreasuryTriggersTest extends TestCase
         }
     }
 
+    #[DataProvider('reviewedDatabaseCollations')]
+    public function test_each_reviewed_database_collation_has_an_authenticated_manifest_checksum(string $databaseCollation): void
+    {
+        $catalog = app(TrustedTreasuryTriggers::class);
+        config([
+            'backup-restore.release_id' => $catalog->releaseId(),
+            'backup-restore.trusted_trigger_definers' => ['fox_hema_app@localhost'],
+        ]);
+        $profile = $catalog->reviewedProfile('fox_hema_app@localhost', $databaseCollation);
+
+        $this->assertSame($profile, $catalog->authenticate([
+            'release_id' => $catalog->releaseId(),
+            'database' => ['trigger_profile' => $profile],
+        ]));
+    }
+
+    public function test_unsupported_database_collation_cannot_create_a_reviewed_profile(): void
+    {
+        config(['backup-restore.trusted_trigger_definers' => ['fox_hema_app@localhost']]);
+        $this->expectException(BackupFailure::class);
+
+        app(TrustedTreasuryTriggers::class)->reviewedProfile('fox_hema_app@localhost', 'utf8mb4_0900_ai_ci');
+    }
+
     #[DataProvider('untrustedDefinerConfigurations')]
     public function test_unconfigured_or_non_exact_definers_are_rejected(array $trustedDefiners, string $candidate): void
     {
@@ -109,6 +133,11 @@ class TrustedTreasuryTriggersTest extends TestCase
             'username wildcard' => [['%@localhost'], 'fox_hema_app@localhost'],
             'host wildcard' => [['fox_hema_app@%'], 'fox_hema_app@localhost'],
         ];
+    }
+
+    public static function reviewedDatabaseCollations(): array
+    {
+        return array_map(static fn (string $collation): array => [$collation], TrustedTreasuryTriggers::REVIEWED_DATABASE_COLLATIONS);
     }
 
     public static function mutations(): array
