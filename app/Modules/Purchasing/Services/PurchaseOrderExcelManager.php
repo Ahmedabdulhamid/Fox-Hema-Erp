@@ -360,18 +360,18 @@ class PurchaseOrderExcelManager
 
     private function absolutePath(string $relative): string
     {
+        $relative = str_replace('\\', '/', $relative);
+        if (! preg_match('/\Atemplates\/purchase-orders-(?:ar|en)-[1-9][0-9]*\.xlsx\z/D', $relative)) {
+            throw new \RuntimeException('Unsafe purchase order template path.');
+        }
         $disk = Storage::disk(config('purchase-order-excel.disk'));
-        app(SharedPrivateStorage::class)->directory($disk->path(''), 'purchase-order-excel', 'create');
-        $path = storage_path('app/private/purchase-order-excel/'.$relative);
-        $directory = dirname($path);
-        if (is_link($directory) || (! is_dir($directory) && ! @mkdir($directory, 0700, true) && ! is_dir($directory))) {
-            throw new \RuntimeException('Purchase order template storage is unavailable.');
-        }
-        if (! is_writable($directory) || (PHP_OS_FAMILY !== 'Windows' && ! is_executable($directory))) {
-            throw new \RuntimeException('Purchase order template storage is not writable.');
-        }
+        $directory = app(SharedPrivateStorage::class)->directory(
+            $disk->path(''),
+            'purchase-order-excel/'.dirname($relative),
+            'create',
+        );
 
-        return $path;
+        return $directory.DIRECTORY_SEPARATOR.basename($relative);
     }
 
     private function absoluteStoredPath(string $relative, string $access): string

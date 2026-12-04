@@ -123,6 +123,7 @@ class BackupArchive
             BackupWorkspace::assertRelative($file['path']);
             $canonical = mb_strtolower($file['path'], 'UTF-8');
             if (isset($seen[$canonical]) || ($file['path'] !== 'database/database.sql' && ! str_starts_with($file['path'], 'files/public/') && ! str_starts_with($file['path'], 'files/private/'))
+                || (str_starts_with($file['path'], 'files/private/') && ! app(PrivateStoragePolicy::class)->acceptsArchivePath($file['path']))
                 || ! is_int($file['size'] ?? null) || $file['size'] < 0 || $file['size'] > (int) config('backup-restore.max_archive_bytes') - $total
                 || ! preg_match('/\A[a-f0-9]{64}\z/D', $file['sha256'] ?? '') || ! is_int($file['mtime'] ?? null) || ! is_int($file['mode'] ?? null)
                 || $file['mode'] < 0 || $file['mode'] > 0777) {

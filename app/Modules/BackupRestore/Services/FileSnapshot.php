@@ -88,8 +88,14 @@ class FileSnapshot
     private function inventory(array $roots): array
     {
         $files = [];
+        $unclassifiedPrivateFiles = 0;
         foreach ($roots as $label => $root) {
-            $this->scan($root, $root, $label, $files);
+            $this->scan($root, $root, $label, $files, $unclassifiedPrivateFiles);
+        }
+        if ($unclassifiedPrivateFiles > 0) {
+            throw new BackupFailure('private_files_unclassified', [
+                'unclassified_private_file_count' => $unclassifiedPrivateFiles,
+            ]);
         }
         ksort($files);
 
@@ -97,7 +103,7 @@ class FileSnapshot
     }
 
     /** @param array<string, string> $files */
-    private function scan(string $root, string $directory, string $label, array &$files): void
+    private function scan(string $root, string $directory, string $label, array &$files, int &$unclassifiedPrivateFiles): void
     {
         foreach (new DirectoryIterator($directory) as $entry) {
             if ($entry->isDot()) {
@@ -110,8 +116,11 @@ class FileSnapshot
                 throw new BackupFailure('unsafe_path');
             }
             if ($entry->isDir()) {
-                if (! in_array($entry->getFilename(), config('backup-restore.excluded_directories'), true)) {
-                    $this->scan($root, $resolved, $label, $files);
+                $excluded = $label === 'private'
+                    ? app(PrivateStoragePolicy::class)->excludesDirectory($relative)
+                    : in_array(basename($relative), config('backup-restore.excluded_directories'), true);
+                if (! $excluded) {
+                    $this->scan($root, $resolved, $label, $files, $unclassifiedPrivateFiles);
                 }
 
                 continue;
@@ -122,29 +131,22 @@ class FileSnapshot
             if ($relative === '.gitignore') {
                 continue;
             }
-            if ($label === 'private' && ! $this->approvedPrivate($relative)) {
-                if (in_array($relative, config('backup-restore.private_excluded_files'), true)) {
+            if ($label === 'private') {
+                $classification = app(PrivateStoragePolicy::class)->classifyFile($relative);
+                if ($classification === 'exclude') {
                     continue;
                 }
-                throw new BackupFailure('private_files_unclassified');
+                if ($classification === 'unknown') {
+                    $unclassifiedPrivateFiles++;
+
+                    continue;
+                }
             }
             $files['files/'.$label.'/'.$relative] = $resolved;
             if (count($files) > (int) config('backup-restore.max_files')) {
                 throw new BackupFailure('archive_invalid');
             }
         }
-    }
-
-    private function approvedPrivate(string $relative): bool
-    {
-        foreach (config('backup-restore.private_paths') as $approved) {
-            BackupWorkspace::assertRelative($approved);
-            if ($relative === $approved || str_starts_with($relative, rtrim($approved, '/').'/')) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** @param array<string, string> $files

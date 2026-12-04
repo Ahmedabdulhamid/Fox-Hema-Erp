@@ -14,7 +14,7 @@ final class BackupFailure extends RuntimeException
 
     public const CODES = [...self::COVERAGE_CODES, 'capture_disabled', 'capture_accounts_unapproved', 'capture_instance_unapproved', 'capture_protection_unavailable', 'write_paths_unverified', 'external_writers_unverified', 'write_admission_disabled', 'write_coordination_unavailable', 'write_barrier_active', 'write_barrier_recovery_required', 'write_barrier_fenced', 'write_drain_timeout', 'write_capture_expired', 'write_transactions_open', 'write_admission_required', 'write_worker_unverified', 'capture_watchdog_unavailable', 'r2_not_configured', 'key_unavailable', 'key_not_independent', 'private_storage_unavailable', 'dump_binary_unavailable', 'dump_incompatible', 'database_identity_mismatch', 'trigger_definer_untrusted', 'dump_failed', 'dump_incomplete', 'unsupported_storage', 'unsafe_path', 'missing_media', 'private_files_unclassified', 'files_changed', 'archive_invalid', 'authentication_failed', 'upload_failed', 'readback_failed', 'checksum_mismatch', 'lease_busy', 'lease_lost', 'lease_expired', 'worker_interrupted', 'queue_unavailable', 'queue_dispatch_failed', 'release_unconfigured', 'permission_revoked', 'backup_failed'];
 
-    /** @param array<string, list<int>> $evidence */
+    /** @param array<string, mixed> $evidence */
     public function __construct(string $reason, private readonly array $evidence = [])
     {
         parent::__construct(in_array($reason, self::CODES, true) ? $reason : 'backup_failed');
@@ -25,12 +25,16 @@ final class BackupFailure extends RuntimeException
         return new self($failure instanceof self ? $failure->getMessage() : $fallback, $failure instanceof self ? $failure->diagnostics() : []);
     }
 
-    /** @return array<string, list<int>> */
+    /** @return array<string, mixed> */
     public function diagnostics(): array
     {
         $safe = [];
         foreach (['product_image_ids', 'brand_ids'] as $key) {
             $safe[$key] = array_values(array_slice(array_filter($this->evidence[$key] ?? [], fn ($id): bool => is_int($id) && $id > 0), 0, 100));
+        }
+        $unclassifiedCount = $this->evidence['unclassified_private_file_count'] ?? null;
+        if (is_int($unclassifiedCount) && $unclassifiedCount > 0) {
+            $safe['unclassified_private_file_count'] = min($unclassifiedCount, 10000);
         }
 
         return $safe;

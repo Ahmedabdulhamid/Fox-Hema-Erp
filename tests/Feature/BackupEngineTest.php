@@ -32,11 +32,16 @@ use App\Modules\BackupRestore\Services\R2Storage;
 use App\Modules\BackupRestore\Services\ScheduledBackups;
 use App\Modules\BackupRestore\Services\TrustedTreasuryTriggers;
 use App\Modules\BackupRestore\Services\UnavailableCaptureProtection;
+use App\Modules\MasterData\Models\MasterDataOperation;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Product;
+use App\Modules\Products\Models\ProductExport;
 use App\Modules\Products\Models\ProductImage;
+use App\Modules\Products\Models\ProductImport;
+use App\Modules\Products\Models\ProductImportAsset;
 use App\Modules\Products\Services\ProductCatalogManager;
 use App\Modules\Products\Services\ProductImageManager;
+use App\Modules\Purchasing\Models\PurchaseOrderExcelOperation;
 use Carbon\CarbonImmutable;
 use Filament\Facades\Filament;
 use Illuminate\Database\MySqlConnection;
@@ -138,8 +143,7 @@ class BackupEngineTest extends TestCase
         mkdir($this->backupTestRoot.'/public/brands');
         file_put_contents($this->backupTestRoot.'/public/products/test.jpg', 'product-image-evidence');
         file_put_contents($this->backupTestRoot.'/public/brands/test.png', 'brand-icon-evidence');
-        file_put_contents($this->backupTestRoot.'/private/recovery.txt', 'private-recovery-evidence');
-        config(['backup-restore.private_paths' => ['recovery.txt']]);
+        $privateFiles = $this->realisticPrivateStorageFixtures();
         ProductImage::factory()->create(['path' => 'products/test.jpg']);
         Brand::factory()->create(['icon' => 'brands/test.png']);
         $before = DB::table('product_images')->orderBy('id')->get()->toJson();
@@ -162,7 +166,7 @@ class BackupEngineTest extends TestCase
             $this->assertSame(R2Storage::REQUEST_TIMEOUT_SECONDS, $getObjectRequests[0]['read_timeout']);
             $this->assertNotNull($run->verified_at);
             $this->assertSame(['capturing', 'encrypting', 'uploading', 'verifying', 'available'], $transitions);
-            $this->assertSame(4, $run->file_count);
+            $this->assertSame(15, $run->file_count);
             $this->assertSame($before, DB::table('product_images')->orderBy('id')->get()->toJson());
             $this->assertSame(23, (int) DB::table('backup_engine_probe')->value('value'));
             $this->assertFalse($this->capture->held);
@@ -187,15 +191,96 @@ class BackupEngineTest extends TestCase
             }
             $this->assertMatchesRegularExpression('/INSERT INTO `backup_engine_probe` VALUES\s*\(1,23\)/', $sql);
             $hashes = array_column($verified['manifest']['files'], 'sha256', 'path');
-            foreach (['files/public/products/test.jpg' => 'product-image-evidence', 'files/public/brands/test.png' => 'brand-icon-evidence',
-                'files/private/recovery.txt' => 'private-recovery-evidence'] as $path => $bytes) {
+            foreach (array_merge([
+                'files/public/products/test.jpg' => 'product-image-evidence',
+                'files/public/brands/test.png' => 'brand-icon-evidence',
+            ], $privateFiles) as $path => $bytes) {
                 $this->assertSame(hash('sha256', $bytes), $hashes[$path]);
+            }
+            foreach (['files/private/master-data/templates/brands-en-template.xlsx',
+                'files/private/master-data/templates/brands-en-template.xlsx.lock',
+                'files/private/product-imports/'.$this->fixtureProductImportUuid.'/parser/cache.xml',
+                'files/private/purchase-order-excel/templates/purchase-orders-en-'.$this->actor->id.'.xlsx'] as $excluded) {
+                $this->assertArrayNotHasKey($excluded, $hashes);
             }
             $this->assertDatabaseHas('auth_events', ['event' => 'backups.available']);
             $this->assertFalse(BackupOperationLease::query()->findOrFail('global')->expires_at->isFuture());
         } finally {
             DB::statement('DROP TABLE IF EXISTS backup_engine_probe');
         }
+    }
+
+    private string $fixtureProductImportUuid;
+
+    private string $fixtureProductExportUuid;
+
+    /** @return array<string, string> */
+    private function realisticPrivateStorageFixtures(): array
+    {
+        $write = function (string $relative, string $contents): void {
+            $path = $this->backupTestRoot.'/private/'.$relative;
+            if (! is_dir(dirname($path))) {
+                mkdir(dirname($path), 0770, true);
+            }
+            file_put_contents($path, $contents);
+        };
+        $included = [];
+        $include = function (string $relative, string $contents) use ($write, &$included): void {
+            $write($relative, $contents);
+            $included['files/private/'.$relative] = $contents;
+        };
+
+        $masterImport = MasterDataOperation::query()->create([
+            'resource' => 'brands', 'operation' => 'import', 'status' => 'completed', 'actor_id' => $this->actor->id,
+            'access_fingerprint' => str_repeat('a', 64), 'source_hash' => hash('sha256', 'master-import'),
+        ]);
+        $masterExport = MasterDataOperation::query()->create([
+            'resource' => 'brands', 'operation' => 'export', 'status' => 'completed', 'actor_id' => $this->actor->id,
+            'access_fingerprint' => str_repeat('b', 64),
+        ]);
+        $include('master-data/imports/'.$masterImport->uuid.'.xlsx', 'master-import');
+        $include('master-data/exports/'.$masterExport->uuid.'.xlsx', 'master-export');
+        $include('master-data/reports/'.$masterImport->uuid.'-errors.xlsx', 'master-error-report');
+        $write('master-data/templates/brands-en-template.xlsx', 'generated-master-template');
+        $write('master-data/templates/brands-en-template.xlsx.lock', 'generated-template-lock');
+
+        $productImport = ProductImport::factory()->create([
+            'actor_id' => $this->actor->id,
+            'source_hash' => hash('sha256', 'product-source'),
+        ]);
+        $this->fixtureProductImportUuid = $productImport->uuid;
+        $assetToken = (string) Str::uuid();
+        ProductImportAsset::query()->create([
+            'import_id' => $productImport->id, 'token' => $assetToken, 'upload_name' => 'product.jpg',
+            'hash' => hash('sha256', 'product-asset'), 'bytes' => strlen('product-asset'),
+        ]);
+        $include('product-imports/'.$productImport->uuid.'/source.xlsx', 'product-source');
+        $include('product-imports/'.$productImport->uuid.'/'.$assetToken.'.asset', 'product-asset');
+        foreach (['allocation', 'intent', 'xlsx'] as $extension) {
+            $token = (string) Str::uuid();
+            $include('product-imports/'.$productImport->uuid.'/'.$token.'.'.$extension, 'product-'.$extension);
+        }
+        $write('product-imports/'.$productImport->uuid.'/parser/cache.xml', 'generated-parser-cache');
+
+        $productExport = ProductExport::query()->create([
+            'actor_id' => $this->actor->id, 'locale' => 'en', 'status' => 'completed',
+            'access' => str_repeat('c', 64), 'expires_at' => now()->addDay(),
+        ]);
+        $this->fixtureProductExportUuid = $productExport->uuid;
+        $include('product-exports/'.$productExport->uuid.'.zip', 'product-export');
+        $include('product-exports/'.$productExport->uuid.'.zip.ids', "1\n");
+
+        foreach (['import' => 'source_path', 'export' => 'result_path'] as $type => $pathColumn) {
+            $operation = PurchaseOrderExcelOperation::query()->create([
+                'actor_id' => $this->actor->id, 'type' => $type, 'status' => 'completed',
+            ]);
+            $relative = 'purchase-order-excel/'.($type === 'import' ? 'imports' : 'exports').'/'.$operation->uuid.'.xlsx';
+            $operation->update([$pathColumn => $relative]);
+            $include($relative, 'purchase-order-'.$type);
+        }
+        $write('purchase-order-excel/templates/purchase-orders-en-'.$this->actor->id.'.xlsx', 'generated-po-template');
+
+        return $included;
     }
 
     public function test_capture_is_unconditionally_blocked_after_admission_removal(): void
@@ -561,7 +646,14 @@ class BackupEngineTest extends TestCase
         file_put_contents($this->backupTestRoot.'/private/unclassified-attachment.pdf', 'required?');
         $run = $this->request();
         app(BackupCoordinator::class)->execute($run->uuid);
-        $this->assertSame('private_files_unclassified', $run->fresh()->failure_code);
+        $run = $run->fresh();
+        $this->assertSame('private_files_unclassified', $run->failure_code);
+        $this->assertSame([
+            'brand_ids' => [],
+            'product_image_ids' => [],
+            'unclassified_private_file_count' => 1,
+        ], $run->destination_snapshot['failure_evidence']);
+        $this->assertStringNotContainsString('unclassified-attachment.pdf', json_encode($run->destination_snapshot, JSON_THROW_ON_ERROR));
         $this->assertSame([], $this->s3->commands);
         $this->assertWorkspacesEmpty();
     }
