@@ -22,7 +22,7 @@ class RecoveryGeneratedExpression
         if (strlen($expression) > 8192) {
             $this->reject();
         }
-        $pattern = "~\\G(?:\\s+|(?<identifier>`[a-zA-Z_][a-zA-Z0-9_]{0,63}`)|(?<literal>'(?:[^'\\\\]|\\\\.|'')*')|(?<number>\\d+(?:\\.\\d+)?)|(?<word>[a-zA-Z_][a-zA-Z0-9_]*)|(?<operator><=|>=|<>|!=|[()=<>+*,%\\-]))~s";
+        $pattern = "~\\G(?:\\s+|(?<identifier>`[a-zA-Z_][a-zA-Z0-9_]{0,63}`)|(?<literal>(?:_utf8mb4)?'(?:[^'\\\\]|\\\\.|'')*')|(?<number>\\d+(?:\\.\\d+)?)|(?<word>[a-zA-Z_][a-zA-Z0-9_]*)|(?<operator><=|>=|<>|!=|[()=<>+*,%\\-]))~is";
         $offset = 0;
         while ($offset < strlen($expression)) {
             if (! preg_match($pattern, $expression, $match, PREG_UNMATCHED_AS_NULL, $offset)) {

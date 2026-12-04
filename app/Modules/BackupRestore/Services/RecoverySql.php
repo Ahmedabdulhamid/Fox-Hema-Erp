@@ -432,7 +432,7 @@ class RecoverySql
             if (preg_match('~'.$id.'\s*\(~', $expression)) {
                 throw new BackupFailure('restore_sql_unsupported');
             }
-            $expression = preg_replace('~'.$literal.'|'.$id.'~s', '0', $expression);
+            $expression = preg_replace('~(?:_utf8mb4)?'.$literal.'|'.$id.'~is', '0', $expression);
             $expression = preg_replace('/\b(?:AND|OR|NOT|IN|IS|NULL|TRUE|FALSE|JSON_VALID)\b/i', '0', $expression);
             if (preg_match('/\A[0-9\s(),<>=!+*%-]+\z/D', $expression)) {
                 return;

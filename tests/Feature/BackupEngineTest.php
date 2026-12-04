@@ -71,16 +71,17 @@ class BackupEngineTest extends TestCase
 
     private string $fakeDiskRoot;
 
-    /** @var list<string> */
+    /** @var list<array{username: string, host: string}> */
     private array $schemaLockAccounts = [];
 
     protected function beforeRefreshingDatabase(): void
     {
         $connection = DB::connection();
         $database = $connection->getDatabaseName();
+        $port = (int) (getenv('TREASURY_TEST_PORT') ?: 33316);
         $this->assertTrue(app()->environment('testing'));
         $this->assertSame('127.0.0.1', $connection->getConfig('host'));
-        $this->assertSame(33316, (int) $connection->getConfig('port'));
+        $this->assertSame($port, (int) $connection->getConfig('port'));
         $this->assertMatchesRegularExpression('/\Acodex_public_ids_test_treasury_[0-9]+_[a-f0-9]{8}\z/D', $database);
         DB::statement('ALTER DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     }
@@ -92,7 +93,7 @@ class BackupEngineTest extends TestCase
         $this->assertStringStartsWith('codex_public_ids_test_', DB::connection()->getDatabaseName());
         $this->setUpBackupFiles();
         $catalog = app(TrustedTreasuryTriggers::class);
-        config(['backup-restore.dump_binary' => 'C:/xampp/mysql/bin/mysqldump.exe',
+        config(['backup-restore.dump_binary' => getenv('BACKUP_TEST_DUMP_BINARY') ?: 'C:/xampp/mysql/bin/mysqldump.exe',
             'backup-restore.release_id' => $catalog->releaseId(),
             'backup-restore.trusted_trigger_definers' => array_values(array_unique(array_column($catalog->inventory(DB::connection()->getPdo()), 'DEFINER')))]);
         app(ModuleRegistry::class)->register();
@@ -118,7 +119,7 @@ class BackupEngineTest extends TestCase
         try {
             $this->travelBack();
             foreach ($this->schemaLockAccounts as $account) {
-                DB::unprepared("DROP USER IF EXISTS '".$account."'@'127.0.0.1'");
+                DB::unprepared("DROP USER IF EXISTS '".$account['username']."'@'".$account['host']."'");
             }
             foreach (['backupTestRoot', 'fakeDiskRoot'] as $property) {
                 if (isset($this->{$property})) {
@@ -897,18 +898,24 @@ class BackupEngineTest extends TestCase
     private function enableNativeDdlBoundary(): string
     {
         $this->assertSame('127.0.0.1', DB::connection()->getConfig('host'));
-        $this->assertSame(33316, (int) DB::connection()->getConfig('port'));
+        $this->assertSame((int) (getenv('TREASURY_TEST_PORT') ?: 33316), (int) DB::connection()->getConfig('port'));
         $this->assertStringStartsWith('codex_public_ids_test_', DB::connection()->getDatabaseName());
+        $accountHost = (string) DB::selectOne("SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host")->host;
+        $this->assertMatchesRegularExpression('/\A(?:127\.0\.0\.1|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2})\z/D', $accountHost);
         $account = 'fh_ddl_engine_'.bin2hex(random_bytes(6));
-        DB::unprepared("CREATE USER '".$account."'@'127.0.0.1' IDENTIFIED BY 'disposable-fixture-only'");
-        $this->schemaLockAccounts[] = $account;
-        DB::unprepared("GRANT RELOAD ON *.* TO '".$account."'@'127.0.0.1'");
+        DB::unprepared("CREATE USER '".$account."'@'".$accountHost."' IDENTIFIED BY 'disposable-fixture-only'");
+        $this->schemaLockAccounts[] = ['username' => $account, 'host' => $accountHost];
+        $server = (string) DB::selectOne('SELECT VERSION() AS version')->version;
+        $isMariaDb = str_contains($server, 'MariaDB');
+        DB::unprepared('GRANT '.($isMariaDb ? 'RELOAD' : 'BACKUP_ADMIN')." ON *.* TO '".$account."'@'".$accountHost."'");
         $dumpAccount = 'fh_ddl_dump_'.bin2hex(random_bytes(6));
-        $this->schemaLockAccounts[] = $dumpAccount;
-        DB::unprepared("CREATE USER '".$dumpAccount."'@'127.0.0.1' IDENTIFIED BY 'disposable-fixture-only'");
+        $this->schemaLockAccounts[] = ['username' => $dumpAccount, 'host' => $accountHost];
+        DB::unprepared("CREATE USER '".$dumpAccount."'@'".$accountHost."' IDENTIFIED BY 'disposable-fixture-only'");
         $schema = DB::connection()->getDatabaseName();
-        DB::unprepared('GRANT SELECT, SHOW VIEW, TRIGGER, EVENT ON '.$schema.".* TO '".$dumpAccount."'@'127.0.0.1'");
-        DB::unprepared("GRANT SELECT ON mysql.proc TO '".$dumpAccount."'@'127.0.0.1'");
+        DB::unprepared('GRANT SELECT, SHOW VIEW, TRIGGER, EVENT ON '.$schema.".* TO '".$dumpAccount."'@'".$accountHost."'");
+        if ($isMariaDb) {
+            DB::unprepared("GRANT SELECT ON mysql.proc TO '".$dumpAccount."'@'".$accountHost."'");
+        }
         $configuration = DB::connection()->getConfig();
         config(['backup-restore.capture.enabled' => true, 'backup-restore.capture.accounts_approved' => true,
             'backup-restore.capture.instance_lock_approved' => true,

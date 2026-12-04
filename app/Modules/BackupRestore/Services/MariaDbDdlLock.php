@@ -50,8 +50,15 @@ final class MariaDbDdlLock implements NativeBackupLock
             $this->connection->exec('BACKUP STAGE BLOCK_DDL');
             $this->held = true;
             $this->assertHeld();
-            $result = $capture();
+            try {
+                $result = $capture();
+            } catch (Throwable $error) {
+                $failure = BackupFailure::sanitized($error, 'backup_failed');
+            }
             $this->assertHeld();
+            if ($failure !== null) {
+                throw $failure;
+            }
         } catch (Throwable $error) {
             $failure = BackupFailure::sanitized($error, 'capture_protection_unavailable');
         } finally {

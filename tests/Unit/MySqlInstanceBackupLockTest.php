@@ -22,6 +22,8 @@ class MySqlInstanceBackupLockTest extends TestCase
 
     private string $guardPassword;
 
+    private string $guardHost;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -33,6 +35,8 @@ class MySqlInstanceBackupLockTest extends TestCase
             $this->markTestSkipped('Requires an explicitly configured disposable MySQL 8.0.46 instance.');
         }
         $this->administrator = $this->connect($adminUser, $adminPassword);
+        $this->guardHost = (string) $this->administrator->query("SELECT SUBSTRING_INDEX(USER(), '@', -1)")->fetchColumn();
+        $this->assertMatchesRegularExpression('/\A(?:127\.0\.0\.1|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2})\z/D', $this->guardHost);
         $version = (string) $this->administrator->query('SELECT VERSION()')->fetchColumn();
         if (preg_match('/\A8\.0\.46(?:\D|\z)/D', $version) !== 1 || str_contains($version, 'MariaDB')) {
             $this->markTestSkipped('The isolated server is not MySQL 8.0.46.');
@@ -44,8 +48,8 @@ class MySqlInstanceBackupLockTest extends TestCase
         $this->administrator->exec('CREATE DATABASE `'.$this->database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
         $this->administrator->exec('CREATE TABLE `'.$this->database.'`.probe (id INT PRIMARY KEY, amount INT NOT NULL) ENGINE=InnoDB');
         $this->administrator->exec('INSERT INTO `'.$this->database.'`.probe VALUES (1,10)');
-        $this->administrator->exec("CREATE USER '".$this->guardUser."'@'127.0.0.1' IDENTIFIED BY ".$this->administrator->quote($this->guardPassword));
-        $this->administrator->exec("GRANT BACKUP_ADMIN ON *.* TO '".$this->guardUser."'@'127.0.0.1'");
+        $this->administrator->exec("CREATE USER '".$this->guardUser."'@'".$this->guardHost."' IDENTIFIED BY ".$this->administrator->quote($this->guardPassword));
+        $this->administrator->exec("GRANT BACKUP_ADMIN ON *.* TO '".$this->guardUser."'@'".$this->guardHost."'");
     }
 
     protected function tearDown(): void
@@ -55,7 +59,7 @@ class MySqlInstanceBackupLockTest extends TestCase
                 $this->administrator->exec('DROP DATABASE IF EXISTS `'.$this->database.'`');
             }
             if (isset($this->guardUser) && str_starts_with($this->guardUser, 'fh_bak_guard_')) {
-                $this->administrator->exec("DROP USER IF EXISTS '".$this->guardUser."'@'127.0.0.1'");
+                $this->administrator->exec("DROP USER IF EXISTS '".$this->guardUser."'@'".$this->guardHost."'");
             }
         }
         parent::tearDown();
@@ -84,7 +88,7 @@ class MySqlInstanceBackupLockTest extends TestCase
     public function test_acquisition_failure_is_bounded_and_never_enters_capture(): void
     {
         $entered = false;
-        $this->administrator->exec("REVOKE BACKUP_ADMIN ON *.* FROM '".$this->guardUser."'@'127.0.0.1'");
+        $this->administrator->exec("REVOKE BACKUP_ADMIN ON *.* FROM '".$this->guardUser."'@'".$this->guardHost."'");
         $lock = $this->lock();
         try {
             $lock->during(function () use (&$entered): void {
@@ -130,6 +134,21 @@ class MySqlInstanceBackupLockTest extends TestCase
 
         $this->administrator->exec('ALTER TABLE `'.$this->database.'`.probe ADD COLUMN after_failure INT');
         $this->assertSame(42, $this->lock()->during(static fn (): int => 42));
+    }
+
+    public function test_unexpected_callback_failure_is_sanitized_without_being_misreported_as_a_lock_failure(): void
+    {
+        try {
+            $this->lock()->during(static function (): never {
+                throw new \RuntimeException('sensitive SQL and credential detail');
+            });
+            $this->fail('An unexpected callback failure escaped the native lock boundary.');
+        } catch (BackupFailure $failure) {
+            $this->assertSame('backup_failed', $failure->getMessage());
+            $this->assertStringNotContainsString('sensitive', (string) $failure);
+        }
+
+        $this->administrator->exec('ALTER TABLE `'.$this->database.'`.probe ADD COLUMN after_sanitized_failure INT');
     }
 
     private function lock(): MySqlInstanceBackupLock

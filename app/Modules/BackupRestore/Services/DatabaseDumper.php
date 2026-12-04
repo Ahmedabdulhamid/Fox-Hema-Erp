@@ -80,17 +80,17 @@ class DatabaseDumper
     public function dump(BackupWorkspace $workspace, BackupLease $lease): array
     {
         app(CaptureProtection::class)->assertHeld($lease);
-        $connection = $this->connection();
-        $client = $this->client();
-        $schema = $this->schema($connection);
-        $catalog = app(TrustedTreasuryTriggers::class);
-        $triggerProfile = $catalog->profile($connection->getPdo());
-        $catalog->authenticate(['release_id' => config('backup-restore.release_id'), 'database' => ['trigger_profile' => $triggerProfile]]);
-        $tables = $connection->select('SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = ? ORDER BY TABLE_NAME', [$connection->getDatabaseName(), 'BASE TABLE']);
         $options = $workspace->file('client.cnf');
         $output = $workspace->file('database.sql');
         $process = null;
         try {
+            $connection = $this->connection();
+            $client = $this->client();
+            $schema = $this->schema($connection);
+            $catalog = app(TrustedTreasuryTriggers::class);
+            $triggerProfile = $catalog->profile($connection->getPdo());
+            $catalog->authenticate(['release_id' => config('backup-restore.release_id'), 'database' => ['trigger_profile' => $triggerProfile]]);
+            $tables = $connection->select('SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = ? ORDER BY TABLE_NAME', [$connection->getDatabaseName(), 'BASE TABLE']);
             $credentials = app(CaptureProtection::class) instanceof OnlineCaptureProtection
                 ? app(OnlineCaptureProtection::class)->account('dump') : $connection->getConfig();
             $this->defaults($credentials, $options);
@@ -174,7 +174,7 @@ class DatabaseDumper
         $columns = $connection->select('SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,CHARACTER_SET_NAME,COLLATION_NAME,GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME,ORDINAL_POSITION', [$connection->getDatabaseName()]);
         $indexes = $connection->select('SELECT TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART,INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX', [$connection->getDatabaseName()]);
         // Indexes and foreign keys are fingerprinted separately; this query covers CHECK clauses.
-        $constraints = $connection->select('SELECT TABLE_NAME,CONSTRAINT_NAME,CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? ORDER BY TABLE_NAME,CONSTRAINT_NAME', [$connection->getDatabaseName()]);
+        $constraints = $connection->select("SELECT tc.TABLE_NAME,cc.CONSTRAINT_NAME,cc.CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS cc INNER JOIN information_schema.TABLE_CONSTRAINTS tc ON tc.CONSTRAINT_CATALOG = cc.CONSTRAINT_CATALOG AND tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE = 'CHECK' WHERE cc.CONSTRAINT_SCHEMA = ? AND tc.TABLE_SCHEMA = ? ORDER BY tc.TABLE_NAME,cc.CONSTRAINT_NAME", [$connection->getDatabaseName(), $connection->getDatabaseName()]);
         $references = $connection->select('SELECT TABLE_NAME,CONSTRAINT_NAME,REFERENCED_TABLE_NAME,UPDATE_RULE,DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? ORDER BY TABLE_NAME,CONSTRAINT_NAME', [$connection->getDatabaseName()]);
 
         return hash('sha256', json_encode([$columns, $indexes, $constraints, $references], JSON_THROW_ON_ERROR));

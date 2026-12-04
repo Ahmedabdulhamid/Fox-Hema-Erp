@@ -163,6 +163,22 @@ class RecoverySqlTest extends TestCase
         $this->assertStringContainsString($definition, file_get_contents($output));
     }
 
+    public function test_mysql_utf8mb4_check_literals_are_preserved_without_accepting_arbitrary_introducers(): void
+    {
+        $source = $this->backupTestRoot.'/mysql-check.sql';
+        $output = $this->backupTestRoot.'/mysql-check-safe.sql';
+        $definition = "CREATE TABLE `documents` (`document_type` varchar(16), CONSTRAINT `document_scope` CHECK (`document_type` in (_utf8mb4'INV',_utf8mb4'TREV'))) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+        file_put_contents($source, $definition);
+
+        $this->assertSame(['documents' => 0], app(RecoverySql::class)->prepare($source, $output, static fn () => null));
+        $this->assertStringContainsString($definition, file_get_contents($output));
+
+        file_put_contents($source, str_replace('_utf8mb4', '_arbitrary', $definition));
+        $this->expectException(BackupFailure::class);
+        $this->expectExceptionMessage('restore_sql_unsupported');
+        app(RecoverySql::class)->prepare($source, $this->backupTestRoot.'/mysql-check-rejected.sql', static fn () => null);
+    }
+
     /** @return list<array{string}> */
     public static function incompleteDumps(): array
     {
