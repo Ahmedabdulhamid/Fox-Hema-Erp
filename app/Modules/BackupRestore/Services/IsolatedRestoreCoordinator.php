@@ -15,11 +15,13 @@ use Throwable;
 
 class IsolatedRestoreCoordinator
 {
-    public function available(): bool
+    /** @return list<string> */
+    public function requestBlockers(): array
     {
         $database = config('backup-restore.restore.database');
         $client = config('backup-restore.restore.client_binary');
         $productionHosted = app()->environment('production');
+        $reasons = [];
 
         if ((! app()->environment(['local', 'testing']) && ! ($productionHosted && config('backup-restore.restore.production_hosted_approved') === true))
             || config('backup-restore.restore.enabled') !== true
@@ -27,39 +29,68 @@ class IsolatedRestoreCoordinator
             || ! is_int($database['port'] ?? null) || $database['port'] < 1 || $database['port'] > 65535
             || ! is_string($database['username'] ?? null) || $database['username'] === ''
             || ! is_string($database['password'] ?? null)
-            || ! is_string($client) || ! is_file($client) || is_link($client)
-            || ! Schema::hasColumns('backup_restore_runs', ['request_key', 'artifact_identity', 'owner_token', 'attempts', 'heartbeat_at'])) {
-            return false;
+            || ! is_string($client) || $client === '') {
+            $reasons[] = 'restore_disabled';
+        }
+        if (! Schema::hasColumns('backup_restore_runs', ['request_key', 'artifact_identity', 'owner_token', 'attempts', 'heartbeat_at'])) {
+            $reasons[] = 'restore_schema_missing';
+        }
+        if (! $this->usesAsynchronousQueue()) {
+            $reasons[] = 'queue_unavailable';
         }
 
-        try {
-            RecoveryWorkspace::assertSafeRoot();
-            if ($productionHosted) {
-                app(RecoveryDatabase::class)->assertProductionHostedIsolation($database);
-            } else {
-                app(RecoveryDatabase::class)->administrator($database);
-            }
-        } catch (BackupFailure|\PDOException) {
-            return false;
-        }
-
-        if (app()->environment('local')) {
+        if (app()->environment('local') && is_array($database)) {
             $source = config('database.connections.'.config('database.default'), []);
             if (is_array($source) && (int) ($source['port'] ?? 0) === $database['port']) {
-                return false;
+                $reasons[] = 'restore_target_unsafe';
             }
         }
 
-        return true;
+        return array_values(array_unique($reasons));
+    }
+
+    public function requestAvailable(): bool
+    {
+        return $this->requestBlockers() === [];
+    }
+
+    /** @return list<string> */
+    public function workerBlockers(): array
+    {
+        $reasons = $this->requestBlockers();
+        if ($reasons !== []) {
+            return $reasons;
+        }
+
+        $database = config('backup-restore.restore.database');
+        try {
+            RecoveryWorkspace::assertSafeRoot();
+            if (app()->environment('production')) {
+                app(RecoveryDatabase::class)->assertProductionHostedIsolation($database);
+            } else {
+                $recovery = app(RecoveryDatabase::class)->administrator($database);
+                app(RecoveryDatabase::class)->inspectClient(
+                    (string) config('backup-restore.restore.client_binary'),
+                    (string) $recovery->query('SELECT VERSION()')->fetchColumn(),
+                );
+            }
+        } catch (Throwable $failure) {
+            $reasons[] = BackupFailure::sanitized($failure, 'restore_target_unsafe')->getMessage();
+        }
+
+        return array_values(array_unique($reasons));
+    }
+
+    public function workerReady(): bool
+    {
+        return $this->workerBlockers() === [];
     }
 
     public function request(User $actor, string $backupUuid, string $requestUuid): BackupRestoreRun
     {
         $this->authorize($actor);
         app(DatabaseDumper::class)->connection();
-        if (! $this->available()) {
-            throw new BackupFailure('restore_disabled');
-        }
+        $this->assertRequestEligible();
         if (! Str::isUuid($requestUuid) || ! Str::isUuid($backupUuid)) {
             throw new BackupFailure('restore_identity_mismatch');
         }
@@ -113,6 +144,9 @@ class IsolatedRestoreCoordinator
 
     public function execute(string $uuid): void
     {
+        if (app()->environment('production') && ! app()->runningInConsole()) {
+            throw new BackupFailure('queue_unavailable');
+        }
         app(DatabaseDumper::class)->connection();
         $run = DB::transaction(function () use ($uuid): ?BackupRestoreRun {
             $run = BackupRestoreRun::query()->where('uuid', $uuid)->lockForUpdate()->firstOrFail();
@@ -128,9 +162,7 @@ class IsolatedRestoreCoordinator
         }
         try {
             $this->authorizeRequester($run);
-            if (! $this->available()) {
-                throw new BackupFailure('restore_disabled');
-            }
+            $this->assertWorkerReady();
             $this->heartbeat($run);
             $artifact = RecoveryArtifact::fromRun($run->backupRun);
             if ($artifact->identity !== $run->artifact_identity) {
@@ -170,9 +202,7 @@ class IsolatedRestoreCoordinator
     {
         $this->authorize($actor);
         app(DatabaseDumper::class)->connection();
-        if (! $this->available()) {
-            throw new BackupFailure('restore_disabled');
-        }
+        $this->assertRequestEligible();
         $recovered = 0;
         foreach (BackupRestoreRun::query()->whereIn('status', ['requested', 'verifying'])->where('heartbeat_at', '<', now()->subSeconds((int) config('backup-restore.restore.timeout') + 60))->get() as $run) {
             $changed = BackupRestoreRun::query()->whereKey($run->id)->where('status', $run->status)->where('heartbeat_at', $run->heartbeat_at)
@@ -214,6 +244,34 @@ class IsolatedRestoreCoordinator
         foreach (['backups.restore.request', 'backups.verify'] as $permission) {
             app(BackupAccess::class)->authorize($actor, $permission);
         }
+    }
+
+    private function assertRequestEligible(): void
+    {
+        $blockers = $this->requestBlockers();
+        if ($blockers !== []) {
+            throw new BackupFailure($blockers[0]);
+        }
+    }
+
+    private function assertWorkerReady(): void
+    {
+        $blockers = $this->workerBlockers();
+        if ($blockers !== []) {
+            throw new BackupFailure($blockers[0]);
+        }
+    }
+
+    private function usesAsynchronousQueue(): bool
+    {
+        $connection = config('backup-restore.queue_connection');
+        if (! is_string($connection) || $connection === '') {
+            return false;
+        }
+        $settings = config('queue.connections.'.$connection);
+
+        return is_array($settings)
+            && in_array($settings['driver'] ?? null, ['database', 'redis', 'sqs', 'beanstalkd'], true);
     }
 
     private function audit(BackupRestoreRun $run, string $event): void

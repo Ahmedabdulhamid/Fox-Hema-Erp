@@ -502,6 +502,43 @@ class IsolatedRestoreTest extends TestCase
         $this->assertNotSame($run->id, $next->id);
     }
 
+    public function test_web_request_can_enqueue_when_worker_owned_recovery_storage_is_inaccessible(): void
+    {
+        $actor = $this->actor();
+        Queue::fake();
+        $backup = $this->backup();
+        config(['backup-restore.restore.root' => public_path()]);
+        $service = app(IsolatedRestoreCoordinator::class);
+
+        $this->assertTrue($service->requestAvailable());
+        $this->assertContains('private_storage_unavailable', $service->workerBlockers());
+        $run = $service->request($actor, $backup->uuid, (string) Str::uuid());
+        $this->assertSame('requested', $run->status);
+        Queue::assertPushed(VerifyIsolatedRestore::class, 1);
+
+        try {
+            $service->execute($run->uuid);
+            $this->fail('Worker execution proceeded without a safe private recovery workspace.');
+        } catch (BackupFailure $failure) {
+            $this->assertSame('private_storage_unavailable', $failure->getMessage());
+        }
+        $this->assertSame('failed', $run->fresh()->status);
+        $this->assertSame('private_storage_unavailable', $run->fresh()->failure_code);
+    }
+
+    public function test_interrupted_run_quarantine_does_not_require_worker_workspace_access(): void
+    {
+        $actor = $this->actor();
+        Queue::fake();
+        $run = app(IsolatedRestoreCoordinator::class)->request($actor, $this->backup()->uuid, (string) Str::uuid());
+        $run->update(['heartbeat_at' => now()->subHour()]);
+        config(['backup-restore.restore.root' => public_path()]);
+
+        $this->assertSame(1, app(IsolatedRestoreCoordinator::class)->recoverInterrupted($actor));
+        $this->assertSame('restore_interrupted', $run->fresh()->failure_code);
+        $this->assertDatabaseHas('backup_operation_leases', ['operation_uuid' => $run->uuid]);
+    }
+
     public static function revokedRestoreRequesters(): array
     {
         return ['permission revoked' => ['permission'], 'disabled' => ['disabled'], 'deleted' => ['deleted']];

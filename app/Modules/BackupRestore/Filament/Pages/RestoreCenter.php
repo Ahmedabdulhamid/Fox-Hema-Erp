@@ -55,7 +55,16 @@ class RestoreCenter extends BackupPage
         $actor = $this->actor();
 
         return app(BackupAccess::class)->allows($actor, 'backups.verify')
-            && app(IsolatedRestoreCoordinator::class)->available();
+            && app(IsolatedRestoreCoordinator::class)->requestAvailable();
+    }
+
+    /** @return list<string> */
+    #[Computed]
+    public function requestBlockers(): array
+    {
+        $this->actor();
+
+        return app(IsolatedRestoreCoordinator::class)->requestBlockers();
     }
 
     #[Computed]

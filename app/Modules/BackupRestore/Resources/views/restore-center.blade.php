@@ -15,6 +15,13 @@
                 <p role="status" class="mt-3 rounded-lg bg-gray-50 px-4 py-3 text-sm text-gray-600 dark:bg-gray-800 dark:text-gray-300">
                     {{ __('backup_restore.recovery.disabled') }}
                 </p>
+                @if ($this->requestBlockers !== [])
+                    <ul class="mt-2 list-inside list-disc space-y-1 text-sm text-gray-600 dark:text-gray-300">
+                        @foreach ($this->requestBlockers as $reason)
+                            <li>{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->failureMessage($reason) }}</li>
+                        @endforeach
+                    </ul>
+                @endif
             @endif
         </x-filament::section>
 

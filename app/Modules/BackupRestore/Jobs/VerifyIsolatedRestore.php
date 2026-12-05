@@ -28,6 +28,9 @@ class VerifyIsolatedRestore implements ShouldQueue
     public function handle(IsolatedRestoreCoordinator $coordinator): void
     {
         try {
+            if (app()->environment('production') && ! app()->runningInConsole()) {
+                throw new BackupFailure('queue_unavailable');
+            }
             $coordinator->execute($this->restoreUuid);
         } catch (\Throwable $failure) {
             throw BackupFailure::sanitized($failure, 'restore_failed');

@@ -15,7 +15,7 @@ use Tests\TestCase;
 
 class ProductionHostedRestoreGateTest extends TestCase
 {
-    public function test_restore_center_requires_explicit_approval_and_successful_production_preflight(): void
+    public function test_restore_center_request_eligibility_does_not_probe_worker_owned_resources(): void
     {
         $settings = ['host' => '127.0.0.1', 'port' => 33317, 'username' => 'fh_recovery_admin', 'password' => 'recovery-only-password'];
         $root = sys_get_temp_dir().DIRECTORY_SEPARATOR.'fh-recovery-gate-'.bin2hex(random_bytes(8));
@@ -23,31 +23,34 @@ class ProductionHostedRestoreGateTest extends TestCase
             'backup-restore.restore.database' => $settings, 'backup-restore.restore.client_binary' => base_path('artisan'),
             'backup-restore.restore.root' => $root]);
         $this->app->detectEnvironment(static fn (): string => 'production');
-        Schema::shouldReceive('hasColumns')->times(3)->with('backup_restore_runs', ['request_key', 'artifact_identity', 'owner_token', 'attempts', 'heartbeat_at'])->andReturn(true);
-
+        Schema::shouldReceive('hasColumns')->with('backup_restore_runs', ['request_key', 'artifact_identity', 'owner_token', 'attempts', 'heartbeat_at'])->andReturn(true);
         $database = Mockery::mock(RecoveryDatabase::class);
         $database->shouldNotReceive('assertProductionHostedIsolation');
         app()->instance(RecoveryDatabase::class, $database);
-        $this->assertFalse(app(IsolatedRestoreCoordinator::class)->available());
+        $this->assertFalse(app(IsolatedRestoreCoordinator::class)->requestAvailable());
 
         config(['backup-restore.restore.production_hosted_approved' => true]);
-        $database = Mockery::mock(RecoveryDatabase::class);
-        $database->shouldReceive('assertProductionHostedIsolation')->once()->with($settings)
-            ->andThrow(new BackupFailure('restore_target_unsafe'));
-        app()->instance(RecoveryDatabase::class, $database);
-        $this->assertFalse(app(IsolatedRestoreCoordinator::class)->available());
-
         config(['backup-restore.restore.root' => public_path()]);
-        $database = Mockery::mock(RecoveryDatabase::class);
-        $database->shouldNotReceive('assertProductionHostedIsolation');
-        app()->instance(RecoveryDatabase::class, $database);
-        $this->assertFalse(app(IsolatedRestoreCoordinator::class)->available());
+        $this->assertTrue(app(IsolatedRestoreCoordinator::class)->requestAvailable());
+        $this->assertFalse(app(IsolatedRestoreCoordinator::class)->workerReady());
+        $this->assertContains('private_storage_unavailable', app(IsolatedRestoreCoordinator::class)->workerBlockers());
 
         config(['backup-restore.restore.root' => $root]);
         $database = Mockery::mock(RecoveryDatabase::class);
         $database->shouldReceive('assertProductionHostedIsolation')->once()->with($settings);
         app()->instance(RecoveryDatabase::class, $database);
-        $this->assertTrue(app(IsolatedRestoreCoordinator::class)->available());
+        $this->assertTrue(app(IsolatedRestoreCoordinator::class)->workerReady());
+    }
+
+    public function test_restore_requests_reject_synchronous_production_queue_connections(): void
+    {
+        config(['backup-restore.restore.enabled' => true, 'backup-restore.restore.production_hosted_approved' => true,
+            'backup-restore.restore.database' => ['host' => '127.0.0.1', 'port' => 33317, 'username' => 'recovery', 'password' => 'recovery-only-password'],
+            'backup-restore.restore.client_binary' => base_path('artisan'), 'backup-restore.queue_connection' => 'sync']);
+        $this->app->detectEnvironment(static fn (): string => 'production');
+
+        $this->assertFalse(app(IsolatedRestoreCoordinator::class)->requestAvailable());
+        $this->assertContains('queue_unavailable', app(IsolatedRestoreCoordinator::class)->requestBlockers());
     }
 
     public function test_production_restore_engine_requires_explicit_restore_center_approval(): void

@@ -78,7 +78,10 @@ class LocalRecoveryReadiness
                 'production_recovery' => ['classification' => 'blocked_by_unresolved_safety_risk', 'reason' => 'no_independent_operational_recovery_evidence'],
             ],
             'backup_blockers' => app(BackupReadiness::class)->blockers(),
-            'restore_available' => app(IsolatedRestoreCoordinator::class)->available(),
+            'restore_available' => app(IsolatedRestoreCoordinator::class)->requestAvailable(),
+            'restore_request_blockers' => app(IsolatedRestoreCoordinator::class)->requestBlockers(),
+            'restore_worker_ready' => app(IsolatedRestoreCoordinator::class)->workerReady(),
+            'restore_worker_blockers' => app(IsolatedRestoreCoordinator::class)->workerBlockers(),
             'read_only' => true];
     }
 
