@@ -179,6 +179,74 @@ class IsolatedRestoreTest extends TestCase
         $this->assertSame(1, (int) $this->admin->query('SELECT COUNT(*) FROM widgets')->fetchColumn());
     }
 
+    public function test_production_hosted_restore_uses_only_the_disposable_recovery_instance(): void
+    {
+        $kitPath = getenv('FH_TEST_RECOVERY_KIT');
+        $kit = is_string($kitPath) && is_file($kitPath)
+            ? json_decode(file_get_contents($kitPath), true, flags: JSON_THROW_ON_ERROR)
+            : null;
+        $database = is_array($kit) ? ($kit['database'] ?? null) : null;
+        $sourceUsername = getenv('FH_TEST_SOURCE_USER');
+        $sourcePassword = getenv('FH_TEST_SOURCE_PASSWORD');
+        if (! is_array($database) || ($database['host'] ?? null) !== '127.0.0.1' || ($database['port'] ?? null) !== 33317
+            || ! is_string($database['username'] ?? null) || ! is_string($database['password'] ?? null)
+            || ! is_string($kit['key_file'] ?? null) || ! is_file($kit['key_file'])
+            || ($kit['key_id'] ?? null) !== 'v1' || ! is_string($kit['release_id'] ?? null)
+            || ! is_string($sourceUsername) || $sourceUsername === '' || ! is_string($sourcePassword) || $sourcePassword === ''
+            || getenv('FH_TEST_SOURCE_DATABASE') !== 'bootstrap') {
+            throw new BackupFailure('restore_target_unsafe');
+        }
+
+        $settings = ['host' => $database['host'], 'port' => $database['port'], 'username' => $database['username'], 'password' => $database['password']];
+        if (! hash_equals($this->settings['username'], $settings['username']) || ! hash_equals($this->settings['password'], $settings['password'])) {
+            throw new BackupFailure('restore_target_unsafe');
+        }
+        config([
+            'database.default' => 'mysql',
+            'database.connections.mysql' => array_merge(config('database.connections.mysql'), [
+                'host' => '127.0.0.1', 'port' => 33316, 'database' => 'bootstrap', 'username' => $sourceUsername,
+                'password' => $sourcePassword, 'url' => null, 'unix_socket' => null, 'read' => null, 'write' => null, 'options' => [],
+            ]),
+            'backup-restore.database' => 'bootstrap',
+            'backup-restore.restore.enabled' => true,
+            'backup-restore.restore.production_hosted_approved' => true,
+            'backup-restore.restore.database' => $settings,
+            'backup-restore.key_files' => ['v1' => $kit['key_file']],
+            'backup-restore.release_id' => $kit['release_id'],
+        ]);
+
+        $source = new PDO('mysql:host=127.0.0.1;port=33316;dbname=bootstrap;charset=utf8mb4', $sourceUsername, $sourcePassword,
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 3, PDO::ATTR_EMULATE_PREPARES => false]);
+        $sourceUuid = (string) $source->query('SELECT @@server_uuid')->fetchColumn();
+        $sourceTableCount = (int) $source->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='bootstrap'")->fetchColumn();
+        $recoveryUuid = (string) $this->admin->query('SELECT @@server_uuid')->fetchColumn();
+        $this->assertFalse(hash_equals(strtolower($sourceUuid), strtolower($recoveryUuid)));
+
+        [$artifact, $encrypted] = $this->artifact(null, static function (array &$manifest): void {
+            $manifest['consistency_mode'] = 'online_transactional';
+            $manifest['database']['database'] = 'fox_hema_pos';
+        });
+        $identity = $artifact->identity;
+        $identity['source_database'] = 'fox_hema_pos';
+        $artifact = new RecoveryArtifact($identity);
+        $this->app->detectEnvironment(static fn (): string => 'production');
+        [$workspace, $owner] = $this->workspace();
+        $target = 'fh_recovery_'.$workspace->operation;
+        $result = app(RecoveryEngine::class)->restore($artifact, $workspace, $target, $owner, $settings,
+            static function (string $destination) use ($encrypted): void {
+                $stream = app(PrivateFiles::class)->create($destination);
+                PrivateFiles::write($stream, file_get_contents($encrypted));
+                fclose($stream);
+            }, static fn () => null, productionHostedApproval: true);
+
+        $this->assertTrue($result['isolated_restoration_verified']);
+        $this->assertFalse($result['production_recovery_ready']);
+        $this->assertSame(3, $result['rows_verified']);
+        $this->assertSame(1, $result['files_verified']);
+        $this->assertSame($sourceTableCount, (int) $source->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='bootstrap'")->fetchColumn());
+        $this->assertSame('brand.png', $this->admin->query('SELECT icon FROM '.$target.'.brands')->fetchColumn());
+    }
+
     public function test_restore_schema_fingerprint_matches_the_backup_dump_fingerprint(): void
     {
         $columns = $this->admin->query('SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,CHARACTER_SET_NAME,COLLATION_NAME,GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,ORDINAL_POSITION')->fetchAll(PDO::FETCH_OBJ);

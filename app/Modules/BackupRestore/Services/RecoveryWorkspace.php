@@ -11,6 +11,26 @@ final class RecoveryWorkspace
         if (! preg_match('/\A[a-f0-9]{32}\z/D', $operation) || ! preg_match('/\A[a-f0-9]{64}\z/D', $owner)) {
             throw new BackupFailure('unsafe_path');
         }
+        self::assertSafeRoot(false);
+        $root = rtrim((string) config('backup-restore.restore.root'), '/\\');
+        app(PrivateFiles::class)->directory($root);
+        $path = $root.'/'.$operation;
+        if (file_exists($path) || is_link($path) || ! mkdir($path, 0700)) {
+            throw new BackupFailure('restore_busy');
+        }
+        app(PrivateFiles::class)->directory($path);
+        $self = new self(new BackupWorkspace($path), $operation, $owner);
+        $stream = app(PrivateFiles::class)->create($self->files->file('owner.json'));
+        PrivateFiles::write($stream, json_encode(['operation' => $operation, 'owner' => $owner], JSON_THROW_ON_ERROR));
+        fflush($stream);
+        fsync($stream);
+        fclose($stream);
+
+        return $self;
+    }
+
+    public static function assertSafeRoot(bool $requirePrivate = true): void
+    {
         $root = rtrim((string) config('backup-restore.restore.root'), '/\\');
         if (! preg_match('~\A(?:[a-zA-Z]:[\\\\/]|/)~', $root) || ! is_dir(dirname($root))) {
             throw new BackupFailure('unsafe_path');
@@ -34,20 +54,13 @@ final class RecoveryWorkspace
                 throw new BackupFailure('unsafe_path');
             }
         }
-        app(PrivateFiles::class)->directory($root);
-        $path = $root.'/'.$operation;
-        if (file_exists($path) || is_link($path) || ! mkdir($path, 0700)) {
-            throw new BackupFailure('restore_busy');
+        if (is_dir($root)) {
+            if ($requirePrivate) {
+                app(PrivateFiles::class)->assertPrivate($root);
+            }
+        } elseif (! is_writable(dirname($root))) {
+            throw new BackupFailure('private_storage_unavailable');
         }
-        app(PrivateFiles::class)->directory($path);
-        $self = new self(new BackupWorkspace($path), $operation, $owner);
-        $stream = app(PrivateFiles::class)->create($self->files->file('owner.json'));
-        PrivateFiles::write($stream, json_encode(['operation' => $operation, 'owner' => $owner], JSON_THROW_ON_ERROR));
-        fflush($stream);
-        fsync($stream);
-        fclose($stream);
-
-        return $self;
     }
 
     public function assertOwned(): void

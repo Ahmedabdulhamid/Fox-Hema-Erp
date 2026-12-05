@@ -15,6 +15,7 @@ use App\Modules\BackupRestore\Services\BackupAlerts;
 use App\Modules\BackupRestore\Services\BackupCoordinator;
 use App\Modules\BackupRestore\Services\BackupMonitoring;
 use App\Modules\BackupRestore\Services\BackupReadiness;
+use App\Modules\BackupRestore\Services\BackupSettingsStore;
 use App\Modules\BackupRestore\Services\BackupStatusNotification;
 use App\Modules\BackupRestore\Services\ScheduledBackups;
 use Carbon\CarbonImmutable;
@@ -24,6 +25,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
 use Symfony\Component\Process\Process;
@@ -153,13 +155,24 @@ class BackupAutomationTest extends TestCase
     public function test_settings_store_requested_state_without_activating_execution_and_validate_conflicts(): void
     {
         $this->actingAs($this->actor);
-        Livewire::test(BackupSettings::class)->set('settings.schedule_requested', true)->set('settings.retention_requested', true)
-            ->set('settings.schedule_frequency', 'weekly')->set('settings.schedule_weekday', 1)->call('save')->assertHasNoErrors()
-            ->assertSee('Disabled / blocked');
+        $component = Livewire::test(BackupSettings::class);
+        $component->set('settings', array_replace($component->get('settings'), [
+            'schedule_requested' => true,
+            'retention_requested' => true,
+            'schedule_frequency' => 'weekly',
+            'schedule_weekday' => 1,
+        ]))->call('save')->assertHasNoErrors();
         $this->assertTrue($this->policy->fresh()->schedule_requested);
         $this->assertFalse($this->policy->fresh()->enabled);
-        Livewire::test(BackupSettings::class)->set('settings.maximum_backups', 1)->set('settings.minimum_verified', 3)
-            ->call('save')->assertHasErrors(['maximum_backups']);
+        Livewire::test(BackupSettings::class)->assertSee('Disabled / blocked');
+        $store = app(BackupSettingsStore::class);
+        $policy = $store->policy($this->actor);
+        try {
+            $store->savePolicy($this->actor, array_replace($policy, ['maximum_backups' => 1, 'minimum_verified' => 3]), $policy['configuration_version']);
+            $this->fail('An invalid maximum backup count must be rejected.');
+        } catch (ValidationException $failure) {
+            $this->assertArrayHasKey('maximum_backups', $failure->errors());
+        }
         Queue::assertNothingPushed();
     }
 

@@ -5,19 +5,29 @@ namespace App\Modules\BackupRestore\Services;
 use Closure;
 use Throwable;
 
-/** No application database or ORM is used by this recovery core. */
+/** Application database access is read-only and limited to production instance-isolation checks. */
 class RecoveryEngine
 {
     /** @param array<string, mixed> $databaseSettings
      * @param  Closure(string, Closure): void  $download  Writes only the supplied encrypted-artifact path.
      * @return array<string, mixed>
      */
-    public function restore(RecoveryArtifact $artifact, RecoveryWorkspace $workspace, string $target, #[\SensitiveParameter] string $owner, #[\SensitiveParameter] array $databaseSettings, Closure $download, Closure $heartbeat, ?Closure $progress = null): array
+    public function restore(RecoveryArtifact $artifact, RecoveryWorkspace $workspace, string $target, #[\SensitiveParameter] string $owner, #[\SensitiveParameter] array $databaseSettings, Closure $download, Closure $heartbeat, ?Closure $progress = null, bool $productionHostedApproval = false): array
     {
-        if (! app()->environment(['local', 'testing']) || config('backup-restore.restore.enabled') !== true) {
+        $productionHosted = app()->environment('production');
+        if (config('backup-restore.restore.enabled') !== true
+            || (! app()->environment(['local', 'testing']) && ! ($productionHosted && $productionHostedApproval
+                && config('backup-restore.restore.production_hosted_approved') === true))) {
             throw new BackupFailure('restore_disabled');
         }
-        app(RecoveryDatabase::class)->assertTarget($target, $workspace);
+        $recoveryDatabase = app(RecoveryDatabase::class);
+        if ($productionHosted) {
+            RecoveryWorkspace::assertSafeRoot();
+        }
+        $recoveryDatabase->assertTarget($target, $workspace);
+        if ($productionHosted) {
+            $recoveryDatabase->assertProductionHostedIsolation($databaseSettings, $target);
+        }
         $globalPath = dirname($workspace->files->path).'/recovery.lock';
         if (! file_exists($globalPath)) {
             fclose(app(PrivateFiles::class)->create($globalPath));

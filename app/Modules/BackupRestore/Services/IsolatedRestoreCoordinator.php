@@ -19,8 +19,10 @@ class IsolatedRestoreCoordinator
     {
         $database = config('backup-restore.restore.database');
         $client = config('backup-restore.restore.client_binary');
+        $productionHosted = app()->environment('production');
 
-        if (! app()->environment(['local', 'testing']) || config('backup-restore.restore.enabled') !== true
+        if ((! app()->environment(['local', 'testing']) && ! ($productionHosted && config('backup-restore.restore.production_hosted_approved') === true))
+            || config('backup-restore.restore.enabled') !== true
             || ! is_array($database) || ($database['host'] ?? null) !== '127.0.0.1'
             || ! is_int($database['port'] ?? null) || $database['port'] < 1 || $database['port'] > 65535
             || ! is_string($database['username'] ?? null) || $database['username'] === ''
@@ -30,17 +32,22 @@ class IsolatedRestoreCoordinator
             return false;
         }
 
+        try {
+            RecoveryWorkspace::assertSafeRoot();
+            if ($productionHosted) {
+                app(RecoveryDatabase::class)->assertProductionHostedIsolation($database);
+            } else {
+                app(RecoveryDatabase::class)->administrator($database);
+            }
+        } catch (BackupFailure|\PDOException) {
+            return false;
+        }
+
         if (app()->environment('local')) {
             $source = config('database.connections.'.config('database.default'), []);
             if (is_array($source) && (int) ($source['port'] ?? 0) === $database['port']) {
                 return false;
             }
-        }
-
-        try {
-            app(RecoveryDatabase::class)->administrator($database);
-        } catch (BackupFailure|\PDOException) {
-            return false;
         }
 
         return true;
@@ -132,7 +139,8 @@ class IsolatedRestoreCoordinator
             $workspace = RecoveryWorkspace::create(str_replace('-', '', $uuid), $run->owner_token);
             $result = app(RecoveryEngine::class)->restore($artifact, $workspace, $run->target_identifier, $run->owner_token, config('backup-restore.restore.database'),
                 fn (string $path, \Closure $tick) => app(BackupTransport::class)->download($run->backupRun, $path, $tick), fn () => $this->heartbeat($run),
-                fn (array $facts) => BackupRestoreRun::query()->whereKey($run->id)->where('status', 'verifying')->update(['verification_findings' => json_encode($facts, JSON_THROW_ON_ERROR)]));
+                fn (array $facts) => BackupRestoreRun::query()->whereKey($run->id)->where('status', 'verifying')->update(['verification_findings' => json_encode($facts, JSON_THROW_ON_ERROR)]),
+                productionHostedApproval: app()->environment('production'));
             app(RecoveryDatabase::class)->cleanup(config('backup-restore.restore.database'), $run->target_identifier, $workspace, $run->owner_token);
             $workspace->cleanup();
             DB::transaction(function () use ($run, $result): void {

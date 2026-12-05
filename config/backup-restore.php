@@ -10,6 +10,7 @@ return [
     ],
     'restore' => [
         'enabled' => env('BACKUP_RESTORE_ENABLED', false),
+        'production_hosted_approved' => env('BACKUP_RESTORE_PRODUCTION_ISOLATED_APPROVED', false),
         'root' => storage_path('framework/erp-recovery'),
         'database' => [
             'host' => env('BACKUP_RESTORE_DATABASE_HOST'),

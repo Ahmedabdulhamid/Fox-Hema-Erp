@@ -52,10 +52,123 @@ class RecoveryDatabase
             throw new BackupFailure('restore_target_unsafe');
         }
 
+        if (app()->environment('production')) {
+            if (config('backup-restore.restore.production_hosted_approved') !== true) {
+                throw new BackupFailure('restore_disabled');
+            }
+            $this->assertProductionHostedConnection($pdo, $settings);
+        }
+
         $pdo->exec("SET SESSION time_zone='+00:00'");
         $this->applyExecutionLimits($pdo, $engine);
 
         return $pdo;
+    }
+
+    /** @param array<string, mixed> $settings */
+    public function assertProductionHostedIsolation(#[\SensitiveParameter] array $settings, ?string $target = null): void
+    {
+        if (app()->environment('production') && config('backup-restore.restore.production_hosted_approved') !== true) {
+            throw new BackupFailure('restore_disabled');
+        }
+        $connectionName = config('database.default');
+        $sourceSettings = is_string($connectionName) ? config('database.connections.'.$connectionName) : null;
+        if (! is_array($sourceSettings)) {
+            throw new BackupFailure('restore_target_unsafe');
+        }
+        $this->assertProductionHostedConfiguration($settings, $sourceSettings, $target);
+
+        $recovery = $this->administrator($settings);
+        $serverVersion = (string) $recovery->query('SELECT VERSION()')->fetchColumn();
+        $client = config('backup-restore.restore.client_binary');
+        if (! is_string($client)) {
+            throw new BackupFailure('restore_disabled');
+        }
+        $this->inspectClient($client, $serverVersion);
+    }
+
+    /**
+     * @param  array<string, mixed>  $recoverySettings
+     * @param  array<string, mixed>  $sourceSettings
+     */
+    public function assertProductionHostedIdentity(
+        #[\SensitiveParameter] array $recoverySettings,
+        #[\SensitiveParameter] array $sourceSettings,
+        string $sourceServerUuid,
+        string $recoveryServerUuid,
+        ?string $target = null,
+    ): void {
+        $this->assertProductionHostedConfiguration($recoverySettings, $sourceSettings, $target);
+        if (! preg_match('/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/iD', $sourceServerUuid)
+            || ! preg_match('/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/iD', $recoveryServerUuid)
+            || hash_equals(strtolower($sourceServerUuid), strtolower($recoveryServerUuid))) {
+            throw new BackupFailure('restore_target_unsafe');
+        }
+    }
+
+    /** @param array<string, mixed> $settings */
+    private function assertProductionHostedConnection(PDO $recovery, #[\SensitiveParameter] array $settings): void
+    {
+        $connectionName = config('database.default');
+        $sourceSettings = is_string($connectionName) ? config('database.connections.'.$connectionName) : null;
+        if (! is_array($sourceSettings)) {
+            throw new BackupFailure('restore_target_unsafe');
+        }
+        $this->assertProductionHostedConfiguration($settings, $sourceSettings, null);
+        $source = new PDO('mysql:host=127.0.0.1;port='.(int) $sourceSettings['port'].';dbname='.$sourceSettings['database'].';charset=utf8mb4',
+            $sourceSettings['username'], $sourceSettings['password'],
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 3, PDO::ATTR_EMULATE_PREPARES => false]);
+        $sourceIdentity = $source->query('SELECT DATABASE() AS database_name, @@port AS port, @@server_uuid AS server_uuid')->fetch(PDO::FETCH_ASSOC);
+        $recoveryIdentity = $recovery->query('SELECT @@port AS port, @@server_uuid AS server_uuid')->fetch(PDO::FETCH_ASSOC);
+        if (! is_array($sourceIdentity) || ! is_array($recoveryIdentity)
+            || $sourceIdentity['database_name'] !== $sourceSettings['database']
+            || (int) $sourceIdentity['port'] !== (int) $sourceSettings['port']
+            || (int) $recoveryIdentity['port'] !== $settings['port']) {
+            throw new BackupFailure('restore_target_unsafe');
+        }
+        $this->assertProductionHostedIdentity($settings, $sourceSettings, (string) $sourceIdentity['server_uuid'],
+            (string) $recoveryIdentity['server_uuid']);
+    }
+
+    /**
+     * @param  array<string, mixed>  $recoverySettings
+     * @param  array<string, mixed>  $sourceSettings
+     */
+    private function assertProductionHostedConfiguration(
+        #[\SensitiveParameter] array $recoverySettings,
+        #[\SensitiveParameter] array $sourceSettings,
+        ?string $target,
+    ): void {
+        $sourcePort = $sourceSettings['port'] ?? null;
+        if (is_string($sourcePort) && ctype_digit($sourcePort)) {
+            $sourcePort = (int) $sourcePort;
+        }
+        $sourceDatabase = $sourceSettings['database'] ?? null;
+        $sourceUsername = $sourceSettings['username'] ?? null;
+        $sourcePassword = $sourceSettings['password'] ?? null;
+        $recoveryUsername = $recoverySettings['username'] ?? null;
+        $recoveryPassword = $recoverySettings['password'] ?? null;
+        $recoveryPort = $recoverySettings['port'] ?? null;
+        $productionDatabase = config('backup-restore.database');
+        if (($sourceSettings['driver'] ?? null) !== 'mysql' || ($sourceSettings['host'] ?? null) !== '127.0.0.1'
+            || ($sourceSettings['url'] ?? null) !== null && $sourceSettings['url'] !== ''
+            || ($sourceSettings['unix_socket'] ?? null) !== null && $sourceSettings['unix_socket'] !== ''
+            || ! is_int($sourcePort) || $sourcePort < 1 || $sourcePort > 65535
+            || ! is_string($sourceDatabase) || $sourceDatabase === '' || ! preg_match('/\A[a-zA-Z0-9_]+\z/D', $sourceDatabase)
+            || $sourceDatabase !== $productionDatabase
+            || ! is_string($sourceUsername) || $sourceUsername === ''
+            || ! is_string($sourcePassword) || $sourcePassword === ''
+            || ($recoverySettings['host'] ?? null) !== '127.0.0.1'
+            || ! is_int($recoveryPort) || $recoveryPort < 1 || $recoveryPort > 65535 || $recoveryPort === $sourcePort
+            || ! is_string($recoveryUsername) || $recoveryUsername === '' || hash_equals($sourceUsername, $recoveryUsername)
+            || ! is_string($recoveryPassword) || $recoveryPassword === '' || hash_equals($sourcePassword, $recoveryPassword)
+            || ($sourceSettings['read'] ?? null) !== null || ($sourceSettings['write'] ?? null) !== null
+            || ($sourceSettings['options'] ?? []) !== []) {
+            throw new BackupFailure('restore_target_unsafe');
+        }
+        if ($target !== null && (! preg_match('/\Afh_recovery_[a-f0-9]{32}\z/D', $target) || $target === $sourceDatabase)) {
+            throw new BackupFailure('restore_target_unsafe');
+        }
     }
 
     /**
@@ -67,10 +180,14 @@ class RecoveryDatabase
             throw new BackupFailure('restore_disabled');
         }
 
-        $version = new Process([$binary, '--no-defaults', '--version']);
-        $version->setTimeout(5)->run();
-        $help = new Process([$binary, '--no-defaults', '--help']);
-        $help->setTimeout(5)->run();
+        try {
+            $version = new Process([$binary, '--no-defaults', '--version']);
+            $version->setTimeout(5)->run();
+            $help = new Process([$binary, '--no-defaults', '--help']);
+            $help->setTimeout(5)->run();
+        } catch (Throwable $failure) {
+            throw BackupFailure::sanitized($failure, 'dump_incompatible');
+        }
         if (! $version->isSuccessful() || ! $help->isSuccessful()) {
             throw new BackupFailure('dump_incompatible');
         }
@@ -121,7 +238,8 @@ class RecoveryDatabase
     public function assertTarget(string $target, RecoveryWorkspace $workspace): void
     {
         $workspace->assertOwned();
-        if ($target !== 'fh_recovery_'.$workspace->operation || ! preg_match('/\Afh_recovery_[a-f0-9]{32}\z/D', $target)) {
+        if ($target !== 'fh_recovery_'.$workspace->operation || ! preg_match('/\Afh_recovery_[a-f0-9]{32}\z/D', $target)
+            || $target === config('backup-restore.database')) {
             throw new BackupFailure('restore_target_unsafe');
         }
     }
