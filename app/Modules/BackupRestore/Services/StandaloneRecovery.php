@@ -22,6 +22,7 @@ class StandaloneRecovery
             || ! is_array($kit['database'] ?? null) || ($localArtifact === null && (! is_string($kit['access_key_id'] ?? null) || ! is_string($kit['secret_access_key'] ?? null)))) {
             throw new BackupFailure('restore_identity_mismatch');
         }
+        $trustedTriggerDefiners = $this->trustedTriggerDefiners($kit);
         BackupWorkspace::assertRelative($kit['prefix']);
         BackupWorkspace::assertRelative($descriptor['object_key'] ?? '');
         if (($descriptor['bucket'] ?? null) !== $kit['bucket'] || ($descriptor['prefix'] ?? null) !== $kit['prefix']
@@ -42,7 +43,8 @@ class StandaloneRecovery
         }
         config(['backup-restore.restore.enabled' => true, 'backup-restore.restore.root' => $kit['root'],
             'backup-restore.restore.client_binary' => $kit['client_binary'], 'backup-restore.release_id' => $kit['release_id'],
-            'backup-restore.key_files' => [$kit['key_id'] => $kit['key_file']], 'app.key' => $kit['application_key'] ?? '']);
+            'backup-restore.key_files' => [$kit['key_id'] => $kit['key_file']], 'backup-restore.trusted_trigger_definers' => $trustedTriggerDefiners,
+            'app.key' => $kit['application_key'] ?? '']);
         $owner = bin2hex(random_bytes(32));
         $workspace = RecoveryWorkspace::create($kit['operation'], $owner);
         app(RecoveryDatabase::class)->assertTarget($kit['target'], $workspace);
@@ -100,5 +102,26 @@ class StandaloneRecovery
             flock($lock, LOCK_UN);
             fclose($lock);
         }
+    }
+
+    /** @param array<string, mixed> $kit
+     * @return list<string>
+     */
+    private function trustedTriggerDefiners(array $kit): array
+    {
+        $definers = $kit['trusted_trigger_definers'] ?? config('backup-restore.trusted_trigger_definers');
+        if (! is_array($definers) || $definers === [] || count($definers) > 16) {
+            throw new BackupFailure('restore_identity_mismatch');
+        }
+
+        $trusted = [];
+        foreach ($definers as $definer) {
+            if (! is_string($definer) || preg_match('/\A[a-zA-Z0-9_.$-]{1,128}@[a-zA-Z0-9_.:-]{1,255}\z/D', $definer) !== 1) {
+                throw new BackupFailure('restore_identity_mismatch');
+            }
+            $trusted[] = $definer;
+        }
+
+        return array_values(array_unique($trusted));
     }
 }

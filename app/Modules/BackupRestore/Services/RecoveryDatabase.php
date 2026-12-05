@@ -10,6 +10,10 @@ use Throwable;
 /** Privileged provisioning is separated from a fresh, target-only SQL importer account. */
 class RecoveryDatabase
 {
+    private const MYSQL_VERSION = '8.0.46';
+
+    private const MARIADB_VERSION = '10.4.32';
+
     /** @param array<string, mixed> $settings */
     public function administrator(#[\SensitiveParameter] array $settings): PDO
     {
@@ -20,7 +24,8 @@ class RecoveryDatabase
         $pdo = new PDO('mysql:host=127.0.0.1;port='.$settings['port'].';charset=utf8mb4', $settings['username'], $settings['password'],
             [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 3, PDO::ATTR_EMULATE_PREPARES => false]);
         $actual = $pdo->query('SELECT @@port AS port, VERSION() AS version, @@general_log AS general_log, @@slow_query_log AS slow_log, @@log_bin AS binary_log')->fetch(PDO::FETCH_ASSOC);
-        if ((int) $actual['port'] !== $settings['port'] || ! str_contains($actual['version'], 'MariaDB')
+        $engine = $this->engineFromVersion((string) $actual['version']);
+        if ((int) $actual['port'] !== $settings['port']
             || (int) $actual['general_log'] !== 0 || (int) $actual['slow_log'] !== 0 || (int) $actual['binary_log'] !== 0) {
             throw new BackupFailure('restore_target_unsafe');
         }
@@ -28,19 +33,89 @@ class RecoveryDatabase
         $grantOption = false;
         foreach ($pdo->query('SHOW GRANTS')->fetchAll(PDO::FETCH_COLUMN) as $grant) {
             if (preg_match('/\AGRANT (.+) ON \*\.\* TO /i', $grant, $match)) {
-                $privileges = array_merge($privileges, array_map('trim', explode(',', strtoupper($match[1]))));
+                $privileges = array_merge($privileges, array_map(
+                    static fn (string $privilege): string => str_replace(' ', '_', trim(strtoupper($privilege))),
+                    explode(',', $match[1]),
+                ));
                 $grantOption = $grantOption || str_contains(strtoupper($grant), 'WITH GRANT OPTION');
             }
         }
-        if (! $grantOption || (! in_array('ALL PRIVILEGES', $privileges, true)
-            && (array_diff(['CREATE', 'DROP', 'CREATE USER', 'PROCESS', 'SELECT', 'INSERT', 'INDEX', 'REFERENCES'], $privileges) !== []
-                || array_intersect(['SUPER', 'CONNECTION ADMIN'], $privileges) === []))) {
+        $hasConnectionKillPrivilege = $engine === 'mysql'
+            ? in_array('CONNECTION_ADMIN', $privileges, true)
+            : in_array('SUPER', $privileges, true) || in_array('ALL_PRIVILEGES', $privileges, true);
+        $hasDefinerPrivilege = $engine === 'mysql'
+            ? in_array('SET_USER_ID', $privileges, true)
+            : in_array('SUPER', $privileges, true) || in_array('ALL_PRIVILEGES', $privileges, true);
+        if (! $grantOption || (! in_array('ALL_PRIVILEGES', $privileges, true)
+            && array_diff(['CREATE', 'DROP', 'CREATE_USER', 'PROCESS', 'SELECT', 'INSERT', 'INDEX', 'REFERENCES', 'TRIGGER'], $privileges) !== [])
+            || ! $hasConnectionKillPrivilege || ! $hasDefinerPrivilege) {
             throw new BackupFailure('restore_target_unsafe');
         }
 
         $pdo->exec("SET SESSION time_zone='+00:00'");
+        $this->applyExecutionLimits($pdo, $engine);
 
         return $pdo;
+    }
+
+    /**
+     * @return array{engine: string, version: string}
+     */
+    public function inspectClient(string $binary, string $serverVersion): array
+    {
+        if (! is_file($binary) || is_link($binary) || ! preg_match('~\A(?:[a-zA-Z]:[\\\\/]|/)~', $binary)) {
+            throw new BackupFailure('restore_disabled');
+        }
+
+        $version = new Process([$binary, '--no-defaults', '--version']);
+        $version->setTimeout(5)->run();
+        $help = new Process([$binary, '--no-defaults', '--help']);
+        $help->setTimeout(5)->run();
+        if (! $version->isSuccessful() || ! $help->isSuccessful()) {
+            throw new BackupFailure('dump_incompatible');
+        }
+
+        return $this->validateClientOutput($serverVersion, $version->getOutput().$version->getErrorOutput(), $help->getOutput().$help->getErrorOutput());
+    }
+
+    /**
+     * @return array{engine: string, version: string}
+     */
+    public function validateClientOutput(string $serverVersion, string $clientOutput, string $helpOutput): array
+    {
+        $engine = $this->engineFromVersion($serverVersion);
+        $clientVersion = match ($engine) {
+            'mysql' => preg_match('/\bVer\s+('.preg_quote(self::MYSQL_VERSION, '/').')(?:\s|-)/', $clientOutput, $match) === 1 && ! str_contains($clientOutput, 'MariaDB')
+                ? $match[1] : null,
+            'mariadb' => preg_match('/\bDistrib\s+('.preg_quote(self::MARIADB_VERSION, '/').')-MariaDB\b/i', $clientOutput, $match) === 1
+                ? $match[1] : null,
+        };
+        $requiredOptions = ['--defaults-file', '--batch', '--binary-mode', '--skip-reconnect', '--local-infile', '--connect-timeout', '--database', '--init-command'];
+        if ($engine === 'mysql') {
+            $requiredOptions[] = '--skip-commands';
+        }
+        foreach ($requiredOptions as $option) {
+            if (! str_contains($helpOutput, $option)) {
+                throw new BackupFailure('dump_incompatible');
+            }
+        }
+        if ($clientVersion === null) {
+            throw new BackupFailure('dump_incompatible');
+        }
+
+        return ['engine' => $engine, 'version' => $clientVersion];
+    }
+
+    private function engineFromVersion(string $version): string
+    {
+        if (preg_match('/\A'.preg_quote(self::MYSQL_VERSION, '/').'(?:[-\s]|\z)/', $version) === 1 && ! str_contains($version, 'MariaDB')) {
+            return 'mysql';
+        }
+        if (preg_match('/\A(?:5\.5\.5-)?'.preg_quote(self::MARIADB_VERSION, '/').'-MariaDB(?:[-\s]|\z)/i', $version) === 1) {
+            return 'mariadb';
+        }
+
+        throw new BackupFailure('dump_incompatible');
     }
 
     public function assertTarget(string $target, RecoveryWorkspace $workspace): void
@@ -52,10 +127,15 @@ class RecoveryDatabase
     }
 
     /** @param array<string, mixed> $settings */
-    public function import(#[\SensitiveParameter] array $settings, string $target, RecoveryWorkspace $workspace, #[\SensitiveParameter] string $owner, Closure $tick): PDO
+    public function import(#[\SensitiveParameter] array $settings, string $target, RecoveryWorkspace $workspace, #[\SensitiveParameter] string $owner, Closure $tick, string $databaseCollation = TrustedTreasuryTriggers::DATABASE_COLLATION): PDO
     {
         $this->assertTarget($target, $workspace);
+        if (! in_array($databaseCollation, TrustedTreasuryTriggers::REVIEWED_DATABASE_COLLATIONS, true)) {
+            throw new BackupFailure('restore_identity_mismatch');
+        }
         $admin = $this->administrator($settings);
+        $serverVersion = (string) $admin->query('SELECT VERSION()')->fetchColumn();
+        $engine = $this->engineFromVersion($serverVersion);
         $username = 'fhr_'.substr(hash('sha256', $owner), 0, 24);
         $account = $admin->quote($username)."@'127.0.0.1'";
         $password = bin2hex(random_bytes(32));
@@ -66,20 +146,13 @@ class RecoveryDatabase
             if (! is_string($binary) || ! is_file($binary) || is_link($binary) || ! preg_match('~\A(?:[a-zA-Z]:[\\\\/]|/)~', $binary)) {
                 throw new BackupFailure('restore_disabled');
             }
-            $version = new Process([$binary, '--no-defaults', '--version']);
-            $version->setTimeout(5)->run();
-            $serverVersion = (string) $admin->query('SELECT VERSION()')->fetchColumn();
-            if (! $version->isSuccessful() || ! str_contains($version->getOutput(), 'MariaDB')
-                || ! preg_match('/Distrib\s+(\d+\.\d+)/', $version->getOutput(), $clientVersion)
-                || ! preg_match('/\A(\d+\.\d+)/', $serverVersion, $serverMatch) || $clientVersion[1] !== $serverMatch[1]) {
-                throw new BackupFailure('dump_incompatible');
-            }
+            $this->inspectClient($binary, $serverVersion);
             $existingUser = $admin->prepare('SELECT COUNT(*) FROM mysql.user WHERE User=?');
             $existingUser->execute([$username]);
             if ((int) $existingUser->fetchColumn() !== 0) {
                 throw new BackupFailure('restore_target_unsafe');
             }
-            $admin->exec('CREATE DATABASE '.chr(96).$target.chr(96).' CHARACTER SET utf8mb4 COLLATE '.TrustedTreasuryTriggers::DATABASE_COLLATION);
+            $admin->exec('CREATE DATABASE '.chr(96).$target.chr(96).' CHARACTER SET utf8mb4 COLLATE '.$databaseCollation);
             $admin->exec('CREATE TABLE '.chr(96).$target.chr(96).'.__fh_recovery_owner (token_hash char(64) NOT NULL PRIMARY KEY)');
             $marker = $admin->prepare('INSERT INTO '.chr(96).$target.chr(96).'.__fh_recovery_owner VALUES (?)');
             $marker->execute([hash('sha256', $owner)]);
@@ -93,8 +166,12 @@ class RecoveryDatabase
             PrivateFiles::write($stream, "[client]\nprotocol=tcp\nhost=127.0.0.1\nport=".$settings['port']."\nuser=".$username."\npassword=".$password."\n");
             fclose($stream);
             $input = fopen($workspace->files->file('import.sql'), 'rb');
-            $process = new Process([$binary, '--defaults-file='.$workspace->files->file('client.cnf'), '--batch', '--binary-mode', '--skip-reconnect',
-                '--local-infile=0', '--connect-timeout=3', '--database='.$target]);
+            $arguments = [$binary, '--defaults-file='.$workspace->files->file('client.cnf'), '--batch', '--binary-mode', '--skip-reconnect',
+                '--local-infile=0', '--connect-timeout=3', '--init-command='.$this->executionLimitCommand($engine), '--database='.$target];
+            if ($engine === 'mysql') {
+                $arguments[] = '--skip-commands';
+            }
+            $process = new Process($arguments);
             $process->setInput($input)->setTimeout((int) config('backup-restore.restore.timeout'))->disableOutput()->start();
             while ($process->isRunning()) {
                 $process->checkTimeout();
@@ -132,8 +209,6 @@ class RecoveryDatabase
             sodium_memzero($password);
         }
         $admin->exec('USE '.chr(96).$target.chr(96));
-        $admin->exec('SET SESSION max_statement_time=5');
-        $admin->exec('SET SESSION lock_wait_timeout=3');
 
         return $admin;
     }
@@ -146,9 +221,11 @@ class RecoveryDatabase
         $this->assertTarget($target, $workspace);
         $catalog = app(TrustedTreasuryTriggers::class);
         $catalog->authenticate(['release_id' => $profile['release_id'] ?? '', 'database' => ['trigger_profile' => $profile]]);
+        $databaseCollation = $catalog->databaseCollation($profile);
         if ($admin->query('SELECT DATABASE()')->fetchColumn() !== $target
             || $admin->query('SELECT token_hash FROM __fh_recovery_owner')->fetchColumn() !== hash('sha256', $owner)
-            || $catalog->inventory($admin) !== []) {
+            || $catalog->inventory($admin) !== []
+            || $admin->query('SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=DATABASE()')->fetchColumn() !== $databaseCollation) {
             throw new BackupFailure('restore_target_unsafe');
         }
         $username = $this->triggerDefiner($owner);
@@ -174,7 +251,7 @@ class RecoveryDatabase
                 $tick();
                 $admin->exec('CREATE DEFINER='.$account.' TRIGGER `'.$name.'` BEFORE '.$definition['event'].' ON `'.$definition['table'].'` FOR EACH ROW '.$definition['body']);
             }
-            $catalog->assertInventory($catalog->inventory($admin), $username.'@127.0.0.1');
+            $catalog->assertInventory($catalog->inventory($admin), $username.'@127.0.0.1', $databaseCollation);
             $this->verifyTriggerDefiner($admin, $target, $owner);
             $workspace->record('trusted_triggers_installed', ['count' => 8]);
         } catch (Throwable $failure) {
@@ -196,9 +273,8 @@ class RecoveryDatabase
     {
         $username = $this->triggerDefiner($owner);
         $account = $admin->quote($username)."@'127.0.0.1'";
-        $locked = $admin->prepare("SELECT JSON_VALUE(Priv, '$.account_locked') FROM mysql.global_priv WHERE User=? AND Host='127.0.0.1'");
-        $locked->execute([$username]);
-        if ((int) $locked->fetchColumn() !== 1) {
+        $engine = $this->engineFromVersion((string) $admin->query('SELECT VERSION()')->fetchColumn());
+        if (! $this->triggerDefinerIsLocked($admin, $engine, $username)) {
             throw new BackupFailure('restore_verification_failed');
         }
         $expected = ['payment_methods', 'treasury_accounts', 'treasury_entries', 'treasury_operations'];
@@ -256,5 +332,29 @@ class RecoveryDatabase
             flock($lock, LOCK_UN);
             fclose($lock);
         }
+    }
+
+    private function applyExecutionLimits(PDO $database, string $engine): void
+    {
+        $database->exec($this->executionLimitCommand($engine));
+    }
+
+    private function executionLimitCommand(string $engine): string
+    {
+        return $engine === 'mysql'
+            ? 'SET SESSION max_execution_time=5000, innodb_lock_wait_timeout=3, lock_wait_timeout=3'
+            : 'SET SESSION max_statement_time=5, innodb_lock_wait_timeout=3, lock_wait_timeout=3';
+    }
+
+    private function triggerDefinerIsLocked(PDO $database, string $engine, string $username): bool
+    {
+        if ($engine === 'mysql') {
+            $locked = $database->prepare("SELECT account_locked FROM mysql.user WHERE User=? AND Host='127.0.0.1'");
+        } else {
+            $locked = $database->prepare("SELECT JSON_VALUE(Priv, '$.account_locked') FROM mysql.global_priv WHERE User=? AND Host='127.0.0.1'");
+        }
+        $locked->execute([$username]);
+
+        return in_array(strtolower((string) $locked->fetchColumn()), ['1', 'true', 'yes', 'y'], true);
     }
 }

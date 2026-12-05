@@ -10,26 +10,28 @@ use App\Modules\BackupRestore\Services\RecoveryWorkspace;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\BackupFileEnvironment;
+use Tests\Concerns\UsesNativeRecoveryClient;
 use Tests\TestCase;
 
 class GeneratedColumnRecoveryTest extends TestCase
 {
     use BackupFileEnvironment;
+    use UsesNativeRecoveryClient;
 
     #[DataProvider('nativeValues')]
     public function test_strict_import_recomputes_and_verifies_native_generated_literals(string $mode): void
     {
         $this->assertTrue(app()->environment('testing'));
-        $this->assertSame(33316, (int) DB::connection()->getConfig('port'));
+        $this->assertSame($this->recoveryPort(), (int) DB::connection()->getConfig('port'));
         $this->assertStringStartsWith('codex_public_ids_test_', DB::connection()->getDatabaseName());
         $this->setUpBackupFiles();
-        config(['backup-restore.restore.root' => $this->backupTestRoot.'/recovery', 'backup-restore.restore.client_binary' => 'C:/xampp/mysql/bin/mysql.exe']);
+        config(['backup-restore.restore.root' => $this->backupTestRoot.'/recovery', 'backup-restore.restore.client_binary' => $this->recoveryClientBinary($this->backupTestRoot)]);
         $operation = bin2hex(random_bytes(16));
         $owner = bin2hex(random_bytes(32));
         $workspace = RecoveryWorkspace::create($operation, $owner);
         fclose(app(PrivateFiles::class)->create(dirname($workspace->files->path).'/recovery.lock'));
         $target = 'fh_recovery_'.$operation;
-        $settings = ['host' => '127.0.0.1', 'port' => 33316, 'username' => 'root', 'password' => ''];
+        $settings = $this->recoveryDatabaseSettings();
         $created = false;
         try {
             $source = $workspace->files->file('native.sql');

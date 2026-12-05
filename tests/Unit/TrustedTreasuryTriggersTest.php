@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Modules\BackupRestore\Services\BackupFailure;
+use App\Modules\BackupRestore\Services\StandaloneRecovery;
 use App\Modules\BackupRestore\Services\TrustedTreasuryTriggers;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\BackupFileEnvironment;
@@ -11,6 +12,41 @@ use Tests\TestCase;
 class TrustedTreasuryTriggersTest extends TestCase
 {
     use BackupFileEnvironment;
+
+    public function test_release_migration_checksums_are_stable_across_platform_line_endings(): void
+    {
+        $directory = sys_get_temp_dir().'/trusted-trigger-release-'.bin2hex(random_bytes(8));
+        mkdir($directory, 0700);
+        $lf = $directory.'/lf.php';
+        $crlf = $directory.'/crlf.php';
+        file_put_contents($lf, "<?php\nreturn true;\n");
+        file_put_contents($crlf, "<?php\r\nreturn true;\r\n");
+
+        try {
+            $checksum = new \ReflectionMethod(TrustedTreasuryTriggers::class, 'migrationChecksum');
+            $catalog = app(TrustedTreasuryTriggers::class);
+
+            $this->assertSame($checksum->invoke($catalog, $lf), $checksum->invoke($catalog, $crlf));
+        } finally {
+            @unlink($lf);
+            @unlink($crlf);
+            @rmdir($directory);
+        }
+    }
+
+    public function test_standalone_recovery_accepts_only_exact_explicit_trigger_definers(): void
+    {
+        $method = new \ReflectionMethod(StandaloneRecovery::class, 'trustedTriggerDefiners');
+        $recovery = app(StandaloneRecovery::class);
+
+        $this->assertSame(['fox_hema_app@localhost'], $method->invoke($recovery, [
+            'trusted_trigger_definers' => ['fox_hema_app@localhost', 'fox_hema_app@localhost'],
+        ]));
+
+        $this->expectException(BackupFailure::class);
+        $this->expectExceptionMessage('restore_identity_mismatch');
+        $method->invoke($recovery, ['trusted_trigger_definers' => ['fox_hema_app@%']]);
+    }
 
     #[DataProvider('mutations')]
     public function test_exact_native_inventory_and_release_are_required(string $mutation): void

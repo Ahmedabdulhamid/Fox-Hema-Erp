@@ -14,17 +14,19 @@ use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\Process;
 use Tests\Concerns\BackupFileEnvironment;
+use Tests\Concerns\UsesNativeRecoveryClient;
 use Tests\TestCase;
 
 class TrustedTriggerRecoveryTest extends TestCase
 {
     use BackupFileEnvironment;
+    use UsesNativeRecoveryClient;
 
     #[DataProvider('installationModes')]
     public function test_native_migration_triggers_reconstruct_with_matching_invariants_and_safe_quarantine(bool $interrupt, string $sourceCollation): void
     {
         $this->assertTrue(app()->environment('testing'));
-        $this->assertSame(33316, (int) DB::connection()->getConfig('port'));
+        $this->assertSame($this->recoveryPort(), (int) DB::connection()->getConfig('port'));
         $databaseName = DB::connection()->getDatabaseName();
         $this->assertMatchesRegularExpression('/\Acodex_public_ids_test_treasury_[0-9]+_[a-f0-9]{8}\z/D', $databaseName);
         $this->assertSame([], DB::connection()->getSchemaBuilder()->getTableListing(DB::connection()->getDatabaseName(), false));
@@ -32,13 +34,14 @@ class TrustedTriggerRecoveryTest extends TestCase
         $this->assertSame($sourceCollation, DB::selectOne('SELECT DEFAULT_COLLATION_NAME AS collation FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()')->collation);
         $this->setUpBackupFiles();
         $catalog = app(TrustedTreasuryTriggers::class);
-        config(['backup-restore.release_id' => $catalog->releaseId(), 'backup-restore.restore.root' => $this->backupTestRoot.'/recovery', 'backup-restore.restore.client_binary' => 'C:/xampp/mysql/bin/mysql.exe']);
+        config(['backup-restore.release_id' => $catalog->releaseId(), 'backup-restore.restore.root' => $this->backupTestRoot.'/recovery',
+            'backup-restore.restore.client_binary' => $this->recoveryClientBinary($this->backupTestRoot)]);
         $operation = bin2hex(random_bytes(16));
         $owner = bin2hex(random_bytes(32));
         $workspace = RecoveryWorkspace::create($operation, $owner);
         fclose(app(PrivateFiles::class)->create(dirname($workspace->files->path).'/recovery.lock'));
         $target = 'fh_recovery_'.$operation;
-        $settings = ['host' => '127.0.0.1', 'port' => 33316, 'username' => DB::connection()->getConfig('username'), 'password' => DB::connection()->getConfig('password')];
+        $settings = $this->recoveryDatabaseSettings();
         $created = false;
         try {
             foreach (['users', 'locations', 'payments'] as $table) {
@@ -64,7 +67,7 @@ class TrustedTriggerRecoveryTest extends TestCase
             $definers = array_values(array_unique(array_column($sourceInventory, 'DEFINER')));
             $this->assertCount(1, $definers);
             $this->assertSame($source->query('SELECT CURRENT_USER()')->fetchColumn(), $definers[0]);
-            $this->assertStringStartsWith('fox_hema_test@', $definers[0]);
+            $this->assertStringStartsWith($settings['username'].'@', $definers[0]);
             config(['backup-restore.trusted_trigger_definers' => $definers]);
             foreach ($sourceInventory as $trigger) {
                 $this->assertSame($catalog->sqlMode(), $trigger['SQL_MODE']);
@@ -87,16 +90,19 @@ class TrustedTriggerRecoveryTest extends TestCase
             $native = $workspace->files->file('native.sql');
             $defaults = $workspace->files->file('dump-client.cnf');
             $stream = app(PrivateFiles::class)->create($defaults);
-            PrivateFiles::write($stream, "[client]\nprotocol=tcp\nhost=127.0.0.1\nport=33316\nuser=\"".$settings['username']."\"\npassword=\"".$settings['password']."\"\n");
+            PrivateFiles::write($stream, "[client]\nprotocol=tcp\nhost=127.0.0.1\nport=".$settings['port']."\nuser=\"".$settings['username']."\"\npassword=\"".$settings['password']."\"\n");
             fclose($stream);
-            (new Process(['C:/xampp/mysql/bin/mysqldump.exe', '--defaults-file='.$defaults, '--single-transaction', '--skip-lock-tables', '--hex-blob', '--tz-utc', '--triggers', '--result-file='.$native, DB::connection()->getDatabaseName()]))->setTimeout(15)->mustRun();
+            $dump = new Process([$this->recoveryDumpBinary($this->backupTestRoot), '--defaults-file='.$defaults, '--single-transaction', '--skip-lock-tables',
+                '--hex-blob', '--tz-utc', '--triggers', DB::connection()->getDatabaseName()]);
+            $dump->setTimeout(120)->mustRun();
+            file_put_contents($native, $dump->getOutput());
             $workspace->files->remove('dump-client.cnf');
             file_put_contents(storage_path('framework/testing/phase6c2/native-trigger-fixture.sql'), file_get_contents($native));
             $catalog->prepare($native, $workspace->files->file('trusted-tables.sql'), $profile, static fn () => null);
             app(RecoverySql::class)->prepare($workspace->files->file('trusted-tables.sql'), $workspace->files->file('import.sql'), static fn () => null);
-            $database = app(RecoveryDatabase::class)->import($settings, $target, $workspace, $owner, static fn () => null);
+            $database = app(RecoveryDatabase::class)->import($settings, $target, $workspace, $owner, static fn () => null, $catalog->databaseCollation($profile));
             $created = true;
-            $this->assertSame(TrustedTreasuryTriggers::DATABASE_COLLATION, $database->query('SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()')->fetchColumn());
+            $this->assertSame($sourceCollation, $database->query('SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()')->fetchColumn());
             $this->assertSame('12.3456', $database->query('SELECT amount FROM treasury_entries')->fetchColumn());
             try {
                 app(RecoveryDatabase::class)->installTriggers($database, $target, $workspace, str_repeat('f', 64), $profile, static fn () => null);
@@ -129,7 +135,7 @@ class TrustedTriggerRecoveryTest extends TestCase
 
                 return;
             }
-            $catalog->assertInventory($catalog->inventory($database), app(RecoveryDatabase::class)->triggerDefiner($owner).'@127.0.0.1');
+            $catalog->assertInventory($catalog->inventory($database), app(RecoveryDatabase::class)->triggerDefiner($owner).'@127.0.0.1', $sourceCollation);
             $this->assertCount(8, $catalog->inventory($database));
             $results = self::invariantResults($database);
             $this->assertSame(self::invariantResults($source), $results);

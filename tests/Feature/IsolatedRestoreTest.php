@@ -39,12 +39,14 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Process\Process;
 use Tests\Concerns\BackupFileEnvironment;
 use Tests\Concerns\UsesIsolatedDatabase;
+use Tests\Concerns\UsesNativeRecoveryClient;
 use Tests\TestCase;
 
 class IsolatedRestoreTest extends TestCase
 {
     use BackupFileEnvironment;
     use UsesIsolatedDatabase;
+    use UsesNativeRecoveryClient;
 
     private PDO $admin;
 
@@ -57,11 +59,11 @@ class IsolatedRestoreTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->assertSame('33316', (string) config('database.connections.mysql.port'), 'No application-server fallback is permitted.');
+        $this->assertSame((string) $this->recoveryPort(), (string) config('database.connections.mysql.port'), 'No application-server fallback is permitted.');
         $this->setUpBackupFiles();
-        $this->settings = ['host' => '127.0.0.1', 'port' => 33316, 'username' => 'root', 'password' => ''];
+        $this->settings = $this->recoveryDatabaseSettings();
         config(['backup-restore.restore.enabled' => true, 'backup-restore.restore.root' => $this->backupTestRoot.'/recovery',
-            'backup-restore.restore.client_binary' => 'C:\\xampp\\mysql\\bin\\mysql.exe', 'backup-restore.restore.database' => $this->settings]);
+            'backup-restore.restore.client_binary' => $this->recoveryClientBinary($this->backupTestRoot), 'backup-restore.restore.database' => $this->settings]);
         $this->admin = app(RecoveryDatabase::class)->administrator($this->settings);
         $this->source = 'codex_public_ids_test_restore_'.bin2hex(random_bytes(8));
         $this->admin->exec('CREATE DATABASE '.$this->source.' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
@@ -333,6 +335,9 @@ class IsolatedRestoreTest extends TestCase
             $this->assertSame('restore_failed', $failure->getMessage());
             $this->assertSame(1, (int) $this->admin->query('SELECT COUNT(*) FROM brands')->fetchColumn());
             $this->assertFileDoesNotExist($workspace->files->path.'/client.cnf');
+            $importer = $this->admin->prepare('SELECT COUNT(*) FROM mysql.user WHERE User=?');
+            $importer->execute(['fhr_'.substr(hash('sha256', $owner), 0, 24)]);
+            $this->assertSame(0, (int) $importer->fetchColumn());
         }
     }
 
@@ -573,7 +578,9 @@ class IsolatedRestoreTest extends TestCase
     public function test_unprivileged_provisioning_account_is_rejected_before_target_creation(): void
     {
         $username = 'fhr_test_'.bin2hex(random_bytes(6));
-        $account = $this->admin->quote($username)."@'127.0.0.1'";
+        $accountHost = (string) $this->admin->query("SELECT SUBSTRING_INDEX(USER(), '@', -1)")->fetchColumn();
+        $this->assertMatchesRegularExpression('/\A(?:127\.0\.0\.1|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2})\z/D', $accountHost);
+        $account = $this->admin->quote($username).'@'.$this->admin->quote($accountHost);
         $this->admin->exec('CREATE USER '.$account." IDENTIFIED BY 'synthetic-only'");
         try {
             $this->expectExceptionMessage('restore_target_unsafe');

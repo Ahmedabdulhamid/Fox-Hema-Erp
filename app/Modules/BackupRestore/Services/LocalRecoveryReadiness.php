@@ -6,7 +6,6 @@ use App\Modules\BackupRestore\Models\BackupDestination;
 use Aws\S3\S3Client;
 use Closure;
 use Illuminate\Support\Facades\DB;
-use Symfony\Component\Process\Process;
 use Throwable;
 
 class LocalRecoveryReadiness
@@ -96,24 +95,10 @@ class LocalRecoveryReadiness
     private function importClient(string $server): bool
     {
         $binary = config('backup-restore.restore.client_binary');
-        if (! is_string($binary) || ! is_file($binary) || is_link($binary) || ! preg_match('~\A(?:[a-zA-Z]:[\\\\/]|/)~', $binary)) {
+        if (! is_string($binary)) {
             throw new BackupFailure('restore_disabled');
         }
-        $version = new Process([$binary, '--no-defaults', '--version']);
-        $version->setTimeout(5)->run();
-        $help = new Process([$binary, '--no-defaults', '--help']);
-        $help->setTimeout(5)->run();
-        if (! $version->isSuccessful() || ! $help->isSuccessful() || ! str_contains($server, 'MariaDB')
-            || ! str_contains($version->getOutput(), 'MariaDB')
-            || ! preg_match('/Distrib\s+(\d+\.\d+)/', $version->getOutput(), $client)
-            || ! preg_match('/\A(?:5\.5\.5-)?(\d+\.\d+)/', $server, $database) || $client[1] !== $database[1]) {
-            throw new BackupFailure('dump_incompatible');
-        }
-        foreach (['binary-mode', 'local-infile', 'connect-timeout', 'reconnect', 'batch'] as $flag) {
-            if (! str_contains($help->getOutput(), $flag)) {
-                throw new BackupFailure('dump_incompatible');
-            }
-        }
+        app(RecoveryDatabase::class)->inspectClient($binary, $server);
 
         return true;
     }

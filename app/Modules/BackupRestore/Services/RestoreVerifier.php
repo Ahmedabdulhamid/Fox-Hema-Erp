@@ -48,7 +48,7 @@ class RestoreVerifier
         }
         if ($profile !== null) {
             $owner = json_decode(file_get_contents($workspace->files->file('owner.json')), true, flags: JSON_THROW_ON_ERROR)['owner'];
-            $catalog->assertInventory($triggers, app(RecoveryDatabase::class)->triggerDefiner($owner).'@127.0.0.1');
+            $catalog->assertInventory($triggers, app(RecoveryDatabase::class)->triggerDefiner($owner).'@127.0.0.1', $catalog->databaseCollation($profile));
             app(RecoveryDatabase::class)->verifyTriggerDefiner($database, $target, $owner);
         }
         foreach (['ROUTINES' => 'ROUTINE_SCHEMA', 'EVENTS' => 'EVENT_SCHEMA', 'VIEWS' => 'TABLE_SCHEMA'] as $table => $schema) {

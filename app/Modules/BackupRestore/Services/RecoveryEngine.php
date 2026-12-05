@@ -68,7 +68,10 @@ class RecoveryEngine
                 throw new BackupFailure('restore_identity_mismatch');
             }
             $tick();
-            $database = app(RecoveryDatabase::class)->import($databaseSettings, $target, $workspace, $owner, $tick);
+            $databaseCollation = $triggerProfile === null
+                ? TrustedTreasuryTriggers::DATABASE_COLLATION
+                : app(TrustedTreasuryTriggers::class)->databaseCollation($triggerProfile);
+            $database = app(RecoveryDatabase::class)->import($databaseSettings, $target, $workspace, $owner, $tick, $databaseCollation);
             if ($triggerProfile !== null) {
                 app(RecoveryDatabase::class)->installTriggers($database, $target, $workspace, $owner, $triggerProfile, $tick);
             }

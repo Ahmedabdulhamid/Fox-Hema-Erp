@@ -32,11 +32,21 @@ class TrustedTreasuryTriggers
         $files = [];
         foreach ([...glob(base_path('database/migrations/*.php')), ...glob(app_path('Modules/*/Database/Migrations/*.php'))] as $path) {
             $relative = str_replace('\\', '/', substr($path, strlen(base_path())));
-            $files[$relative] = hash_file('sha256', $path);
+            $files[$relative] = $this->migrationChecksum($path);
         }
         ksort($files);
 
         return 'fh-treasury-v1-'.hash('sha256', json_encode([$this->definitions(), self::MODE, self::REVIEWED_DATABASE_COLLATIONS, $files, hash_file('sha256', base_path('composer.lock'))], JSON_THROW_ON_ERROR));
+    }
+
+    private function migrationChecksum(string $path): string
+    {
+        $source = file_get_contents($path);
+        if ($source === false) {
+            throw new \RuntimeException('A migration source could not be read for release authentication.');
+        }
+
+        return hash('sha256', str_replace(["\r\n", "\r"], "\n", $source));
     }
 
     /** @return array<string, mixed> */
@@ -207,14 +217,31 @@ class TrustedTreasuryTriggers
     }
 
     /** @param list<array<string, mixed>> $rows */
-    public function assertInventory(array $rows, ?string $definer = null): void
+    public function assertInventory(array $rows, ?string $definer = null, ?string $databaseCollation = null): void
     {
         $collations = array_values(array_unique(array_column($rows, 'DATABASE_COLLATION')));
         if (count($collations) !== 1 || ! in_array($collations[0], self::REVIEWED_DATABASE_COLLATIONS, true)
+            || ($databaseCollation !== null && $collations[0] !== $databaseCollation)
             || $this->checksum($rows) !== $this->checksum($this->expected($collations[0]))
             || ($definer !== null && array_unique(array_column($rows, 'DEFINER')) !== [$definer])) {
             throw new BackupFailure('restore_verification_failed');
         }
+    }
+
+    /** @param array<string, mixed> $profile */
+    public function databaseCollation(array $profile): string
+    {
+        $checksum = $profile['inventory_checksum'] ?? null;
+        if (! is_string($checksum)) {
+            throw new BackupFailure('restore_identity_mismatch');
+        }
+        foreach (self::REVIEWED_DATABASE_COLLATIONS as $collation) {
+            if (hash_equals($this->checksum($this->expected($collation)), $checksum)) {
+                return $collation;
+            }
+        }
+
+        throw new BackupFailure('restore_identity_mismatch');
     }
 
     /** @return list<array<string, mixed>> */

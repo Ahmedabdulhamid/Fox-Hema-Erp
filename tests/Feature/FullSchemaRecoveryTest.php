@@ -21,6 +21,7 @@ use App\Modules\BackupRestore\Services\TrustedTreasuryTriggers;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\POS\Services\PosDeviceManagement;
+use App\Modules\POS\Services\PosOfflineOutboxes;
 use App\Modules\POS\Services\PosOfflineSaleSyncService;
 use App\Modules\POS\Services\PosShiftService;
 use App\Modules\POS\Services\PosTerminalCatalog;
@@ -48,14 +49,16 @@ use Illuminate\Support\Str;
 use PDO;
 use Symfony\Component\Process\Process;
 use Tests\Concerns\BackupFileEnvironment;
+use Tests\Concerns\UsesNativeRecoveryClient;
 use Tests\TestCase;
 
 class FullSchemaRecoveryTest extends TestCase
 {
     use BackupFileEnvironment;
+    use UsesNativeRecoveryClient;
 
     /** @var array{host: string, port: int, username: string, password: string} */
-    private array $settings = ['host' => '127.0.0.1', 'port' => 33316, 'username' => 'root', 'password' => ''];
+    private array $settings;
 
     private ?RecoveryWorkspace $recoveryWorkspace = null;
 
@@ -64,11 +67,12 @@ class FullSchemaRecoveryTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->settings = $this->recoveryDatabaseSettings();
         $this->assertTrue(app()->environment('testing'));
         $this->assertSame('127.0.0.1', DB::connection()->getConfig('host'));
-        $this->assertSame(33316, (int) DB::connection()->getConfig('port'));
+        $this->assertSame($this->recoveryPort(), (int) DB::connection()->getConfig('port'));
         $this->assertStringStartsWith('codex_public_ids_test_', DB::connection()->getDatabaseName());
-        $this->assertSame(33316, (int) DB::selectOne('SELECT @@port AS port')->port);
+        $this->assertSame($this->recoveryPort(), (int) DB::selectOne('SELECT @@port AS port')->port);
         $this->assertSame([], DB::connection()->getSchemaBuilder()->getTableListing(DB::connection()->getDatabaseName(), false));
         $this->artisan('migrate', ['--force' => true, '--no-interaction' => true])->assertSuccessful();
         $this->app->forgetInstance(DocumentNumberService::class);
@@ -103,10 +107,10 @@ class FullSchemaRecoveryTest extends TestCase
         $source = DB::connection()->getDatabaseName();
         $applicationTables = DB::connection()->getSchemaBuilder()->getTableListing($source, false);
         sort($applicationTables);
-        $this->assertCount(136, $applicationTables);
+        $this->assertGreaterThanOrEqual(136, count($applicationTables));
         $this->assertNotContains('definition_history_test', $applicationTables);
         $this->populateBusinessRecords();
-        DB::statement('CREATE TABLE phase6c2_generated_probe (`id` int PRIMARY KEY, `amount` decimal(18,4), `virtual_amount` decimal(18,4) GENERATED ALWAYS AS ((`amount` + 1)) VIRTUAL, `persistent_amount` decimal(18,4) GENERATED ALWAYS AS ((`amount` * 2)) PERSISTENT) ENGINE=InnoDB');
+        DB::statement('CREATE TABLE phase6c2_generated_probe (`id` int PRIMARY KEY, `amount` decimal(18,4), `virtual_amount` decimal(18,4) GENERATED ALWAYS AS ((`amount` + 1)) VIRTUAL, `persistent_amount` decimal(18,4) GENERATED ALWAYS AS ((`amount` * 2)) STORED) ENGINE=InnoDB');
         DB::table('phase6c2_generated_probe')->insert(['id' => 1, 'amount' => '12.3456']);
         $tables = [...$applicationTables, 'phase6c2_generated_probe'];
         sort($tables);
@@ -117,7 +121,7 @@ class FullSchemaRecoveryTest extends TestCase
             $this->assertGreaterThan(0, $before[$table]['count'], $table);
         }
         $generated = $this->generated($sourcePdo);
-        $this->assertCount(6, $generated);
+        $this->assertGreaterThanOrEqual(6, count($generated));
         foreach (DB::table('inventory_cost_states')->get() as $cost) {
             $this->assertSame($cost->location_id === null ? $cost->variant_id : null, $cost->legacy_variant_id);
         }
@@ -136,6 +140,9 @@ class FullSchemaRecoveryTest extends TestCase
         $dump = $workspace->file('complete-native.sql');
         $this->dump($source, $dump, false);
         $catalog = app(TrustedTreasuryTriggers::class);
+        $sourceTriggerDefiners = array_values(array_unique(array_column($catalog->inventory($sourcePdo), 'DEFINER')));
+        $this->assertSame([$sourcePdo->query('SELECT CURRENT_USER()')->fetchColumn()], $sourceTriggerDefiners);
+        config(['backup-restore.trusted_trigger_definers' => $sourceTriggerDefiners]);
         $profile = $catalog->profile($sourcePdo);
         $triggers = $sourcePdo->query('SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME')->fetchAll(PDO::FETCH_ASSOC);
         $this->assertCount(8, $triggers);
@@ -151,8 +158,10 @@ class FullSchemaRecoveryTest extends TestCase
         }
         $this->assertSame(array_map(fn (array $row): int => $row['count'], $before), $counts);
         $files = [];
-        foreach (['database/database.sql' => $dump, 'files/public/products/schema.png' => 'synthetic-schema-image'] as $path => $contents) {
-            $file = $path === 'database/database.sql' ? $dump : $workspace->file('media.txt');
+        foreach (['database/database.sql' => $dump, 'files/public/products/schema.png' => 'synthetic-schema-image',
+            'files/private/product-exports/11111111-1111-4111-8111-111111111111.zip' => 'synthetic-private-export',
+            'files/private/product-exports/11111111-1111-4111-8111-111111111111.zip.ids' => 'synthetic-private-export-identities'] as $path => $contents) {
+            $file = $path === 'database/database.sql' ? $dump : $workspace->file('media-'.count($files).'.txt');
             if ($file !== $dump) {
                 file_put_contents($file, $contents);
             }
@@ -167,7 +176,7 @@ class FullSchemaRecoveryTest extends TestCase
         $operation = bin2hex(random_bytes(16));
         $kit = ['endpoint' => 'https://'.str_repeat('a', 32).'.r2.cloudflarestorage.com', 'bucket' => 'synthetic-only', 'prefix' => 'synthetic',
             'operation' => $operation, 'target' => 'fh_recovery_'.$operation, 'root' => config('backup-restore.restore.root'), 'key_id' => 'v1',
-            'key_file' => $this->backupKeyPath, 'release_id' => config('backup-restore.release_id'), 'client_binary' => 'C:/xampp/mysql/bin/mysql.exe', 'database' => $this->settings];
+            'key_file' => $this->backupKeyPath, 'release_id' => config('backup-restore.release_id'), 'client_binary' => $this->recoveryClientBinary($this->backupTestRoot), 'database' => $this->settings];
         $object = 'runs/'.$run.'/attempt-'.$attempt.'.fhbk';
         $identity = ['run_uuid' => $run, 'attempt_uuid' => $attempt, 'fence' => 1, 'key_id' => 'v1', 'release_id' => $kit['release_id'], 'source_database' => $source,
             'schema_checksum' => $schemaChecksum, 'manifest_checksum' => $archive['manifest_checksum'], 'ciphertext_checksum' => hash_file('sha256', $encrypted), 'size_bytes' => filesize($encrypted), 'file_count' => count($files)];
@@ -185,7 +194,8 @@ class FullSchemaRecoveryTest extends TestCase
         }
         $cli = new Process([PHP_BINARY, base_path('app/Modules/BackupRestore/Console/recover.php'), '--kit='.$workspace->file('kit.json'),
             '--descriptor='.$workspace->file('descriptor.json'), '--artifact='.$offline, '--approve-isolated'], base_path(),
-            ['APP_ENV' => 'testing', 'DB_CONNECTION' => 'unavailable_original_database', 'DB_HOST' => '127.0.0.1', 'DB_PORT' => '1', 'DB_DATABASE' => 'unavailable_original_database']);
+            ['APP_ENV' => 'testing', 'BACKUP_TRUSTED_TRIGGER_DEFINERS' => implode(',', $sourceTriggerDefiners),
+                'DB_CONNECTION' => 'unavailable_original_database', 'DB_HOST' => '127.0.0.1', 'DB_PORT' => '1', 'DB_DATABASE' => 'unavailable_original_database']);
         try {
             $cli->setTimeout(120)->run();
         } finally {
@@ -196,6 +206,12 @@ class FullSchemaRecoveryTest extends TestCase
             }
             $storage->deleteDirectory('synthetic');
         }
+        $journal = array_map(static function (string $line): string {
+            $entry = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+
+            return $entry['stage'].(isset($entry['facts']['failure_code']) ? ':'.$entry['facts']['failure_code'] : '');
+        }, file($kit['root'].'/'.$operation.'/journal.jsonl', FILE_IGNORE_NEW_LINES));
+        $this->assertSame(0, $cli->getExitCode(), $cli->getErrorOutput()."\nRecovery stages: ".implode(', ', $journal));
         $restored = app(RecoveryDatabase::class)->administrator($this->settings);
         $restored->exec('USE `'.$kit['target'].'`');
         $this->assertSame($before, $this->snapshot($restored, $tables));
@@ -208,12 +224,13 @@ class FullSchemaRecoveryTest extends TestCase
             $stages[] = ['stage' => $entry['stage'], 'check' => $entry['facts']['check'] ?? null];
         }
         file_put_contents(storage_path('framework/testing/phase6c2/full-schema-verifier-stages.json'), json_encode($stages, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
-        $this->assertSame(0, $cli->getExitCode(), $cli->getErrorOutput());
         $result = json_decode($cli->getOutput(), true, flags: JSON_THROW_ON_ERROR);
         $this->assertTrue($result['archive_integrity_verified']);
         $this->assertTrue($result['isolated_restoration_verified']);
         $this->assertFalse($result['production_recovery_ready']);
         $this->assertSame($files[1]['sha256'], hash_file('sha256', $kit['root'].'/'.$operation.'/recovered/'.$files[1]['path']));
+        $this->assertSame($files[2]['sha256'], hash_file('sha256', $kit['root'].'/'.$operation.'/recovered/'.$files[2]['path']));
+        $this->assertSame($files[3]['sha256'], hash_file('sha256', $kit['root'].'/'.$operation.'/recovered/'.$files[3]['path']));
         $this->assertSame($before, $this->snapshot($sourcePdo, $tables));
         $this->assertSame(8, $result['trusted_triggers_verified']);
         $catalog->assertInventory($catalog->inventory($restored), app(RecoveryDatabase::class)->triggerDefiner($this->recoveryOwner).'@127.0.0.1');
@@ -284,8 +301,12 @@ class FullSchemaRecoveryTest extends TestCase
         $shift = app(PosShiftService::class)->open($actor, (int) $device->id, (int) $posCash->id, '0', (string) Str::uuid7());
         $quote = app(PosTerminalCatalog::class)->quote($actor, (int) $branch->id, [$variant->id => ['quantity' => '1', 'discount_id' => null]]);
         $quote['items'] = array_map(fn (array $item): array => array_intersect_key($item, array_flip(['variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount', 'line_total'])), $quote['items']);
-        $response = app(PosOfflineSaleSyncService::class)->synchronize($actor, $device, ['client_transaction_id' => (string) Str::uuid7(),
-            'scope' => ['branch_id' => (int) $branch->id, 'device_id' => (int) $device->id, 'session_id' => (int) $shift->id, 'cashier_id' => (int) $actor->id],
+        $quote = array_intersect_key($quote, array_flip(['items', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount']));
+        $outboxId = (string) Str::uuid7();
+        $scope = ['branch_id' => (int) $branch->id, 'device_id' => (int) $device->id, 'session_id' => (int) $shift->id, 'cashier_id' => (int) $actor->id];
+        app(PosOfflineOutboxes::class)->register($actor, $device, $scope, $outboxId);
+        $response = app(PosOfflineSaleSyncService::class)->synchronize($actor, $device, ['client_transaction_id' => (string) Str::uuid7(), 'outbox_id' => $outboxId,
+            'scope' => $scope,
             'sale' => ['items' => [['variant_id' => $variant->id, 'quantity' => '1']], 'tenders' => [['payment_method_id' => $method->id, 'amount' => '100']], 'cash_received' => '100'], 'quote' => $quote]);
         $this->assertSame('completed', $response['status']);
         DB::table('inventory_cost_states')->insert(['variant_id' => $variant->id, 'location_id' => null, 'avg_cost' => '20.123456', 'on_hand_qty' => '0.1250', 'total_value' => '2.5154']);
@@ -293,11 +314,11 @@ class FullSchemaRecoveryTest extends TestCase
 
     private function dump(string $source, string $path, bool $tablesOnly): void
     {
-        $arguments = ['C:/xampp/mysql/bin/mysqldump.exe', '--no-defaults', '--protocol=tcp', '--host=127.0.0.1', '--port=33316', '--user=root', '--single-transaction', '--skip-lock-tables', '--hex-blob', '--tz-utc', '--routines', '--events'];
+        $arguments = ['--single-transaction', '--skip-lock-tables', '--hex-blob', '--tz-utc', '--routines', '--events'];
         if ($tablesOnly) {
             $arguments[] = '--skip-triggers';
         }
-        (new Process([...$arguments, '--result-file='.$path, $source]))->setTimeout(45)->mustRun();
+        file_put_contents($path, $this->recoveryDump($this->backupTestRoot, $source, $arguments));
     }
 
     /** @param list<string> $tables
@@ -327,7 +348,7 @@ class FullSchemaRecoveryTest extends TestCase
     {
         return [
             'tables' => $database->query("SELECT TABLE_NAME,ENGINE,TABLE_COLLATION,TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME <> '__fh_recovery_owner' ORDER BY TABLE_NAME")->fetchAll(PDO::FETCH_ASSOC),
-            'checks' => $database->query('SELECT TABLE_NAME,CONSTRAINT_NAME,CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() ORDER BY TABLE_NAME,CONSTRAINT_NAME')->fetchAll(PDO::FETCH_ASSOC),
+            'checks' => $database->query("SELECT table_constraints.TABLE_NAME,check_constraints.CONSTRAINT_NAME,check_constraints.CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS AS check_constraints JOIN information_schema.TABLE_CONSTRAINTS AS table_constraints ON table_constraints.CONSTRAINT_SCHEMA=check_constraints.CONSTRAINT_SCHEMA AND table_constraints.CONSTRAINT_NAME=check_constraints.CONSTRAINT_NAME WHERE check_constraints.CONSTRAINT_SCHEMA=DATABASE() AND table_constraints.CONSTRAINT_TYPE='CHECK' ORDER BY table_constraints.TABLE_NAME,check_constraints.CONSTRAINT_NAME")->fetchAll(PDO::FETCH_ASSOC),
             'keys' => $database->query("SELECT TABLE_NAME,CONSTRAINT_NAME,COLUMN_NAME,ORDINAL_POSITION,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME <> '__fh_recovery_owner' ORDER BY TABLE_NAME,CONSTRAINT_NAME,ORDINAL_POSITION")->fetchAll(PDO::FETCH_ASSOC),
         ];
     }

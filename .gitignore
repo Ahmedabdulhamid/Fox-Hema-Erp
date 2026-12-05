@@ -38,6 +38,9 @@ auth.json
 .netrc
 *.pem
 *.key
+*.fhbk
+recovery-kit.json
+trusted-artifact.json
 *.p12
 *.pfx
 id_rsa*

@@ -39,23 +39,30 @@ approval. No automatic destructive crash cleanup is provided.
 
 ## Database isolation
 
-Only local TCP MariaDB is supported. Provisioning verifies actual port and server family, uses
-no default database, and creates a fresh target without IF NOT EXISTS. Application execution also
-checks active database identity. Standalone recovery never connects to the source database.
+Only local TCP MySQL 8.0.46 and MariaDB 10.4.32 are supported. Provisioning verifies the exact
+server release and matching native client, actual port and server family, uses no default database,
+and creates a fresh target without IF NOT EXISTS. Application execution also checks active database
+identity. Standalone recovery never connects to the source database.
 fox_hema_pos, e_commerce, system databases and archive-provided targets cannot be selected.
 The selected server must have general-query, slow-query and binary logging disabled already.
 Recovery refuses otherwise; it never changes server logging configuration. The client must match
-the server's MariaDB major/minor version.
+the server's exact supported engine release. MySQL requires its native `--skip-commands` option;
+both clients must expose the required defaults-file, batch, binary-mode, no-reconnect, disabled
+local-infile, connect-timeout, database and init-command options.
 Provisioning also verifies global CREATE, DROP, CREATE USER, PROCESS, SELECT, INSERT, INDEX,
-REFERENCES, GRANT OPTION and SUPER/CONNECTION ADMIN capabilities (or global ALL PRIVILEGES).
+REFERENCES, TRIGGER, GRANT OPTION, connection termination and reviewed-definer capabilities. MySQL
+requires `CONNECTION_ADMIN` and `SET_USER_ID`; MariaDB accepts `SUPER` or global `ALL PRIVILEGES`.
 This privileged account never executes archive SQL; the new importer account is target-only.
 
 Privileged code provisions only the fresh target, ownership marker and a new restricted importer.
 Imported SQL runs through a bounded subprocess with SELECT, INSERT, CREATE, INDEX and REFERENCES
 granted only on that target. Grant underscores are escaped to prevent wildcard scope. The account
 has no global privileges, FILE, TRIGGER, EVENT, ROUTINE, GRANT, UPDATE, DELETE or DROP. Local infile,
-interactive commands and reconnect are disabled. Process output is discarded; errors become stable
-codes. Normal finally handling stops the client, kills its importer connections and drops its account.
+interactive commands and reconnect are disabled. MySQL read statements use `max_execution_time`
+and both engines set short metadata/row lock waits. MySQL's read timeout does not bound DDL or DML;
+the bounded importer process timeout and privileged connection termination bound the complete
+import. Process output is discarded; errors become stable codes. Normal finally handling stops the
+client, kills its importer connections and drops its account.
 
 The parser accepts common InnoDB column types, literal INSERT tuples, indexes, local foreign keys,
 JSON checks and restricted declarative CHECK expressions. Dump-only DROP/LOCK/ENABLE/DISABLE KEYS
@@ -65,9 +72,10 @@ triggers, views, routines, events, generated expressions, unsupported engines/op
 bypass. A legitimate archive containing an unsupported construct must be rejected.
 
 Defaults: 512 MiB selected artifact/extracted content, 16 MiB SQL statements, one million literal
-rows per table, 180 seconds overall. Verification queries have MariaDB statement/lock limits.
+rows per table, 180 seconds overall. Verification reads use the engine-specific statement and lock
+limits described above.
 Operators must still provision disk capacity and host CPU/memory quotas. MySQL support and
-procedural schema objects require additional reviewed work; they are not silently skipped.
+unreviewed procedural schema objects are not silently skipped.
 
 RestoreVerifier compares the Phase 3 columns/indexes/constraints/foreign-key fingerprint, checks
 tables and orphan references, compares row counts, migration history where present, file hashes,
@@ -98,13 +106,15 @@ Keep outside the repository, application database and archives:
 - Independent 32-byte Sodium key (base64 file), exact key identifier and private file permissions.
 - Read-only R2 credentials restricted to the approved bucket/prefix.
 - Trusted artifact descriptor retained before loss of the original database.
-- Matching application release, composer.lock/dependencies, PHP/Sodium and compatible MariaDB tools.
+- Matching application release, composer.lock/dependencies, PHP/Sodium and the exact native MySQL
+  8.0.46 or MariaDB 10.4.32 client/server pair.
 - Original APP_KEY and other independent application secrets required to use encrypted ERP values.
   APP_KEY cannot substitute for the independent backup encryption key.
 - Private recovery root, approved new operation/target, local provisioning credentials and resources.
 
 Kit JSON fields: endpoint, bucket, prefix, access_key_id, secret_access_key, operation, target,
-root, key_id, key_file, application_key, release_id, client_binary, database. The database object
+root, key_id, key_file, application_key, release_id, client_binary, trusted_trigger_definers and database. `trusted_trigger_definers`
+is a non-empty list of exact reviewed `account@host` identities; wildcards are rejected. The database object
 contains host (127.0.0.1), integer port, username and password. Operation is 32 lowercase hex
 characters; target must equal fh_recovery_ plus operation. Both kit and descriptor must be private
 files no larger than 64 KiB.
@@ -140,7 +150,7 @@ For application UI requests, the lifecycle migration is already applied locally 
 database settings and client, approve the restore gate, grant global request/verify permissions,
 and supervise the one-attempt backup-restores queue. This enables none of the other execution gates.
 
-Synthetic tests use a separate MariaDB instance on port 33316, generated keys, fake downloads and
+Synthetic tests use isolated disposable MySQL/MariaDB instances, generated keys, fake downloads and
 disposable schemas. They do not access either named ERP database, real R2 or operational files.
 They do not establish actual R2 readback, real ERP recovery, or production readiness.
 
@@ -157,9 +167,12 @@ Modified: Services/BackupFailure.php, Services/BackupTransport.php, Services/Bac
 Models/BackupRestoreRun.php, config/backup-restore.php, and lang/en/backup_restore.php plus
 lang/ar/backup_restore.php. Existing archive/encryption formats, dependencies and secrets are unchanged.
 
-The database grant and client-command safeguards follow the primary MariaDB documentation:
-[GRANT](https://mariadb.com/docs/server/reference/sql-statements/account-management-sql-statements/grant)
-and [MariaDB client](https://mariadb.com/docs/server/clients-and-utilities/mariadb-client/mariadb-command-line-client).
+The database grant and client-command safeguards follow the primary
+[MySQL account-management](https://dev.mysql.com/doc/refman/8.0/en/account-management-sql.html),
+[MySQL client](https://dev.mysql.com/doc/refman/8.0/en/mysql.html),
+[MariaDB GRANT](https://mariadb.com/docs/server/reference/sql-statements/account-management-sql-statements/grant)
+and [MariaDB client](https://mariadb.com/docs/server/clients-and-utilities/mariadb-client/mariadb-command-line-client)
+documentation.
 
 ## Local validation performed
 

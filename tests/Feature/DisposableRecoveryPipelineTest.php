@@ -21,18 +21,20 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\Process;
 use Tests\Concerns\BackupFileEnvironment;
 use Tests\Concerns\UsesIsolatedDatabase;
+use Tests\Concerns\UsesNativeRecoveryClient;
 use Tests\TestCase;
 
 class DisposableRecoveryPipelineTest extends TestCase
 {
     use BackupFileEnvironment;
     use UsesIsolatedDatabase;
+    use UsesNativeRecoveryClient;
 
     private PDO $sourceConnection;
 
     private string $source;
 
-    private array $settings = ['host' => '127.0.0.1', 'port' => 33316, 'username' => 'root', 'password' => ''];
+    private array $settings;
 
     private ?RecoveryWorkspace $recoveryWorkspace = null;
 
@@ -41,7 +43,8 @@ class DisposableRecoveryPipelineTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->assertSame(33316, (int) DB::connection()->getConfig('port'));
+        $this->settings = $this->recoveryDatabaseSettings();
+        $this->assertSame($this->recoveryPort(), (int) DB::connection()->getConfig('port'));
         $this->setUpBackupFiles();
         Http::preventStrayRequests();
         config(['backup-restore.restore.root' => $this->backupTestRoot.'/recovery']);
@@ -97,9 +100,9 @@ class DisposableRecoveryPipelineTest extends TestCase
         $attempt = (string) Str::uuid();
         $workspace = BackupWorkspace::forLease(new BackupLease($run, bin2hex(random_bytes(32)), 1));
         $dump = $workspace->file('synthetic.sql');
-        $process = new Process(['C:/xampp/mysql/bin/mysqldump.exe', '--no-defaults', '--protocol=tcp', '--host=127.0.0.1', '--port=33316', '--user=root',
-            '--single-transaction', '--skip-lock-tables', '--hex-blob', '--skip-triggers', '--routines=false', '--events=false', '--result-file='.$dump, $this->source]);
-        $process->setTimeout(30)->mustRun();
+        $dumpContents = $this->recoveryDump($this->backupTestRoot, $this->source,
+            ['--single-transaction', '--skip-lock-tables', '--hex-blob', '--skip-triggers', '--routines=false', '--events=false']);
+        file_put_contents($dump, $dumpContents);
         file_put_contents(storage_path('framework/testing/phase6b/synthetic-dump.sql'), file_get_contents($dump));
         $tables = ['branches', 'brands', 'product_images', 'sales_invoices', 'stock_movements', 'synthetic_ledger_entries'];
         $before = $this->rows($this->sourceConnection, $tables);
@@ -132,7 +135,7 @@ class DisposableRecoveryPipelineTest extends TestCase
         $kit = ['endpoint' => 'https://'.str_repeat('a', 32).'.r2.cloudflarestorage.com', 'bucket' => 'synthetic-only', 'prefix' => 'synthetic-namespace',
             'operation' => $operation, 'target' => 'fh_recovery_'.$operation, 'root' => config('backup-restore.restore.root'),
             'key_id' => 'v1', 'key_file' => $this->backupKeyPath, 'release_id' => config('backup-restore.release_id'),
-            'client_binary' => 'C:/xampp/mysql/bin/mysql.exe', 'database' => $this->settings];
+            'client_binary' => $this->recoveryClientBinary($this->backupTestRoot), 'database' => $this->settings];
         $descriptor = ['endpoint' => $kit['endpoint'], 'bucket' => $kit['bucket'], 'prefix' => $kit['prefix'], 'object_key' => $object, 'identity' => $identity];
         if ($mode === 'wrong_key') {
             file_put_contents($this->backupKeyPath, base64_encode(random_bytes(32)));
@@ -204,9 +207,8 @@ class DisposableRecoveryPipelineTest extends TestCase
         $database = DB::connection()->getDatabaseName();
         $this->assertStringStartsWith('codex_public_ids_test_', $database);
         $source = $this->backupTestRoot.'/full-disposable-schema.sql';
-        $process = new Process(['C:/xampp/mysql/bin/mysqldump.exe', '--no-defaults', '--protocol=tcp', '--host=127.0.0.1', '--port=33316', '--user=root',
-            '--no-data', '--skip-triggers', '--routines=false', '--events=false', '--result-file='.$source, $database]);
-        $process->setTimeout(30)->mustRun();
+        file_put_contents($source, $this->recoveryDump($this->backupTestRoot, $database,
+            ['--no-data', '--skip-triggers', '--routines=false', '--events=false']));
         $expected = DB::connection()->getSchemaBuilder()->getTableListing($database, false);
         try {
             $counts = app(RecoverySql::class)->prepare($source, $this->backupTestRoot.'/validated-schema.sql', static fn () => null);
