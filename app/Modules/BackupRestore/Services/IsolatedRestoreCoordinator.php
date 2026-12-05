@@ -29,7 +29,8 @@ class IsolatedRestoreCoordinator
             || ! is_int($database['port'] ?? null) || $database['port'] < 1 || $database['port'] > 65535
             || ! is_string($database['username'] ?? null) || $database['username'] === ''
             || ! is_string($database['password'] ?? null)
-            || ! is_string($client) || $client === '') {
+            || ! is_string($client) || $client === ''
+        ) {
             $reasons[] = 'restore_disabled';
         }
         if (! Schema::hasColumns('backup_restore_runs', ['request_key', 'artifact_identity', 'owner_token', 'attempts', 'heartbeat_at'])) {
@@ -40,7 +41,7 @@ class IsolatedRestoreCoordinator
         }
 
         if (app()->environment('local') && is_array($database)) {
-            $source = config('database.connections.'.config('database.default'), []);
+            $source = config('database.connections.' . config('database.default'), []);
             if (is_array($source) && (int) ($source['port'] ?? 0) === $database['port']) {
                 $reasons[] = 'restore_target_unsafe';
             }
@@ -97,7 +98,7 @@ class IsolatedRestoreCoordinator
 
         return DB::transaction(function () use ($actor, $backupUuid, $requestUuid): BackupRestoreRun {
             DB::table('modules')->where('code', 'backup_restore')->lockForUpdate()->firstOrFail();
-            $key = hash('sha256', $actor->getKey().':'.$requestUuid);
+            $key = hash('sha256', $actor->getKey() . ':' . $requestUuid);
             $existing = BackupRestoreRun::query()->where('request_key', $key)->first();
             if ($existing) {
                 if ($existing->backupRun->uuid !== $backupUuid) {
@@ -109,19 +110,37 @@ class IsolatedRestoreCoordinator
             $lease = BackupOperationLease::query()->lockForUpdate()->find('global');
             app(BackupLeaseManager::class)->assertCompatibleOperation($lease);
             if (($lease && $lease->expires_at->isFuture()) || BackupRun::query()->whereIn('status', ['queued', 'capturing', 'encrypting', 'uploading', 'verifying'])->exists()
-                || BackupRestoreRun::query()->whereIn('status', ['requested', 'verifying', 'restoring'])->exists()) {
+                || BackupRestoreRun::query()->whereIn('status', ['requested', 'verifying', 'restoring'])->exists()
+            ) {
                 throw new BackupFailure('restore_busy');
             }
             $backup = BackupRun::query()->where('uuid', $backupUuid)->lockForUpdate()->firstOrFail();
             $artifact = RecoveryArtifact::fromRun($backup);
             $uuid = (string) Str::uuid();
             $owner = bin2hex(random_bytes(32));
-            $run = BackupRestoreRun::query()->create(['uuid' => $uuid, 'backup_run_id' => $backup->id, 'mode' => 'verify_only', 'status' => 'requested',
-                'requested_by' => $actor->id, 'request_key' => $key, 'owner_token' => $owner, 'artifact_checksum' => $backup->ciphertext_checksum,
-                'artifact_identity' => $artifact->identity, 'target_identifier' => 'fh_recovery_'.str_replace('-', '', $uuid), 'attempts' => 0, 'heartbeat_at' => now()]);
+            $run = BackupRestoreRun::query()->create([
+                'uuid' => $uuid,
+                'backup_run_id' => $backup->id,
+                'mode' => 'verify_only',
+                'status' => 'requested',
+                'requested_by' => $actor->id,
+                'request_key' => $key,
+                'owner_token' => $owner,
+                'artifact_checksum' => $backup->ciphertext_checksum,
+                'artifact_identity' => $artifact->identity,
+                'target_identifier' => 'fh_recovery_' . str_replace('-', '', $uuid),
+                'attempts' => 0,
+                'heartbeat_at' => now()
+            ]);
             $lease ??= new BackupOperationLease(['scope' => 'global']);
-            $lease->fill(['operation_uuid' => $uuid, 'operation_type' => 'verification', 'owner_token' => $owner,
-                'fencing_number' => ($lease->fencing_number ?? 0) + 1, 'heartbeat_at' => now(), 'expires_at' => now()->addSeconds((int) config('backup-restore.restore.timeout') + 60)])->save();
+            $lease->fill([
+                'operation_uuid' => $uuid,
+                'operation_type' => 'verification',
+                'owner_token' => $owner,
+                'fencing_number' => ($lease->fencing_number ?? 0) + 1,
+                'heartbeat_at' => now(),
+                'expires_at' => now()->addSeconds((int) config('backup-restore.restore.timeout') + 60)
+            ])->save();
             $this->audit($run, 'backups.restore_requested');
             DB::afterCommit(function () use ($uuid): void {
                 try {
@@ -165,14 +184,28 @@ class IsolatedRestoreCoordinator
             $this->assertWorkerReady();
             $this->heartbeat($run);
             $artifact = RecoveryArtifact::fromRun($run->backupRun);
-            if ($artifact->identity !== $run->artifact_identity) {
+
+            $expectedIdentity = $artifact->identity;
+            $storedIdentity = $run->artifact_identity;
+
+            ksort($expectedIdentity);
+            ksort($storedIdentity);
+
+            if ($expectedIdentity !== $storedIdentity) {
                 throw new BackupFailure('restore_identity_mismatch');
             }
             $workspace = RecoveryWorkspace::create(str_replace('-', '', $uuid), $run->owner_token);
-            $result = app(RecoveryEngine::class)->restore($artifact, $workspace, $run->target_identifier, $run->owner_token, config('backup-restore.restore.database'),
-                fn (string $path, \Closure $tick) => app(BackupTransport::class)->download($run->backupRun, $path, $tick), fn () => $this->heartbeat($run),
-                fn (array $facts) => BackupRestoreRun::query()->whereKey($run->id)->where('status', 'verifying')->update(['verification_findings' => json_encode($facts, JSON_THROW_ON_ERROR)]),
-                productionHostedApproval: app()->environment('production'));
+            $result = app(RecoveryEngine::class)->restore(
+                $artifact,
+                $workspace,
+                $run->target_identifier,
+                $run->owner_token,
+                config('backup-restore.restore.database'),
+                fn(string $path, \Closure $tick) => app(BackupTransport::class)->download($run->backupRun, $path, $tick),
+                fn() => $this->heartbeat($run),
+                fn(array $facts) => BackupRestoreRun::query()->whereKey($run->id)->where('status', 'verifying')->update(['verification_findings' => json_encode($facts, JSON_THROW_ON_ERROR)]),
+                productionHostedApproval: app()->environment('production')
+            );
             app(RecoveryDatabase::class)->cleanup(config('backup-restore.restore.database'), $run->target_identifier, $workspace, $run->owner_token);
             $workspace->cleanup();
             DB::transaction(function () use ($run, $result): void {
@@ -219,8 +252,10 @@ class IsolatedRestoreCoordinator
     private function heartbeat(BackupRestoreRun $run): void
     {
         $this->authorizeRequester($run);
-        if (config('backup-restore.restore.enabled') !== true || ! BackupRestoreRun::query()->whereKey($run->id)->where('mode', 'verify_only')->where('status', 'verifying')->exists()
-            || ! BackupOperationLease::query()->where('scope', 'global')->where('operation_uuid', $run->uuid)->where('owner_token', $run->owner_token)->where('operation_type', 'verification')->where('expires_at', '>', now())->exists()) {
+        if (
+            config('backup-restore.restore.enabled') !== true || ! BackupRestoreRun::query()->whereKey($run->id)->where('mode', 'verify_only')->where('status', 'verifying')->exists()
+            || ! BackupOperationLease::query()->where('scope', 'global')->where('operation_uuid', $run->uuid)->where('owner_token', $run->owner_token)->where('operation_type', 'verification')->where('expires_at', '>', now())->exists()
+        ) {
             throw new BackupFailure('restore_interrupted');
         }
         if ($run->heartbeat_at === null || $run->heartbeat_at->lt(now()->subSeconds(5))) {
@@ -268,7 +303,7 @@ class IsolatedRestoreCoordinator
         if (! is_string($connection) || $connection === '') {
             return false;
         }
-        $settings = config('queue.connections.'.$connection);
+        $settings = config('queue.connections.' . $connection);
 
         return is_array($settings)
             && in_array($settings['driver'] ?? null, ['database', 'redis', 'sqs', 'beanstalkd'], true);
@@ -276,7 +311,11 @@ class IsolatedRestoreCoordinator
 
     private function audit(BackupRestoreRun $run, string $event): void
     {
-        app(AuditLogger::class)->record($event, metadata: ['restore_uuid' => $run->uuid, 'status' => $run->status,
-            'failure_code' => in_array($run->failure_code, BackupFailure::CODES, true) ? $run->failure_code : null, 'scope' => 'isolated'], actor: User::query()->find($run->requested_by));
+        app(AuditLogger::class)->record($event, metadata: [
+            'restore_uuid' => $run->uuid,
+            'status' => $run->status,
+            'failure_code' => in_array($run->failure_code, BackupFailure::CODES, true) ? $run->failure_code : null,
+            'scope' => 'isolated'
+        ], actor: User::query()->find($run->requested_by));
     }
 }
