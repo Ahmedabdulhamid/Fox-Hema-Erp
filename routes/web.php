@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\DownloadBackupArchiveController;
+use App\Http\Controllers\DownloadRecoveryPackageController;
 use App\Http\Controllers\LocaleController;
 use App\Http\Controllers\MasterDataDownloadController;
 use App\Http\Controllers\MasterDataRetryController;
@@ -42,6 +43,8 @@ Route::get('/purchasing/purchase-orders/excel/{kind}/{uuid?}', PurchaseOrderExce
 
 Route::get('/backups/{uuid}/download', DownloadBackupArchiveController::class)
     ->middleware(['auth', EnforceAccountSecurity::class])->whereUuid('uuid')->name('backups.download');
+Route::get('/backups/{uuid}/recovery-package', DownloadRecoveryPackageController::class)
+    ->middleware(['auth', EnforceAccountSecurity::class])->whereUuid('uuid')->name('backups.recovery-package');
 
 Route::get('/admin/pos-terminal/sw.js', [PosOfflineShellController::class, 'worker'])
     ->middleware(['auth', EnforceAccountSecurity::class])->name('pos.offline.worker');

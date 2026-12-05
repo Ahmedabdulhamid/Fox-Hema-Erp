@@ -9,9 +9,18 @@ use App\Modules\BackupRestore\Services\BackupLease;
 use App\Modules\BackupRestore\Services\BackupWorkspace;
 use App\Modules\BackupRestore\Services\PrivateFiles;
 use App\Modules\BackupRestore\Services\RecoveryDatabase;
+use App\Modules\BackupRestore\Services\RecoveryPackageDownload;
+use App\Modules\BackupRestore\Services\RecoveryPackageVerifier;
+use App\Modules\BackupRestore\Services\RecoveryResultAuthenticator;
 use App\Modules\BackupRestore\Services\RecoverySql;
 use App\Modules\BackupRestore\Services\RecoveryWorkspace;
+use App\Modules\BackupRestore\Services\R2Storage;
 use App\Modules\BackupRestore\Services\RestoreVerifier;
+use App\Modules\BackupRestore\Models\BackupDestination;
+use App\Modules\BackupRestore\Models\BackupRun;
+use App\Modules\AccessManagement\Models\Module;
+use App\Modules\AccessManagement\Models\User;
+use App\Modules\AccessManagement\Services\ModuleRegistry;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -22,6 +31,8 @@ use Symfony\Component\Process\Process;
 use Tests\Concerns\BackupFileEnvironment;
 use Tests\Concerns\UsesIsolatedDatabase;
 use Tests\Concerns\UsesNativeRecoveryClient;
+use Tests\Support\BackupS3Fake;
+use Tests\Support\FakeBackupR2Storage;
 use Tests\TestCase;
 
 class DisposableRecoveryPipelineTest extends TestCase
@@ -39,6 +50,8 @@ class DisposableRecoveryPipelineTest extends TestCase
     private ?RecoveryWorkspace $recoveryWorkspace = null;
 
     private ?string $recoveryOwner = null;
+
+    private ?string $fakeDiskRoot = null;
 
     protected function setUp(): void
     {
@@ -85,11 +98,297 @@ class DisposableRecoveryPipelineTest extends TestCase
                 $this->assertStringStartsWith('codex_public_ids_test_pipeline_', $this->source);
                 $this->sourceConnection->exec('DROP DATABASE '.$this->source);
             }
+            if ($this->fakeDiskRoot !== null) {
+                $this->removeBackupTestDirectory($this->fakeDiskRoot);
+            }
             if (isset($this->backupTestRoot)) {
                 $this->removeBackupTestDirectory($this->backupTestRoot);
             }
         } finally {
             parent::tearDown();
+        }
+    }
+
+    public function test_signed_recovery_package_runs_the_replacement_wizard_end_to_end(): void
+    {
+        $this->assertSame(33317, (int) DB::connection()->getConfig('port'));
+        $serverVersion = (string) $this->sourceConnection->query('SELECT VERSION()')->fetchColumn();
+        $this->assertStringStartsWith('8.0.46', $serverVersion);
+        $nativeClient = getenv('RECOVERY_TEST_MYSQL_CLIENT');
+        $nativeDump = getenv('RECOVERY_TEST_MYSQLDUMP');
+        $this->assertIsString($nativeClient);
+        $this->assertNotSame('', $nativeClient);
+        $this->assertIsString($nativeDump);
+        $this->assertNotSame('', $nativeDump);
+        $this->assertFileExists($nativeClient);
+        $this->assertFileExists($nativeDump);
+
+        $container = getenv('RECOVERY_TEST_MYSQL_CONTAINER');
+        putenv('RECOVERY_TEST_MYSQL_CONTAINER=');
+        try {
+            app(ModuleRegistry::class)->register();
+            Module::query()->where('code', 'backup_restore')->update(['is_active' => true]);
+            setPermissionsTeamId(null);
+            $actor = $this->provisionTestSuperAdmin();
+            $actor->forceFill(['must_change_password' => false])->save();
+
+            $objectDisk = Storage::fake('backup-engine-r2-'.bin2hex(random_bytes(8)));
+            $this->fakeDiskRoot = $objectDisk->path('');
+            $objectStore = new BackupS3Fake($objectDisk);
+            app()->instance(R2Storage::class, new FakeBackupR2Storage($objectStore));
+
+            $runUuid = (string) Str::uuid();
+            $attemptUuid = (string) Str::uuid();
+            $workspace = BackupWorkspace::forLease(new BackupLease($runUuid, bin2hex(random_bytes(32)), 1));
+            $dumpPath = $workspace->file('synthetic.sql');
+            file_put_contents($dumpPath, $this->recoveryDump($this->backupTestRoot, $this->source, [
+                '--single-transaction',
+                '--skip-lock-tables',
+                '--hex-blob',
+                '--skip-triggers',
+                '--routines=false',
+                '--events=false',
+            ]));
+
+            $tables = ['branches', 'brands', 'product_images', 'sales_invoices', 'stock_movements', 'synthetic_ledger_entries'];
+            $before = $this->rows($this->sourceConnection, $tables);
+            $mediaContents = [
+                'files/public/brand.png' => 'e2e-synthetic-brand',
+                'files/public/products/shirt.png' => 'e2e-synthetic-shirt',
+                'files/private/master-data/exports/12345678-1234-4234-8234-123456789abc.xlsx' => "id,value\n1,synthetic\n",
+            ];
+            $files = [[
+                'path' => 'database/database.sql',
+                'source' => $dumpPath,
+                'size' => filesize($dumpPath),
+                'sha256' => hash_file('sha256', $dumpPath),
+                'mtime' => 1,
+                'mode' => 0600,
+            ]];
+            foreach ($mediaContents as $path => $contents) {
+                $sourcePath = $workspace->file(str_replace('/', '-', $path));
+                file_put_contents($sourcePath, $contents);
+                $files[] = [
+                    'path' => $path,
+                    'source' => $sourcePath,
+                    'size' => filesize($sourcePath),
+                    'sha256' => hash_file('sha256', $sourcePath),
+                    'mtime' => 1,
+                    'mode' => 0600,
+                ];
+            }
+
+            $schemaChecksum = app(RestoreVerifier::class)->schemaChecksum($this->sourceConnection);
+            $archive = app(BackupArchive::class)->build($workspace, $files, [
+                'run_uuid' => $runUuid,
+                'attempt_uuid' => $attemptUuid,
+                'fence' => 1,
+                'release_id' => config('backup-restore.release_id'),
+                'composer_lock_checksum' => hash_file('sha256', base_path('composer.lock')),
+                'consistency_mode' => 'online_transactional',
+                'database' => ['database' => $this->source, 'schema_checksum' => $schemaChecksum, 'migrations' => []],
+            ], static fn () => null);
+            $encryptedPath = $workspace->file('synthetic.fhbk');
+            app(BackupEncryption::class)->encrypt($archive['path'], $encryptedPath, 'v1', [
+                'run_uuid' => $runUuid,
+                'attempt_uuid' => $attemptUuid,
+                'fence' => 1,
+                'manifest_checksum' => $archive['manifest_checksum'],
+            ], static fn () => null);
+            $encryptedChecksum = hash_file('sha256', $encryptedPath);
+
+            $destination = BackupDestination::factory()->create([
+                'name' => 'Synthetic recovery package destination',
+                'endpoint' => 'https://'.str_repeat('a', 32).'.r2.cloudflarestorage.com',
+                'bucket' => 'synthetic-only',
+                'prefix' => 'synthetic-namespace',
+                'status' => 'active',
+            ])->fresh();
+            $objectKey = 'runs/'.$runUuid.'/attempt-'.$attemptUuid.'.fhbk';
+            $run = BackupRun::factory()->create([
+                'uuid' => $runUuid,
+                'destination_id' => $destination->id,
+                'status' => 'available',
+                'verification_status' => 'checksum_verified',
+                'verified_at' => now(),
+                'completed_at' => now(),
+                'archive_format' => 'fhbk-v1/fhar-v1',
+                'encryption_key_id' => 'v1',
+                'application_version' => config('backup-restore.release_id'),
+                'schema_checksum' => $schemaChecksum,
+                'manifest_checksum' => $archive['manifest_checksum'],
+                'ciphertext_checksum' => $encryptedChecksum,
+                'size_bytes' => filesize($encryptedPath),
+                'file_count' => count($files),
+                'object_key' => $objectKey,
+                'destination_snapshot' => [
+                    'endpoint' => $destination->endpoint,
+                    'bucket' => $destination->bucket,
+                    'prefix' => $destination->prefix,
+                    'configuration_version' => $destination->configuration_version,
+                    'attempt_uuid' => $attemptUuid,
+                    'fence' => 1,
+                    'database_name' => $this->source,
+                ],
+            ]);
+            $objectDisk->put($destination->prefix.'/'.$objectKey, file_get_contents($encryptedPath));
+
+            $packageKeyPair = sodium_crypto_sign_keypair();
+            $packagePrivateKey = sodium_crypto_sign_secretkey($packageKeyPair);
+            $packagePublicKey = sodium_crypto_sign_publickey($packageKeyPair);
+            sodium_memzero($packageKeyPair);
+            $packagePrivatePath = $this->backupTestRoot.'/keys/package-signing.key';
+            $packagePublicPath = $this->backupTestRoot.'/keys/package-signing.pub';
+            $this->writeFixtureFile($packagePrivatePath, $packagePrivateKey);
+            sodium_memzero($packagePrivateKey);
+            $this->writeFixtureFile($packagePublicPath, $packagePublicKey);
+            config([
+                'backup-restore.package_signing.key_id' => 'e2e-package-key',
+                'backup-restore.package_signing.private_key_file' => $packagePrivatePath,
+                'backup-restore.package_signing.public_key' => base64_encode($packagePublicKey),
+            ]);
+
+            $resultKeyPair = sodium_crypto_sign_keypair();
+            $resultPrivateKey = sodium_crypto_sign_secretkey($resultKeyPair);
+            $resultPublicKey = sodium_crypto_sign_publickey($resultKeyPair);
+            sodium_memzero($resultKeyPair);
+            $resultKeyRoot = sys_get_temp_dir().DIRECTORY_SEPARATOR.'fh-result-test-'.bin2hex(random_bytes(16));
+            app(PrivateFiles::class)->directory($resultKeyRoot);
+            $resultPrivatePath = $resultKeyRoot.'/recovery-result.key';
+            $resultPublicPath = $resultKeyRoot.'/recovery-result.pub';
+            $this->writeFixtureFile($resultPrivatePath, $resultPrivateKey);
+            sodium_memzero($resultPrivateKey);
+            $this->writeFixtureFile($resultPublicPath, $resultPublicKey);
+
+            ob_start();
+            app(RecoveryPackageDownload::class)->response($actor, $run->uuid)->sendContent();
+            $packageBytes = ob_get_clean();
+            $this->assertIsString($packageBytes);
+            $packagePath = $this->backupTestRoot.'/recovery-package.tar';
+            $this->writeFixtureFile($packagePath, $packageBytes);
+            $this->assertSame(['HeadObject', 'GetObject'], $objectStore->commands);
+            $this->assertSame($encryptedChecksum, hash_file('sha256', $encryptedPath));
+
+            $verifiedPackage = app(RecoveryPackageVerifier::class)->preflight($packagePath);
+            $this->assertSame($runUuid, $verifiedPackage['descriptor']['identity']['run_uuid']);
+            $this->assertSame($encryptedChecksum, $verifiedPackage['descriptor']['identity']['ciphertext_checksum']);
+            $this->assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $verifiedPackage['package_manifest_sha256']);
+
+            $operation = bin2hex(random_bytes(16));
+            $target = 'fh_recovery_'.$operation;
+            $exists = $this->sourceConnection->prepare('SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?');
+            $exists->execute([$target]);
+            $this->assertSame(0, (int) $exists->fetchColumn(), 'The unique recovery database must not already exist.');
+
+            $kit = [
+                'endpoint' => $destination->endpoint,
+                'bucket' => $destination->bucket,
+                'prefix' => $destination->prefix,
+                'operation' => $operation,
+                'target' => $target,
+                'root' => config('backup-restore.restore.root'),
+                'key_id' => 'v1',
+                'key_file' => $this->backupKeyPath,
+                'release_id' => config('backup-restore.release_id'),
+                'client_binary' => $nativeClient,
+                'database' => $this->settings,
+            ];
+            $kitPath = $this->backupTestRoot.'/recovery-kit.json';
+            $this->writeFixtureFile($kitPath, json_encode($kit, JSON_THROW_ON_ERROR));
+
+            $publicParent = $this->backupTestRoot.'/replacement-public-parent';
+            $publicDestination = $publicParent.'/public-media';
+            $privateParent = $this->backupTestRoot.'/replacement-private-parent';
+            $privateDestination = $privateParent.'/private-media';
+            foreach ([$publicParent, $publicDestination, $privateParent, $privateDestination] as $directory) {
+                mkdir($directory, 0700);
+                app(PrivateFiles::class)->directory($directory);
+            }
+
+            $input = implode(PHP_EOL, [
+                $packagePath,
+                $kitPath,
+                $packagePublicPath,
+                'e2e-package-key',
+                $resultPrivatePath,
+                $resultPublicPath,
+                'e2e-result-key',
+                $publicParent,
+                $publicDestination,
+                $privateParent,
+                $privateDestination,
+                'REPLACE',
+                'FINALIZE',
+                '',
+            ]);
+            $process = new Process(
+                [PHP_BINARY, base_path('app/Modules/BackupRestore/Console/recovery-wizard.php')],
+                base_path(),
+                [
+                    'APP_ENV' => 'testing',
+                    'DB_CONNECTION' => 'unavailable_original_database',
+                    'DB_HOST' => '127.0.0.1',
+                    'DB_PORT' => '1',
+                    'DB_DATABASE' => 'unavailable_original_database',
+                ],
+            );
+            $process->setInput($input);
+            $process->setTimeout(300)->run();
+            $this->assertSame(0, $process->getExitCode(), $process->getErrorOutput().PHP_EOL.$process->getOutput());
+            $this->assertStringContainsString('Package authentication passed.', $process->getOutput());
+            $this->assertStringContainsString('Isolated recovery verified', $process->getOutput());
+            $this->assertStringContainsString('Media finalization completed', $process->getOutput());
+
+            $operationPath = $kit['root'].'/'.$operation;
+            $ownerPath = $operationPath.'/owner.json';
+            $this->assertFileExists($ownerPath);
+            $owner = json_decode(file_get_contents($ownerPath), true, flags: JSON_THROW_ON_ERROR)['owner'];
+            $this->recoveryOwner = $owner;
+            $this->recoveryWorkspace = new RecoveryWorkspace(new BackupWorkspace($operationPath), $operation, $owner);
+
+            $resultPath = $operationPath.'/recovery-result.json';
+            $signaturePath = $operationPath.'/recovery-result.sig';
+            $readyPath = $operationPath.'/recovery-result.ready';
+            $resultBytes = file_get_contents($resultPath);
+            $signature = file_get_contents($signaturePath);
+            $ready = json_decode(file_get_contents($readyPath), true, flags: JSON_THROW_ON_ERROR);
+            app(RecoveryResultAuthenticator::class)->verify($resultBytes, $signature, $resultPublicPath);
+            $this->assertSame(hash('sha256', $resultBytes), $ready['result_sha256']);
+            $this->assertSame(hash('sha256', $signature), $ready['signature_sha256']);
+            $recoveryResult = json_decode($resultBytes, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame($operation, $recoveryResult['recovery_operation_id']);
+            $this->assertSame($runUuid, $recoveryResult['backup']['identity']['run_uuid']);
+            $this->assertSame($verifiedPackage['package_manifest_sha256'], $recoveryResult['backup']['package_manifest_sha256']);
+            $this->assertTrue($recoveryResult['database_verification']['verified']);
+            $this->assertTrue($recoveryResult['media_verification']['verified']);
+            $this->assertFalse($recoveryResult['disaster_recovery_ready']);
+
+            $this->sourceConnection->exec('USE '.$target);
+            $this->assertSame($before, $this->rows($this->sourceConnection, $tables));
+            $this->assertSame($schemaChecksum, app(RestoreVerifier::class)->schemaChecksum($this->sourceConnection));
+            $this->assertSame($files[1]['sha256'], hash_file('sha256', $publicDestination.'/brand.png'));
+            $this->assertSame($files[2]['sha256'], hash_file('sha256', $publicDestination.'/products/shirt.png'));
+            $this->assertSame($files[3]['sha256'], hash_file('sha256', $privateDestination.'/master-data/exports/12345678-1234-4234-8234-123456789abc.xlsx'));
+        } finally {
+            if (isset($resultKeyRoot)) {
+                foreach (['recovery-result.key', 'recovery-result.pub'] as $keyFile) {
+                    if (is_file($resultKeyRoot.'/'.$keyFile)) {
+                        unlink($resultKeyRoot.'/'.$keyFile);
+                    }
+                }
+                rmdir($resultKeyRoot);
+            }
+            $operationPath = isset($kit) ? $kit['root'].'/'.$kit['operation'] : '';
+            if ($operationPath !== '' && is_file($operationPath.'/owner.json')) {
+                $owner = json_decode(file_get_contents($operationPath.'/owner.json'), true, flags: JSON_THROW_ON_ERROR)['owner'];
+                $this->recoveryOwner = $owner;
+                $this->recoveryWorkspace = new RecoveryWorkspace(new BackupWorkspace($operationPath), $kit['operation'], $owner);
+            }
+            if ($container === false) {
+                putenv('RECOVERY_TEST_MYSQL_CONTAINER');
+            } else {
+                putenv('RECOVERY_TEST_MYSQL_CONTAINER='.$container);
+            }
         }
     }
 
@@ -240,5 +539,12 @@ class DisposableRecoveryPipelineTest extends TestCase
         }
 
         return $result;
+    }
+
+    private function writeFixtureFile(string $path, string $contents): void
+    {
+        $stream = app(PrivateFiles::class)->create($path);
+        PrivateFiles::write($stream, $contents);
+        fclose($stream);
     }
 }

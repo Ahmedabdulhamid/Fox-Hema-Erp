@@ -4,12 +4,12 @@
         dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}"
         @if ($this->hasActiveVerification) wire:poll.15s.visible @endif
     >
-        <p class="text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.page_subtitles.restore_center') }}</p>
+        <p class="text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.verify_backup_help') }}</p>
 
         <x-filament::section>
             <div class="flex items-start gap-3">
                 <x-filament::icon icon="heroicon-o-shield-exclamation" class="mt-0.5 h-5 w-5 shrink-0 text-warning-500" />
-                <p class="text-sm">{{ __('backup_restore.restore_safety_notice') }}</p>
+                <p class="text-sm">{{ __('backup_restore.verification_no_live_changes') }} {{ __('backup_restore.restore_safety_notice') }}</p>
             </div>
             @if (! $this->enabled)
                 <p role="status" class="mt-3 rounded-lg bg-gray-50 px-4 py-3 text-sm text-gray-600 dark:bg-gray-800 dark:text-gray-300">
@@ -39,7 +39,7 @@
                 </x-filament::input.wrapper>
                 <div class="flex justify-end">
                     <x-filament::button type="submit" :disabled="! $this->enabled || ! $this->selectedBackup" wire:loading.attr="disabled">
-                        {{ __('backup_restore.recovery.request') }}
+                        {{ __('backup_restore.verify_backup') }}
                     </x-filament::button>
                 </div>
             </form>
@@ -63,12 +63,12 @@
                             <dd class="mt-1 font-medium">{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->fileSize($this->selectedBackup->size_bytes) }}</dd>
                         </div>
                         <div>
-                            <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.file_count') }}</dt>
-                            <dd class="mt-1 font-medium">{{ $this->selectedBackup->file_count === null ? '—' : number_format($this->selectedBackup->file_count) }}</dd>
-                        </div>
-                        <div>
                             <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.archive_integrity') }}</dt>
                             <dd class="mt-1">{{ __('backup_restore.recovery.verified') }}</dd>
+                        </div>
+                        <div>
+                            <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.isolated_recovery') }}</dt>
+                            <dd class="mt-1">{{ __('backup_restore.recovery.verification_not_yet_run') }}</dd>
                         </div>
                     </dl>
                 </div>

@@ -12,6 +12,33 @@ class BackupDownload
 {
     public function response(User $actor, string $uuid): StreamedResponse
     {
+        [$run, $stream] = $this->verifiedArtifact($actor, $uuid);
+
+        return response()->streamDownload(static function () use ($stream): void {
+            $previous = ignore_user_abort(true);
+            try {
+                while (! feof($stream) && ! connection_aborted()) {
+                    $bytes = fread($stream, 1024 * 1024);
+                    if ($bytes === false) {
+                        throw new BackupFailure('readback_failed');
+                    }
+                    echo $bytes;
+                }
+            } finally {
+                fclose($stream);
+                ignore_user_abort((bool) $previous);
+            }
+        }, 'fox-hema-backup-'.$run->uuid.'.fhbk', [
+            'Content-Type' => 'application/octet-stream',
+            'Content-Length' => (string) $run->size_bytes,
+            'Cache-Control' => 'private, no-store, max-age=0',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    /** @return array{BackupRun, resource} */
+    public function verifiedArtifact(User $actor, string $uuid): array
+    {
         app(BackupAccess::class)->authorize($actor, BackupPermissions::DOWNLOAD);
         $run = BackupRun::query()->where('uuid', $uuid)->firstOrFail();
         $this->assertAvailable($run);
@@ -36,26 +63,7 @@ class BackupDownload
             abort_unless($current->getRawOriginal() === $identity, 409, __('backup_restore.download_unavailable'));
             app(BackupAccess::class)->authorize($actor, BackupPermissions::DOWNLOAD);
 
-            return response()->streamDownload(static function () use ($stream): void {
-                $previous = ignore_user_abort(true);
-                try {
-                    while (! feof($stream) && ! connection_aborted()) {
-                        $bytes = fread($stream, 1024 * 1024);
-                        if ($bytes === false) {
-                            throw new BackupFailure('readback_failed');
-                        }
-                        echo $bytes;
-                    }
-                } finally {
-                    fclose($stream);
-                    ignore_user_abort((bool) $previous);
-                }
-            }, 'fox-hema-backup-'.$run->uuid.'.fhbk', [
-                'Content-Type' => 'application/octet-stream',
-                'Content-Length' => (string) $run->size_bytes,
-                'Cache-Control' => 'private, no-store, max-age=0',
-                'X-Content-Type-Options' => 'nosniff',
-            ]);
+            return [$run, $stream];
         } catch (Throwable $failure) {
             if (is_resource($stream)) {
                 fclose($stream);

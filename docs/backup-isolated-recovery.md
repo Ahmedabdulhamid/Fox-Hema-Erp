@@ -101,15 +101,17 @@ Cleanup also takes the recovery-root lock and refuses while an importer account 
 
 ## Off-server recovery kit
 
-Keep outside the repository, application database and archives:
+Keep outside the repository, application database and archives, and preserve independently:
 
-- Independent 32-byte Sodium key (base64 file), exact key identifier and private file permissions.
+- Independent 32-byte Sodium backup-encryption key (base64 file), exact key identifier and private
+  file permissions.
+- Trusted signing public key and key identifier, preserved independently as described below.
 - Read-only R2 credentials restricted to the approved bucket/prefix.
 - Trusted artifact descriptor retained before loss of the original database.
-- Matching application release, composer.lock/dependencies, PHP/Sodium and the exact native MySQL
-  8.0.46 or MariaDB 10.4.32 client/server pair.
-- Original APP_KEY and other independent application secrets required to use encrypted ERP values.
-  APP_KEY cannot substitute for the independent backup encryption key.
+- Matching application release and exact matching `composer.lock`/dependencies, PHP/Sodium and
+  compatible database/client versions (the verified native MySQL 8.0.46 or MariaDB 10.4.32 pair).
+- Original `APP_KEY` and other independent application secrets required to use encrypted ERP
+  values. `APP_KEY` cannot substitute for the independent backup encryption key.
 - Private recovery root, approved new operation/target, local provisioning credentials and resources.
 
 Kit JSON fields: endpoint, bucket, prefix, access_key_id, secret_access_key, operation, target,
@@ -134,10 +136,87 @@ tables or the original database. It performs no uploads/deletions and has no pro
 Its result always leaves production readiness false. The --help option performs no recovery.
 An explicitly supplied APP_ENV other than local/testing is rejected before recovery inputs are read.
 
+## Offline recovery from a signed package (Phase 2)
+
+Use the package command only after separately preserving and preparing:
+
+- The private recovery kit and independent backup-encryption key, application secrets (including
+  `APP_KEY` where required), and local isolated-database provisioning credentials.
+- The exact matching application release and `composer.lock`/dependencies, plus compatible PHP,
+  database server and native database client versions.
+- The trusted Ed25519 public key and key identifier, obtained independently of the package.
+  Supply `BACKUP_PACKAGE_SIGNING_PUBLIC_KEY` (base64) and
+  `BACKUP_PACKAGE_SIGNING_KEY_ID` through the process environment or trusted configuration; this
+  standalone entry point does not load `.env` and does not need the signing private key.
+  After key rotation, retrieve the retained historical public key and its matching key ID from
+  the independent trust registry, configure that exact pair for the recovery process, and restore
+  the current pair afterward. A package's key ID is only a selector into that independently
+  maintained registry; it is not itself proof of trust.
+- The private downloaded TAR package and a separately approved isolated target.
+
+Run:
+
+    php app/Modules/BackupRestore/Console/recover.php --kit=/private/path/recovery-kit.json --package=/private/path/recovery-package.tar --approve-isolated
+
+`--package` replaces both `--descriptor` and `--artifact`; those options cannot be combined.
+The existing descriptor-based command above remains supported. Package recovery verifies the
+signature and all manifest-listed member sizes and hashes before invoking the existing local
+artifact recovery flow. It does not access R2 or the original application database. R2
+credentials are not required for local artifact recovery, but the signed descriptor's endpoint,
+bucket and prefix must still match the destination identity in the recovery kit. Temporary
+package-extraction files are removed after the attempt; the standalone recovery database and
+recovered media retain their existing quarantine lifecycle.
+
+Reserve disk space for the original package, temporary extracted ciphertext, the recovery
+workspace's artifact and decrypted/extracted SQL and media, and prepared SQL. Peak use depends on
+archive expansion and configured restore limits; see the separate
+[replacement-server recovery procedure](backup-replacement-server-recovery.md) for a conservative
+capacity estimate and the additional media staging space used during finalization.
+
+## Signed recovery packages (Phase 1)
+
+Backup History can provide a streamed, uncompressed TAR package containing `backup.fhbk`,
+`descriptor.json`, `release.json`, `RECOVERY.txt`, `manifest.json` and the detached
+`manifest.sig`. The manifest identifies each recovery member by exact size and SHA-256 hash.
+Its Ed25519 signature covers the exact manifest bytes. The application verifies the signature
+with its separately configured public key before sending the package.
+`release.json` records release metadata from the successful `BackupRun`; it does not infer a
+historical `composer.lock` checksum from the current deployment. Supply the matching release and
+`composer.lock` independently during recovery.
+
+Provision signing material out of band on a secured administration host using
+`sodium_crypto_sign_keypair()`, `sodium_crypto_sign_secretkey()` and
+`sodium_crypto_sign_publickey()`. Write only the raw secret-key bytes to the protected file and
+base64-encode the public-key bytes for deployment configuration. Never create or rotate signing
+keys during a download, and never place secret-key material in source control, logs or shell
+history:
+
+- Store the raw 64-byte Sodium secret key in a dedicated file accessible only to the application
+  service identity (owner-only permissions/ACL). Do not use the backup encryption key as a
+  signing key.
+- Configure `BACKUP_PACKAGE_SIGNING_KEY_ID`, `BACKUP_PACKAGE_SIGNING_PRIVATE_KEY_FILE` and
+  `BACKUP_PACKAGE_SIGNING_PUBLIC_KEY`. The public-key setting is the base64 encoding of the
+  32-byte public key. The application checks that it matches the private key before enabling
+  package downloads.
+- Preserve the public key and key identifier independently of the application, R2 bucket and
+  package, in the off-server recovery verifier's trusted-key record and at least one separate
+  protected backup location. A key embedded in a package is never a trust source.
+- For rotation, provision a new identifier and key pair out of band, preserve old public keys
+  for previously issued packages, then update the deployment configuration.
+
+The package intentionally contains no encryption keys, signing private key, `APP_KEY`, recovery
+kit, credentials or `.env` files. Obtain the recovery kit and encryption key separately. Verify
+the signature against the independently preserved public key before trusting the manifest, then
+check each manifest member's hash and size. Package contents support isolated recovery only and
+do not establish production disaster-recovery readiness. If signing configuration is missing or
+invalid, package downloads stay disabled; standalone encrypted `.fhbk` downloads are unaffected.
+
 Phase 6B adds optional `--artifact=<private-local-encrypted-file>` to the explicitly approved
-isolated command. This avoids remote access and requires no R2 credentials in the kit. The input
-is privately copied with size limits; descriptor, ciphertext, key, manifest, release, SQL, target
-and file checks still apply. It is not a production restore option.
+isolated command. Local artifact recovery avoids remote access and requires no R2 credentials in
+the kit, but currently still requires descriptor endpoint, bucket and prefix metadata to match the
+trusted destination identity. The input is privately copied with size limits; descriptor,
+ciphertext, key, manifest, release, SQL, target and file checks still apply. It is not a production
+restore option.
 
 ## Prerequisites for a controlled real isolated test
 

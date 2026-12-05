@@ -44,6 +44,15 @@ return [
     'key_id' => env('BACKUP_ENCRYPTION_KEY_ID', 'v1'),
     'key_files' => [env('BACKUP_ENCRYPTION_KEY_ID', 'v1') => env('BACKUP_ENCRYPTION_KEY_FILE')],
     'key_group' => env('BACKUP_ENCRYPTION_KEY_GROUP'),
+    'package_signing' => [
+        'key_id' => env('BACKUP_PACKAGE_SIGNING_KEY_ID'),
+        'private_key_file' => env('BACKUP_PACKAGE_SIGNING_PRIVATE_KEY_FILE'),
+        'public_key' => env('BACKUP_PACKAGE_SIGNING_PUBLIC_KEY'),
+    ],
+    'replacement_media' => [
+        'public_parent' => env('BACKUP_REPLACEMENT_PUBLIC_MEDIA_PARENT'),
+        'private_parent' => env('BACKUP_REPLACEMENT_PRIVATE_MEDIA_PARENT'),
+    ],
     'release_id' => env('BACKUP_RELEASE_ID'),
     'trusted_trigger_definers' => array_values(array_filter(array_map(
         static fn (string $definer): string => trim($definer),

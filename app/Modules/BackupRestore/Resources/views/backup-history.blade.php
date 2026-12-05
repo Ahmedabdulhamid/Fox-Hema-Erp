@@ -18,40 +18,57 @@
                 : ($latestVerified ? 'healthy' : 'no_verified_backup');
         @endphp
 
-        <div class="grid gap-4 md:grid-cols-3">
+        <div class="grid gap-4 md:grid-cols-2">
             <x-filament::section>
                 <p class="text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.summary.latest_success') }}</p>
                 @if ($latestVerified)
                     <p class="mt-2 font-semibold">{{ $this->displayNames[$latestVerified->uuid] ?? '—' }}</p>
                     <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.verified_at') }}: {{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->dateTime($latestVerified->verified_at) }}</p>
                     <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->fileSize($latestVerified->size_bytes) }}</p>
+                    <div class="mt-3 flex flex-wrap gap-2">
+                        <x-filament::badge color="success">{{ __('backup_restore.archive_integrity_verified') }}</x-filament::badge>
+                        <x-filament::badge :color="$this->latestSuccessfulIsolatedVerification ? 'success' : 'gray'">
+                            {{ $this->latestSuccessfulIsolatedVerification ? __('backup_restore.isolated_recovery_verified') : __('backup_restore.isolated_recovery_not_verified') }}
+                        </x-filament::badge>
+                    </div>
                 @else
                     <p class="mt-2 font-medium">{{ __('backup_restore.summary.none_verified') }}</p>
                 @endif
-            </x-filament::section>
-            <x-filament::section>
-                <p class="text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.summary.latest_failure') }}</p>
-                @if ($latestFailed)
-                    <p class="mt-2 font-semibold">{{ $this->displayNames[$latestFailed->uuid] ?? '—' }}</p>
-                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->failureMessage($latestFailed->failure_code) ?? __('backup_restore.errors.backup_failed') }}</p>
-                @else
-                    <p class="mt-2 font-medium">{{ __('backup_restore.summary.none_failed') }}</p>
-                @endif
-            </x-filament::section>
-            <x-filament::section>
-                <p class="text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.summary.health') }}</p>
-                <x-filament::badge class="mt-2" :color="$healthStatus === 'healthy' ? 'success' : ($healthStatus === 'attention' ? 'warning' : 'gray')">
-                    {{ __('backup_restore.summary.health_states.'.$healthStatus) }}
-                </x-filament::badge>
-                <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.summary.consecutive_failures') }}: {{ $this->monitoring['consecutive_failures'] }}</p>
+                <p class="mt-3 text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.verification_no_live_changes') }}</p>
             </x-filament::section>
         </div>
 
+        @if (! $this->recoveryPackageSigningAvailable && $latestVerified && $this->canDownload)
+            <p class="text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.recovery_package_disabled') }}</p>
+        @endif
+
+        <details class="rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-900">
+            <summary class="cursor-pointer px-5 py-4 font-medium">{{ __('backup_restore.advanced_details') }}</summary>
+            <div class="grid gap-4 border-t border-gray-200 p-5 dark:border-gray-700 md:grid-cols-2">
+                <div>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.summary.latest_failure') }}</p>
+                    @if ($latestFailed)
+                        <p class="mt-2 font-semibold">{{ $this->displayNames[$latestFailed->uuid] ?? '—' }}</p>
+                        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->failureMessage($latestFailed->failure_code) ?? __('backup_restore.errors.backup_failed') }}</p>
+                    @else
+                        <p class="mt-2 font-medium">{{ __('backup_restore.summary.none_failed') }}</p>
+                    @endif
+                </div>
+                <div>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.summary.health') }}</p>
+                    <x-filament::badge class="mt-2" :color="$healthStatus === 'healthy' ? 'success' : ($healthStatus === 'attention' ? 'warning' : 'gray')">
+                        {{ __('backup_restore.summary.health_states.'.$healthStatus) }}
+                    </x-filament::badge>
+                    <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">{{ __('backup_restore.summary.consecutive_failures') }}: {{ $this->monitoring['consecutive_failures'] }}</p>
+                </div>
+            </div>
+        </details>
+
         @if ($this->blockers !== [])
-            <x-filament::section>
-                <x-slot name="heading">{{ __('backup_restore.engine_blocked') }}</x-slot>
-                <p class="text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.online_capture_help_short') }}</p>
-                <details class="mt-3" open>
+            <details class="rounded-xl border border-warning-300 bg-white p-4 dark:bg-gray-900">
+                <summary class="cursor-pointer font-medium">{{ __('backup_restore.engine_blocked') }}</summary>
+                <p class="mt-3 text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.online_capture_help_short') }}</p>
+                <details class="mt-3">
                     <summary class="cursor-pointer text-sm font-medium">{{ __('backup_restore.advanced_requirements') }}</summary>
                     <ul class="mt-2 list-inside list-disc space-y-1 text-sm text-gray-600 dark:text-gray-400">
                         @foreach ($this->blockers as $reason)
@@ -59,7 +76,7 @@
                         @endforeach
                     </ul>
                 </details>
-            </x-filament::section>
+            </details>
         @endif
 
         <details class="rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-900">
@@ -121,6 +138,10 @@
                     </thead>
                     <tbody>
                         @forelse ($this->runs as $run)
+                            @php
+                                $hasVerifiedIsolatedRecovery = $this->isolatedRecoveryVerified($run);
+                                $archiveIntegrityVerified = $run->verified_at !== null && in_array($run->verification_status, ['checksum_verified', 'restore_verified'], true);
+                            @endphp
                             <tr class="border-b border-gray-100 align-top dark:border-gray-800">
                                 <td class="break-words p-3 font-medium">{{ $this->displayNames[$run->uuid] ?? '—' }}</td>
                                 <td class="p-3 text-gray-600 dark:text-gray-400">{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->dateTime($run->created_at) }}</td>
@@ -131,18 +152,37 @@
                                     </x-filament::badge>
                                 </td>
                                 <td class="p-3">
-                                    <x-filament::badge :color="in_array($run->verification_status, ['checksum_verified', 'restore_verified'], true) ? 'success' : 'gray'">
-                                        {{ __('backup_restore.'.(in_array($run->verification_status, ['pending', 'checksum_verified', 'restore_verified'], true) ? $run->verification_status : 'pending')) }}
+                                    <x-filament::badge :color="$archiveIntegrityVerified ? 'success' : 'gray'">
+                                        {{ $archiveIntegrityVerified ? __('backup_restore.archive_integrity_verified') : __('backup_restore.pending') }}
                                     </x-filament::badge>
+                                    @if ($hasVerifiedIsolatedRecovery)
+                                        <div class="mt-2">
+                                            <x-filament::badge color="success">{{ __('backup_restore.isolated_recovery_verified') }}</x-filament::badge>
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="p-3">
                                     <div class="space-y-2">
                                         @if ($run->status === 'available' && in_array($run->verification_status, ['checksum_verified', 'restore_verified'], true) && $run->verified_at && $this->canDownload)
                                             <div>
-                                                <x-filament::button tag="a" :href="route('backups.download', ['uuid' => $run->uuid])" size="sm" icon="heroicon-o-arrow-down-tray">
+                                                <x-filament::button tag="a" :href="route('backups.download', ['uuid' => $run->uuid])" size="sm" color="gray" icon="heroicon-o-arrow-down-tray">
                                                     {{ __('backup_restore.download_archive') }}
                                                 </x-filament::button>
                                             </div>
+                                            @if ($this->recoveryPackageSigningAvailable)
+                                                <div>
+                                                    <x-filament::button tag="a" :href="route('backups.recovery-package', ['uuid' => $run->uuid])" size="sm" icon="heroicon-o-arrow-down-tray">
+                                                        {{ __('backup_restore.download_recovery_package') }}
+                                                    </x-filament::button>
+                                                </div>
+                                            @else
+                                                <div>
+                                                    <x-filament::button type="button" size="sm" color="gray" icon="heroicon-o-arrow-down-tray" disabled>
+                                                        {{ __('backup_restore.download_recovery_package') }}
+                                                    </x-filament::button>
+                                                    <p class="mt-1 text-xs text-gray-500">{{ __('backup_restore.recovery_package_disabled') }}</p>
+                                                </div>
+                                            @endif
                                         @endif
                                         <x-filament::button type="button" size="sm" color="gray" icon="heroicon-o-eye" wire:click="showDetails('{{ $run->uuid }}')">
                                             {{ __('backup_restore.view_details') }}
@@ -159,6 +199,10 @@
 
             <div class="mt-4 space-y-3 xl:hidden">
                 @forelse ($this->runs as $run)
+                    @php
+                        $hasVerifiedIsolatedRecovery = $this->isolatedRecoveryVerified($run);
+                        $archiveIntegrityVerified = $run->verified_at !== null && in_array($run->verification_status, ['checksum_verified', 'restore_verified'], true);
+                    @endphp
                     <article class="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
@@ -174,14 +218,31 @@
                             </div>
                             <div>
                                 <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.verification') }}</dt>
-                                <dd class="mt-1">{{ __('backup_restore.'.(in_array($run->verification_status, ['pending', 'checksum_verified', 'restore_verified'], true) ? $run->verification_status : 'pending')) }}</dd>
+                                <dd class="mt-1 space-y-1">
+                                    <div>{{ $archiveIntegrityVerified ? __('backup_restore.archive_integrity_verified') : __('backup_restore.pending') }}</div>
+                                    @if ($hasVerifiedIsolatedRecovery)
+                                        <div class="font-medium text-success-600">{{ __('backup_restore.isolated_recovery_verified') }}</div>
+                                    @endif
+                                </dd>
                             </div>
                         </dl>
                         <div class="mt-4 flex flex-wrap gap-2">
                             @if ($run->status === 'available' && in_array($run->verification_status, ['checksum_verified', 'restore_verified'], true) && $run->verified_at && $this->canDownload)
-                                <x-filament::button tag="a" :href="route('backups.download', ['uuid' => $run->uuid])" size="sm" icon="heroicon-o-arrow-down-tray">
+                                <x-filament::button tag="a" :href="route('backups.download', ['uuid' => $run->uuid])" size="sm" color="gray" icon="heroicon-o-arrow-down-tray">
                                     {{ __('backup_restore.download_archive') }}
                                 </x-filament::button>
+                                @if ($this->recoveryPackageSigningAvailable)
+                                    <x-filament::button tag="a" :href="route('backups.recovery-package', ['uuid' => $run->uuid])" size="sm" icon="heroicon-o-arrow-down-tray">
+                                        {{ __('backup_restore.download_recovery_package') }}
+                                    </x-filament::button>
+                                @else
+                                    <div>
+                                        <x-filament::button type="button" size="sm" color="gray" icon="heroicon-o-arrow-down-tray" disabled>
+                                            {{ __('backup_restore.download_recovery_package') }}
+                                        </x-filament::button>
+                                        <p class="mt-1 text-xs text-gray-500">{{ __('backup_restore.recovery_package_disabled') }}</p>
+                                    </div>
+                                @endif
                             @endif
                             <x-filament::button type="button" size="sm" color="gray" icon="heroicon-o-eye" wire:click="showDetails('{{ $run->uuid }}')">
                                 {{ __('backup_restore.view_details') }}
@@ -199,11 +260,13 @@
         @if ($this->detailsRun)
             @php
                 $detailsRun = $this->detailsRun;
-                $isolatedVerification = $detailsRun->restores->first();
-                $verificationFindings = $isolatedVerification?->verification_findings ?? [];
-                $isolatedRestoreVerified = $isolatedVerification?->status === 'verified'
-                    && ($verificationFindings['isolated_restoration_completed'] ?? false) === true
-                    && ($verificationFindings['isolated_restoration_verified'] ?? false) === true;
+                $latestRestoreAttempt = $detailsRun->restores->first();
+                $latestRestoreAttemptStatus = $latestRestoreAttempt?->status;
+                $latestRestoreAttemptStatus = in_array($latestRestoreAttemptStatus, ['requested', 'verifying', 'verified', 'failed', 'cancelled'], true)
+                    ? $latestRestoreAttemptStatus
+                    : null;
+                $hasVerifiedIsolatedRecovery = $this->isolatedRecoveryVerified($detailsRun);
+                $archiveIntegrityVerified = $detailsRun->verified_at !== null && in_array($detailsRun->verification_status, ['checksum_verified', 'restore_verified'], true);
             @endphp
             <div class="fixed bg-slate-950/40 backdrop-blur-[2px]" style="inset: 0; z-index: 100; background-color: rgb(15 23 42 / 45%); backdrop-filter: blur(2px);" wire:keydown.escape.window="closeDetails">
                 <button type="button" class="absolute cursor-default" style="inset: 0; width: 100%; height: 100%;" wire:click="closeDetails" aria-label="{{ __('backup_restore.close_details') }}"></button>
@@ -227,8 +290,8 @@
                         </div>
                         <div class="mt-3 flex flex-wrap gap-2">
                             <x-filament::badge style="max-width: 100%; white-space: normal; text-align: start;" :color="$detailsRun->status === 'available' ? 'success' : ($detailsRun->status === 'failed' ? 'danger' : 'gray')">{{ __('backup_restore.'.$detailsRun->status) }}</x-filament::badge>
-                            <x-filament::badge style="max-width: 100%; white-space: normal; text-align: start;" :color="in_array($detailsRun->verification_status, ['checksum_verified', 'restore_verified'], true) ? 'success' : 'gray'">
-                                {{ __('backup_restore.'.(in_array($detailsRun->verification_status, ['pending', 'checksum_verified', 'restore_verified'], true) ? $detailsRun->verification_status : 'pending')) }}
+                            <x-filament::badge style="max-width: 100%; white-space: normal; text-align: start;" :color="$archiveIntegrityVerified ? 'success' : 'gray'">
+                                {{ $archiveIntegrityVerified ? __('backup_restore.archive_integrity_verified') : __('backup_restore.pending') }}
                             </x-filament::badge>
                         </div>
                     </header>
@@ -258,16 +321,20 @@
                             <dl class="mt-3 divide-y divide-gray-100 text-sm dark:divide-gray-800">
                                 <div class="flex items-center justify-between gap-4 py-3">
                                     <dt>{{ __('backup_restore.archive_integrity') }}</dt>
-                                    <dd><x-filament::badge :color="$detailsRun->verified_at && in_array($detailsRun->verification_status, ['checksum_verified', 'restore_verified'], true) ? 'success' : 'gray'">{{ __('backup_restore.'.(in_array($detailsRun->verification_status, ['pending', 'checksum_verified', 'restore_verified'], true) ? $detailsRun->verification_status : 'pending')) }}</x-filament::badge></dd>
+                                    <dd><x-filament::badge :color="$archiveIntegrityVerified ? 'success' : 'gray'">{{ $archiveIntegrityVerified ? __('backup_restore.archive_integrity_verified') : __('backup_restore.pending') }}</x-filament::badge></dd>
                                 </div>
                                 <div class="flex items-center justify-between gap-4 py-3">
-                                    <dt>{{ __('backup_restore.isolated_restore') }}</dt>
-                                    <dd><x-filament::badge :color="$isolatedRestoreVerified ? 'success' : 'gray'">{{ __('backup_restore.recovery.'.($isolatedRestoreVerified ? 'verified' : ($isolatedVerification ? 'unverified' : 'not_requested'))) }}</x-filament::badge></dd>
+                                    <dt>{{ __('backup_restore.successful_isolated_verification') }}</dt>
+                                    <dd><x-filament::badge :color="$hasVerifiedIsolatedRecovery ? 'success' : 'gray'">{{ $hasVerifiedIsolatedRecovery ? __('backup_restore.isolated_recovery_verified') : __('backup_restore.no_successful_isolated_verification') }}</x-filament::badge></dd>
                                 </div>
-                                @if ($isolatedVerification?->completed_at)
+                                <div class="flex items-center justify-between gap-4 py-3">
+                                    <dt>{{ __('backup_restore.latest_restore_attempt') }}</dt>
+                                    <dd><x-filament::badge :color="in_array($latestRestoreAttemptStatus, ['failed', 'cancelled'], true) ? 'danger' : 'gray'">{{ $latestRestoreAttemptStatus === 'verified' ? __('backup_restore.restore_attempt_status_verified') : ($latestRestoreAttemptStatus ? __('backup_restore.recovery.statuses.'.$latestRestoreAttemptStatus) : __('backup_restore.recovery.not_requested')) }}</x-filament::badge></dd>
+                                </div>
+                                @if ($latestRestoreAttempt?->completed_at)
                                     <div class="flex items-center justify-between gap-4 py-3">
                                         <dt>{{ __('backup_restore.completed_at') }}</dt>
-                                        <dd>{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->dateTime($isolatedVerification->completed_at) }}</dd>
+                                        <dd>{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->dateTime($latestRestoreAttempt->completed_at) }}</dd>
                                     </div>
                                 @endif
                             </dl>
@@ -293,9 +360,23 @@
                         </section>
 
                         @if ($detailsRun->status === 'available' && in_array($detailsRun->verification_status, ['checksum_verified', 'restore_verified'], true) && $detailsRun->verified_at && $this->canDownload)
-                            <x-filament::button tag="a" :href="route('backups.download', ['uuid' => $detailsRun->uuid])" icon="heroicon-o-arrow-down-tray">
-                                {{ __('backup_restore.download_archive') }}
-                            </x-filament::button>
+                            <div class="space-y-2">
+                                <x-filament::button tag="a" :href="route('backups.download', ['uuid' => $detailsRun->uuid])" color="gray" icon="heroicon-o-arrow-down-tray">
+                                    {{ __('backup_restore.download_archive') }}
+                                </x-filament::button>
+                                @if ($this->recoveryPackageSigningAvailable)
+                                    <x-filament::button tag="a" :href="route('backups.recovery-package', ['uuid' => $detailsRun->uuid])" icon="heroicon-o-arrow-down-tray">
+                                        {{ __('backup_restore.download_recovery_package') }}
+                                    </x-filament::button>
+                                @else
+                                    <div>
+                                        <x-filament::button type="button" color="gray" icon="heroicon-o-arrow-down-tray" disabled>
+                                            {{ __('backup_restore.download_recovery_package') }}
+                                        </x-filament::button>
+                                        <p class="mt-1 text-xs text-gray-500">{{ __('backup_restore.recovery_package_disabled') }}</p>
+                                    </div>
+                                @endif
+                            </div>
                         @endif
 
                         <details class="rounded-lg border border-gray-200 px-4 py-3 text-sm dark:border-gray-700">
