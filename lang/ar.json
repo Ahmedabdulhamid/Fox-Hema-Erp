@@ -1682,5 +1682,6 @@
     "Unknown sizes will be received as unallocated pieces. Choose colors and sizes during allocation; stock moves only when posted.": "ستُستلم المقاسات غير المعروفة كقطع غير موزعة. اختر الألوان والمقاسات أثناء التوزيع؛ لا يتحرك المخزون إلا عند الترحيل.",
     "Variants & inventory identities": "المتغيرات وهويات المخزون",
     "Inventory identity": "هوية المخزون",
-    "Unallocated pieces are separate inventory identities, not sellable size/color combinations.": "القطع غير الموزعة لها هويات مخزون مستقلة، وليست تركيبات مقاسات وألوان قابلة للبيع."
+    "Unallocated pieces are separate inventory identities, not sellable size/color combinations.": "القطع غير الموزعة لها هويات مخزون مستقلة، وليست تركيبات مقاسات وألوان قابلة للبيع.",
+    "Provider settlement account": "حساب تسوية مزوّد الخدمة"
 }

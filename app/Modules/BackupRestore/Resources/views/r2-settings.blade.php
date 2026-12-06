@@ -1,4 +1,4 @@
-<x-filament-panels::page>
+<x-filament-panels::page class="fox-backup-page fox-backup-r2-settings">
     <div class="space-y-5" dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}">
         <p class="text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.page_subtitles.r2_settings') }}</p>
 

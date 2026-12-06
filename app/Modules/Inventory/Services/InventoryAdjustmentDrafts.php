@@ -3,6 +3,7 @@
 namespace App\Modules\Inventory\Services;
 
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\POS\Rules\WholeQuantity;
@@ -17,7 +18,7 @@ class InventoryAdjustmentDrafts
     /**
      * Captures review evidence only. Generic posting cannot safely value physical adjustments.
      *
-     * @param  array{uuid: string, variant_id: int, location_id: int, observed_on_hand: string, observed_reserved: string, physical_quantity: string, reason: string, notes?: ?string}  $data
+     * @param  array{uuid: string, variant_id: int, location_id: int, observed_on_hand: string, observed_reserved: string, physical_quantity: string, acquisition_unit_cost?: ?string, reason: string, notes?: ?string}  $data
      */
     public function save(User $actor, array $data): string
     {
@@ -29,6 +30,7 @@ class InventoryAdjustmentDrafts
             'observed_on_hand' => ['required', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/D'],
             'observed_reserved' => ['required', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/D'],
             'physical_quantity' => ['required', new WholeQuantity(allowZero: true)],
+            'acquisition_unit_cost' => ['nullable', 'regex:/^(?:0*[1-9]\d{0,11})(?:\.\d{1,6})?$/D'],
             'reason' => ['required', 'string', 'max:255'], 'notes' => ['nullable', 'string', 'max:8000'],
         ])->validate();
         $payload = [
@@ -36,6 +38,7 @@ class InventoryAdjustmentDrafts
             'observed_on_hand' => (string) BigDecimal::of($data['observed_on_hand'])->toScale(4),
             'observed_reserved' => (string) BigDecimal::of($data['observed_reserved'])->toScale(4),
             'physical_quantity' => (string) BigDecimal::of($data['physical_quantity'])->toScale(4),
+            'acquisition_unit_cost' => filled($data['acquisition_unit_cost'] ?? null) ? (string) BigDecimal::of($data['acquisition_unit_cost'])->toScale(6) : null,
             'reason' => trim($data['reason']), 'notes' => filled($data['notes'] ?? null) ? trim($data['notes']) : null,
             'created_by' => $actor->id,
         ];
@@ -49,7 +52,11 @@ class InventoryAdjustmentDrafts
             $access->authorize($actor, InventoryPermissions::POST, $data['location_id']);
             $existing = DB::table('inventory_adjustment_drafts')->where('uuid', $data['uuid'])->lockForUpdate()->first();
             if ($existing !== null) {
-                if (! hash_equals($existing->payload_hash, $hash)) {
+                $legacyPayload = $payload;
+                unset($legacyPayload['acquisition_unit_cost']);
+                $legacyHash = hash('sha256', json_encode($legacyPayload, JSON_THROW_ON_ERROR));
+                if (! hash_equals($existing->payload_hash, $hash)
+                    && ! ($payload['acquisition_unit_cost'] === null && hash_equals($existing->payload_hash, $legacyHash))) {
                     throw ValidationException::withMessages(['physical_quantity' => __('inventory.adjustments.validation.identity_conflict')]);
                 }
 
@@ -64,6 +71,7 @@ class InventoryAdjustmentDrafts
             if (BigDecimal::of($payload['physical_quantity'])->isLessThan($balance->quantity_reserved)) {
                 throw ValidationException::withMessages(['physical_quantity' => __('inventory.adjustments.validation.below_reserved')]);
             }
+            app(DocumentNumberService::class)->allocate((int) $data['location_id'], 'ADJ', $data['uuid']);
             DB::table('inventory_adjustment_drafts')->insert($payload + ['uuid' => $data['uuid'], 'payload_hash' => $hash, 'status' => 'draft', 'created_at' => now(), 'updated_at' => now()]);
 
             return $data['uuid'];

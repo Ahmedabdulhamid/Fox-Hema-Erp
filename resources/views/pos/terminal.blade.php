@@ -357,6 +357,7 @@
                     <span>{{ __('pos.status.shift_required_hint') }}</span>
                 </div>
                 <a class="fox-pos-button fox-pos-button--primary" href="{{ route('filament.admin.resources.pos-sessions.index') }}">
+                    @svg('heroicon-o-play')
                     {{ __('pos.actions.open_shift') }}
                 </a>
             </div>

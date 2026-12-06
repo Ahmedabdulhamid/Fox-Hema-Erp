@@ -143,11 +143,13 @@ class BackupCoordinator
             }
             $workspace = BackupWorkspace::forLease($lease);
             $attempt = (string) Str::uuid();
-            $leases->locked($lease, function () use ($run, $attempt, $lease): void {
+            $zipEnabled = config('backup-restore.zip_enabled') === true;
+            $extension = $zipEnabled ? 'zip' : 'fhbk';
+            $leases->locked($lease, function () use ($run, $attempt, $lease, $extension): void {
                 $snapshot = $run->destination_snapshot;
                 $snapshot['attempt_uuid'] = $attempt;
                 $snapshot['fence'] = $lease->fence;
-                $run->update(['object_key' => 'runs/'.$run->uuid.'/attempt-'.$attempt.'.fhbk', 'destination_snapshot' => $snapshot]);
+                $run->update(['object_key' => 'runs/'.$run->uuid.'/attempt-'.$attempt.'.'.$extension, 'destination_snapshot' => $snapshot]);
             });
             $tick = fn () => $leases->heartbeat($lease);
             $captured = app(CaptureProtection::class)->capture($lease, function () use ($workspace, $lease): array {
@@ -166,24 +168,34 @@ class BackupCoordinator
                     static fn (array $reference): string => 'files/public/'.$reference['path'], $dump['media_references'])));
                 $run->update(['destination_snapshot' => $snapshot]);
             });
-            $keyId = (string) config('backup-restore.key_id');
+            $keyId = null;
+            if (! $zipEnabled) {
+                $keyId = (string) config('backup-restore.key_id');
+            }
+            $archiveFormat = $zipEnabled ? 'zip-v1' : 'fhbk-v1/fhar-v1';
             $leases->transition($lease, 'capturing', 'encrypting', ['captured_at' => now(), 'schema_checksum' => $dump['schema_checksum'],
-                'consistency_mode' => $captured['mode'], 'application_version' => config('backup-restore.release_id'), 'archive_format' => 'fhbk-v1/fhar-v1', 'encryption_key_id' => $keyId]);
+                'consistency_mode' => $captured['mode'], 'application_version' => config('backup-restore.release_id'), 'archive_format' => $archiveFormat, 'encryption_key_id' => $keyId]);
             $files = [['path' => 'database/database.sql', 'source' => $dump['path'], 'size' => $dump['size'], 'sha256' => $dump['sha256'], 'mtime' => filemtime($dump['path']), 'mode' => 0600], ...$captured['files']];
-            $archive = app(BackupArchive::class)->build($workspace, $files, ['run_uuid' => $uuid, 'attempt_uuid' => $attempt, 'fence' => $lease->fence,
+            $metadata = ['run_uuid' => $uuid, 'attempt_uuid' => $attempt, 'fence' => $lease->fence,
                 'captured_at' => now()->utc()->toIso8601String(), 'release_id' => config('backup-restore.release_id'), 'composer_lock_checksum' => hash_file('sha256', base_path('composer.lock')),
                 'consistency_mode' => $captured['mode'], 'database' => array_diff_key($dump, ['path' => true, 'size' => true, 'sha256' => true]),
-                'restore_tested' => false, 'offline_pos_client_queues_included' => false], $tick);
-            $encrypted = $workspace->file('artifact.fhbk');
-            app(BackupEncryption::class)->encrypt($archive['path'], $encrypted, $keyId, ['run_uuid' => $uuid, 'attempt_uuid' => $attempt,
-                'fence' => $lease->fence, 'manifest_checksum' => $archive['manifest_checksum']], $tick);
-            $workspace->remove('archive.plain');
+                'restore_tested' => false, 'offline_pos_client_queues_included' => false];
+            if ($zipEnabled) {
+                $archive = app(StandardZipBackupArchive::class)->build($workspace, $files, $metadata, $tick);
+                $artifact = $archive['path'];
+            } else {
+                $archive = app(BackupArchive::class)->build($workspace, $files, $metadata, $tick);
+                $artifact = $workspace->file('artifact.fhbk');
+                app(BackupEncryption::class)->encrypt($archive['path'], $artifact, $keyId ?? throw new BackupFailure('key_unavailable'), ['run_uuid' => $uuid, 'attempt_uuid' => $attempt,
+                    'fence' => $lease->fence, 'manifest_checksum' => $archive['manifest_checksum']], $tick);
+                $workspace->remove('archive.plain');
+            }
             $workspace->remove('database.sql');
             $workspace->remove('capture');
             $leases->transition($lease, 'encrypting', 'uploading', ['manifest_checksum' => $archive['manifest_checksum'], 'file_count' => $archive['file_count'],
-                'ciphertext_checksum' => hash_file('sha256', $encrypted), 'size_bytes' => filesize($encrypted)]);
+                'ciphertext_checksum' => hash_file('sha256', $artifact), 'size_bytes' => filesize($artifact)]);
             $run = $run->fresh();
-            app(BackupTransport::class)->upload($run, $encrypted, $lease, $tick);
+            app(BackupTransport::class)->upload($run, $artifact, $lease, $tick);
             $leases->transition($lease, 'uploading', 'verifying');
             $run = $run->fresh();
             app(BackupVerifier::class)->verify($run, $workspace, $tick);

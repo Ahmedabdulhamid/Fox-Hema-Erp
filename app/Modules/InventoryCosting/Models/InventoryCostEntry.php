@@ -28,9 +28,9 @@ class InventoryCostEntry extends Model
                 (new SalesReturnCostAllocation)->getMorphClass()))->exists())) {
             throw ValidationException::withMessages(['record' => __('returns.workflow_only')]);
         }
-        if ($this->exists && ($this->getOriginal('entry_type') === 'issue'
-            || self::whereKey($this->id)->where('entry_type', 'issue')->exists())) {
-            throw ValidationException::withMessages(['record' => __('Posted issue valuations are immutable.')]);
+        if ($this->exists && (in_array($this->getOriginal('entry_type'), ['issue', 'adjustment'], true)
+            || self::whereKey($this->id)->whereIn('entry_type', ['issue', 'adjustment'])->exists())) {
+            throw ValidationException::withMessages(['record' => __('Posted issue and adjustment valuations are immutable.')]);
         }
     }
 
@@ -79,6 +79,7 @@ class InventoryCostEntry extends Model
         'purchase_price_variance',
         'purchase_commercial_snapshot',
         'standard_cost_revision_id',
+        'reverses_cost_entry_id',
     ];
 
     protected static function newFactory(): InventoryCostEntryFactory
@@ -107,6 +108,11 @@ class InventoryCostEntry extends Model
     public function standardCostRevision(): BelongsTo
     {
         return $this->belongsTo(InventoryStandardCostRevision::class, 'standard_cost_revision_id');
+    }
+
+    public function reversesCostEntry(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'reverses_cost_entry_id');
     }
 
     protected static function booted(): void

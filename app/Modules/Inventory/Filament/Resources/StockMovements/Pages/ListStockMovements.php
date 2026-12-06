@@ -64,7 +64,7 @@ class ListStockMovements extends InventoryListRecords
 
     public function movementHistoryAction(): Action
     {
-        return Action::make('movementHistory')->label(__('View Details'))->icon('heroicon-o-eye')->slideOver()->modalWidth('7xl')
+        return Action::make('movementHistory')->label(__('View Details'))->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])->slideOver()->modalWidth('7xl')
             ->modalHeading(__('Product movement history'))->modalSubmitAction(false)
             ->mountUsing(function (): void {
                 $this->movementHistoryPage = 1;

@@ -90,7 +90,6 @@ class TreasuryOperationResource extends Resource
     {
         return $schema->components([
             TextEntry::make('code')->label(__('Code'))->placeholder(__('Legacy / unlinked')),
-            TextEntry::make('uuid')->label(__('Reference')),
             TextEntry::make('type')->label(__('Entry type'))->formatStateUsing(fn (string $state): string => __(ucwords(str_replace('_', ' ', $state)))),
             TextEntry::make('lifecycle')->label(__('Status'))->state(fn (TreasuryOperation $record): string => self::statusLabel($record))->badge(),
             TextEntry::make('account.name')->label(__('Treasury account')),
@@ -99,12 +98,12 @@ class TreasuryOperationResource extends Resource
             TextEntry::make('amount')->label(__('Amount')),
             TextEntry::make('effective_date')->label(__('Transaction date'))->date(),
             TextEntry::make('source_type')->label(__('Source')),
-            TextEntry::make('source_reference')->label(__('Transaction reference')),
+            TextEntry::make('source_reference')->label(__('Transaction reference'))->state(fn (TreasuryOperation $record): ?string => self::sourceReference($record)),
             TextEntry::make('reason')->label(__('Reason')),
             TextEntry::make('posted_at')->label(__('Posted at'))->dateTime(),
             TextEntry::make('cancelled_at')->label(__('Cancelled at'))->dateTime(),
             TextEntry::make('cancellation_reason')->label(__('Cancellation reason')),
-            TextEntry::make('reversal.uuid')->label(__('Reversal reference')),
+            TextEntry::make('reversal.code')->label(__('Reversal reference'))->placeholder(__('Legacy / unlinked')),
             TextEntry::make('supplier_payment')->label(__('Supplier payment'))->state(function (TreasuryOperation $record): ?string {
                 $payment = $record->vendorPayment;
 
@@ -133,7 +132,6 @@ class TreasuryOperationResource extends Resource
     {
         return $table->columns([
             TextColumn::make('code')->label(__('Code'))->searchable()->sortable()->placeholder(__('Legacy / unlinked')),
-            TextColumn::make('uuid')->toggleable(isToggledHiddenByDefault: true)->label(__('Reference'))->searchable()->limit(12)->copyable(),
             TextColumn::make('account.name')->label(__('Treasury account')),
             TextColumn::make('destinationAccount.name')->toggleable(isToggledHiddenByDefault: true)->label(__('Destination account')),
             TextColumn::make('account.location.name')->toggleable(isToggledHiddenByDefault: true)->label(__('Location'))->placeholder(__('Central administration')),
@@ -147,7 +145,8 @@ class TreasuryOperationResource extends Resource
             TextColumn::make('effective_date')->label(__('Transaction date'))->date()->sortable(),
             TextColumn::make('lifecycle')->label(__('Status'))->state(fn (TreasuryOperation $record): string => self::statusLabel($record))->badge(),
             TextColumn::make('source_type')->toggleable(isToggledHiddenByDefault: true)->label(__('Source')),
-            TextColumn::make('source_reference')->toggleable(isToggledHiddenByDefault: true)->label(__('Transaction reference'))->searchable(),
+            TextColumn::make('source_reference')->toggleable(isToggledHiddenByDefault: true)->label(__('Transaction reference'))->searchable()
+                ->state(fn (TreasuryOperation $record): ?string => self::sourceReference($record)),
         ])->filters([
             SelectFilter::make('account')->label(__('Treasury account'))->options(fn (): array => app(TreasuryWorkspace::class)->accountOptions(auth()->user()))
                 ->query(fn (Builder $query, array $data) => $query->when($data['value'] ?? null, fn (Builder $query, $id) => $query->where(fn (Builder $query) => $query->where('account_id', $id)->orWhere('destination_account_id', $id)))),
@@ -173,5 +172,12 @@ class TreasuryOperationResource extends Resource
         return ['index' => Pages\ListTreasuryOperations::route('/'), 'receipts' => Pages\ListCashReceipts::route('/receipts'),
             'payments' => Pages\ListCashPayments::route('/payments'), 'transfers' => Pages\ListInternalTransfers::route('/transfers'),
             'create' => Pages\CreateTreasuryOperation::route('/create'), 'view' => Pages\ViewTreasuryOperation::route('/{record}')];
+    }
+
+    public static function sourceReference(TreasuryOperation $operation): ?string
+    {
+        return $operation->source_type === 'treasury_reversal'
+            ? ($operation->original?->code ?? __('Legacy / unlinked'))
+            : $operation->source_reference;
     }
 }

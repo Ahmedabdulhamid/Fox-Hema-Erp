@@ -72,7 +72,7 @@ class QuarantineReceiptResource extends Resource
             InventoryFilters::dateRange('received_at', 'quarantine_receipts.received_at'),
         ])
             ->recordActions([
-                Action::make('custodyDetails')->label(__('View Details'))->modal()->slideOver()->modalWidth('4xl')->modalHeading(__('Custody records'))->modalSubmitAction(false)
+                Action::make('custodyDetails')->label(__('View Details'))->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])->modal()->slideOver()->modalWidth('4xl')->modalHeading(__('Custody records'))->modalSubmitAction(false)
                     ->modalContent(fn (QuarantineReceipt $record) => view('inventory.custody-details', ['record' => $record])),
             ])->toolbarActions([])->recordUrl(null)->defaultSort('id', 'desc');
     }

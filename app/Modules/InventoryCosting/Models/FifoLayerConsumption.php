@@ -25,8 +25,8 @@ class FifoLayerConsumption extends Model
         }
         if ($this->exists) {
             $stored = self::findOrFail($this->id);
-            if (InventoryCostEntry::whereIn('id', [$stored->cost_entry_id, $this->cost_entry_id])->where('entry_type', 'issue')->exists()) {
-                throw ValidationException::withMessages(['record' => __('Posted FIFO issue consumptions are immutable.')]);
+            if (InventoryCostEntry::whereIn('id', [$stored->cost_entry_id, $this->cost_entry_id])->whereIn('entry_type', ['issue', 'adjustment'])->exists()) {
+                throw ValidationException::withMessages(['record' => __('Posted FIFO issue and adjustment consumptions are immutable.')]);
             }
         }
     }

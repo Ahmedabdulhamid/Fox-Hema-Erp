@@ -21,7 +21,7 @@
                             @if ($kind === 'quarantine')
                                 <x-filament::button color="gray" size="sm" wire:click="showProductRecords({{ $group->product_id }}, {{ $group->location_id }})">{{ __('Custody records') }}</x-filament::button>
                             @else
-                                <x-filament::button :color="$kind === 'balances' ? 'primary' : 'gray'" :icon="$kind === 'balances' ? 'heroicon-o-eye' : null" size="sm" wire:click="mountAction('productDetails', { product: {{ $group->product_id }}, location: {{ $group->location_id }} })">{{ __('View Details') }}</x-filament::button>
+                                <x-filament::button class="fox-inventory-details-action" color="gray" icon="heroicon-o-arrow-top-right-on-square" size="sm" wire:click="mountAction('productDetails', { product: {{ $group->product_id }}, location: {{ $group->location_id }} })">{{ __('View Details') }}</x-filament::button>
                                 @if ($group->pool && app(\App\Modules\Inventory\Services\InventoryProductPresentation::class)->canAllocate(auth()->user(), $group->pool))
                                     <x-filament::button size="sm" tag="a" :href="\App\Modules\Inventory\Filament\Resources\SizeAllocations\SizeAllocationResource::getUrl('create', ['product' => $group->product_id, 'location' => $group->location_id])">{{ __('Allocate Now') }}</x-filament::button>
                                 @endif

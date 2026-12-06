@@ -5,24 +5,25 @@ namespace App\Modules\Inventory\Filament\Pages;
 use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\Inventory\Models\InventoryAdjustment;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryAdjustmentDrafts;
+use App\Modules\Inventory\Services\InventoryAdjustmentLifecycle;
 use App\Modules\Inventory\Services\InventoryInsights;
 use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Inventory\Services\InventoryProductPresentation;
+use App\Modules\InventoryCosting\Services\AdjustmentValuationService;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use Brick\Math\BigDecimal;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Hidden;
-use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
@@ -106,7 +107,7 @@ class ProductInventory extends Page
         $sales = $this->showActivity && RequestAuthorizationFacts::tableExists('sales_delivery_items') ? $service->sales(auth()->user())->where('location_id', $this->location)->whereIn('variant_id', (clone $query)->select('id'))
             ->when($selected, fn ($q) => $q->where('variant_id', $selected->id))->orderByDesc('occurred_at')->limit(10)->get() : collect();
         $drafts = $this->showActivity && $this->canAdjust()
-            ? DB::table('inventory_adjustment_drafts')->where('location_id', $this->location)->whereIn('variant_id', (clone $query)->select('id'))->latest()->limit(10)->get() : collect();
+            ? InventoryAdjustment::with('documentNumber')->where('location_id', $this->location)->whereIn('variant_id', (clone $query)->select('id'))->latest()->limit(10)->get() : collect();
 
         return ['summary' => $service->summary($query), 'selected' => $selected, 'movements' => $movements, 'sales' => $sales, 'drafts' => $drafts,
             'allocationPool' => app(InventoryProductPresentation::class)->allocationPool(auth()->user(), $this->productRecord->id, (int) $this->location),
@@ -161,11 +162,22 @@ class ProductInventory extends Page
         return app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::POST, (int) $this->location);
     }
 
-    public function adjustStockAction(): Action
+    public function saveAdjustmentAction(): Action
     {
-        return Action::make('adjustStock')->label(__('Adjust Stock'))->icon('heroicon-o-adjustments-horizontal')->slideOver()
+        return $this->adjustmentAction('saveAdjustment', false);
+    }
+
+    public function postAdjustmentAction(): Action
+    {
+        return $this->adjustmentAction('postAdjustment', true);
+    }
+
+    private function adjustmentAction(string $name, bool $post): Action
+    {
+        $action = Action::make($name)->label($post ? __('inventory.adjustments.ui.post') : __('inventory.adjustments.ui.save_draft'))
+            ->icon('heroicon-o-adjustments-horizontal')->color($post ? 'primary' : 'gray')->slideOver()
             ->visible(fn (): bool => $this->variant !== '' && $this->canAdjust() && $this->selectedVariant()->balance_id !== null)
-            ->modalHeading(__('Adjust Stock'))->modalDescription(__('Adjustment drafts do not change stock. Posting requires an approved inventory costing workflow.'))
+            ->modalHeading(__('inventory.adjustments.ui.heading'))->modalDescription(__('inventory.adjustments.ui.form_help'))
             ->fillForm(function (): array {
                 $v = $this->selectedVariant();
                 $this->adjustmentSnapshot = ['uuid' => (string) Str::uuid7(), 'variant_id' => (int) $v->id, 'location_id' => (int) $this->location, 'observed_on_hand' => $v->quantity_on_hand, 'observed_reserved' => $v->quantity_reserved];
@@ -175,27 +187,63 @@ class ProductInventory extends Page
             ->schema([
                 Hidden::make('uuid')->required(),
                 Text::make(fn (): string => $this->selectedVariant()->displayName().' · '.$this->selectedVariant()->location_name),
-                TextInput::make('observed_on_hand')->label(__('Current on hand'))->disabled()->dehydrated()
+                TextInput::make('observed_on_hand')->label(__('inventory.adjustments.ui.current_quantity'))->disabled()->dehydrated()
                     ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
-                TextInput::make('observed_reserved')->label(__('Current reserved'))->disabled()->dehydrated()
+                TextInput::make('observed_reserved')->label(__('inventory.adjustments.ui.reserved_quantity'))->disabled()->dehydrated()
                     ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
-                Text::make(fn (): string => __('Current available').': '.QuantityFormatter::format($this->selectedVariant()->quantity_available)),
-                TextInput::make('physical_quantity')->label(__('New physical quantity'))->required()->type('number')->step('1')->integer()->minValue(0)->inputMode('numeric')
+                TextInput::make('physical_quantity')->label(__('inventory.adjustments.ui.actual_quantity'))->required()->type('number')->step('1')->integer()->minValue(0)->inputMode('numeric')
                     ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(debounce: 300),
                 Text::make(function (Get $get): string {
                     $physical = (string) $get('physical_quantity');
 
-                    return __('Difference').': '.(preg_match('/^\d{1,14}(?:\.\d{1,4})?$/D', $physical)
-                        ? QuantityFormatter::format((string) BigDecimal::of($physical)->minus($get('observed_on_hand') ?? '0')) : '—');
+                    return __('inventory.adjustments.ui.difference_value', ['difference' => preg_match('/^\d{1,14}(?:\.\d{1,4})?$/D', $physical)
+                        ? QuantityFormatter::format((string) BigDecimal::of($physical)->minus($get('observed_on_hand') ?? '0')) : '—']);
                 }),
-                TextInput::make('reason')->label(__('Reason'))->required()->maxLength(255),
-                Textarea::make('notes')->label(__('Notes'))->maxLength(8000),
-            ])->modalSubmitActionLabel(__('Save adjustment draft'))->action(function (array $data): void {
-                $v = $this->selectedVariant();
-                abort_unless(($this->adjustmentSnapshot['variant_id'] ?? null) === (int) $v->id && ($this->adjustmentSnapshot['location_id'] ?? null) === (int) $this->location, 409);
-                $uuid = $this->mutate(fn (): string => app(InventoryAdjustmentDrafts::class)->save(auth()->user(), $this->adjustmentSnapshot + array_intersect_key($data, array_flip(['physical_quantity', 'reason', 'notes']))));
-                Notification::make()->success()->title(__('Adjustment draft saved'))->body($uuid)->send();
+                TextInput::make('acquisition_unit_cost')->label(__('inventory.adjustments.ui.acquisition_cost'))->helperText(__('inventory.adjustments.ui.acquisition_cost_help'))
+                    ->numeric()->minValue(0.000001)->step(0.000001)
+                    ->visible(fn (Get $get): bool => $this->adjustmentRequiresCost($get))
+                    ->dehydrated(fn (Get $get): bool => $this->adjustmentRequiresCost($get))
+                    ->required(fn (Get $get): bool => $this->adjustmentRequiresCost($get)),
+                TextInput::make('reason')->label(__('inventory.adjustments.ui.reason'))->required()->maxLength(255),
+            ])->modalSubmitActionLabel($post ? __('inventory.adjustments.ui.post') : __('inventory.adjustments.ui.save_draft'))
+            ->action(function (array $data) use ($post): void {
+                $adjustment = $this->saveAdjustment($data);
+                if ($post) {
+                    $adjustment = $this->mutate(fn (): InventoryAdjustment => app(InventoryAdjustmentLifecycle::class)->post(auth()->user(), $adjustment));
+                }
+                Notification::make()->success()
+                    ->title($post ? __('inventory.adjustments.ui.posted') : __('inventory.adjustments.ui.saved'))
+                    ->body($adjustment->display_reference.' · '.__('inventory.adjustments.ui.register_available'))->send();
+                $this->showActivity = true;
+                unset($this->details);
             });
+
+        if ($post) {
+            $action->requiresConfirmation();
+        }
+
+        return $action;
+    }
+
+    private function adjustmentRequiresCost(Get $get): bool
+    {
+        $physical = (string) $get('physical_quantity');
+        if (! preg_match('/^\d{1,14}(?:\.\d{1,4})?$/D', $physical)) {
+            return false;
+        }
+
+        return app(AdjustmentValuationService::class)->requiresAcquisitionCost(
+            $this->selectedVariant(), (int) $this->location, (string) ($this->adjustmentSnapshot['observed_on_hand'] ?? '0'), $physical,
+        );
+    }
+
+    private function saveAdjustment(array $data): InventoryAdjustment
+    {
+        $variant = $this->selectedVariant();
+        abort_unless(($this->adjustmentSnapshot['variant_id'] ?? null) === (int) $variant->id && ($this->adjustmentSnapshot['location_id'] ?? null) === (int) $this->location, 409);
+        $uuid = $this->mutate(fn (): string => app(InventoryAdjustmentDrafts::class)->save(auth()->user(), $this->adjustmentSnapshot + array_intersect_key($data, array_flip(['physical_quantity', 'acquisition_unit_cost', 'reason']))));
+
+        return InventoryAdjustment::where('uuid', $uuid)->firstOrFail();
     }
 
     public function policyAction(): Action
@@ -233,9 +281,13 @@ class ProductInventory extends Page
         } catch (ValidationException $exception) {
             $path = $this->getMountedActionSchema()->getStatePath();
             $errors = [];
+            $formFields = ['physical_quantity', 'acquisition_unit_cost', 'reason'];
             foreach ($exception->errors() as $field => $messages) {
-                $errors[$path.'.'.$field] = $messages;
+                $errors[$path.'.'.(in_array($field, $formFields, true) ? $field : 'physical_quantity')] = $messages;
             }
+
+            Notification::make()->danger()->title(__('inventory.adjustments.ui.failed'))
+                ->body(collect($exception->errors())->flatten()->implode("\n"))->send();
 
             throw ValidationException::withMessages($errors);
         }

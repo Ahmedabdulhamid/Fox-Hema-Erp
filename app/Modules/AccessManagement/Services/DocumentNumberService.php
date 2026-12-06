@@ -47,7 +47,7 @@ class DocumentNumberService
         'INV' => ['sales_invoices', 'invoice_number'], 'SR' => ['sales_returns', 'return_number'],
         'PO' => ['purchase_orders', 'order_number'], 'GRN' => ['purchase_receipts', 'receipt_number'],
         'BILL' => ['vendor_bills', 'bill_number'], 'TRF' => ['stock_transfers', 'transfer_number'],
-        'SM' => ['stock_movements', 'uuid'], 'SA' => ['inventory_size_allocations', 'reference'],
+        'SM' => ['stock_movements', 'uuid'], 'ADJ' => ['inventory_adjustment_drafts', 'uuid'], 'SA' => ['inventory_size_allocations', 'reference'],
         'QC' => ['quarantine_receipts', 'uuid'],
         'CN' => ['sales_credit_notes', 'credit_note_number'],
         'POS' => ['pos_devices', 'device_code'], 'SH' => ['pos_sessions', 'session_number'],

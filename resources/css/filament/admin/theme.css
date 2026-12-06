@@ -2,6 +2,7 @@
 @import './tokens.css';
 @import './premium-admin.css';
 @import './workspaces.css';
+@import './backup-restore.css';
 
 .fox-pos-terminal [data-pos-online][hidden], .fox-pos-terminal [data-pos-local][hidden] { display: none !important; }
 .fox-pos-terminal [data-pos-online] { display: contents; }

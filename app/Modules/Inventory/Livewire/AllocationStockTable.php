@@ -115,6 +115,7 @@ class AllocationStockTable extends Component implements HasActions, HasSchemas, 
                     ->visible(fn (ProductVariant $record): bool => $this->canAllocate($record))
                     ->url(fn (ProductVariant $record): string => SizeAllocationResource::getUrl('create', ['product' => $record->product_id, 'location' => $record->allocation_location_id])),
                 Action::make('poolDetails')->label(fn (ProductVariant $record): string => $record->allocation_state === 'review' ? __('Review') : __('View Details'))
+                    ->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])
                     ->alpineClickHandler(fn (ProductVariant $record): string => "\$wire.mountTableAction('poolDetails', '".$this->getTableRecordKey($record)."')")
                     ->modal()->modalHeading(__('Allocation details'))->modalWidth('7xl')->modalSubmitAction(false)
                     ->modalContent(function (ProductVariant $record): View {

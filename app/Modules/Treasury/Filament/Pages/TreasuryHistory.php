@@ -58,8 +58,6 @@ class TreasuryHistory extends Page implements HasTable
                 TextColumn::make('operation.code')->label(__('Code'))->searchable()
                     ->state(fn (TreasuryEntry $record): ?string => $record->can_view_operation ? $record->operation->code : null)
                     ->placeholder(fn (TreasuryEntry $record): string => $record->can_view_operation ? __('Legacy / unlinked') : ''),
-                TextColumn::make('operation.uuid')->toggleable(isToggledHiddenByDefault: true)->label(__('Reference'))->searchable()->limit(12)->copyable()
-                    ->state(fn (TreasuryEntry $record): ?string => $record->can_view_operation ? $record->operation->uuid : null),
                 TextColumn::make('account.name')->label(__('Treasury account')),
                 TextColumn::make('account.location.name')->toggleable(isToggledHiddenByDefault: true)->label(__('Location'))->placeholder(__('Central administration')),
                 TextColumn::make('direction')->label(__('Direction'))->badge()->formatStateUsing(fn (string $state): string => __($state === 'in' ? 'Receipt' : 'Payment')),
@@ -72,7 +70,7 @@ class TreasuryHistory extends Page implements HasTable
                 TextColumn::make('operation.type')->toggleable(isToggledHiddenByDefault: true)->label(__('Entry type'))->formatStateUsing(fn (string $state): string => __(ucwords(str_replace('_', ' ', $state)))),
                 TextColumn::make('operation.effective_date')->label(__('Transaction date'))->date()->sortable(),
                 TextColumn::make('operation.source_reference')->toggleable(isToggledHiddenByDefault: true)->label(__('Transaction reference'))->searchable()
-                    ->state(fn (TreasuryEntry $record): ?string => $record->can_view_operation ? $record->operation->source_reference : null),
+                    ->state(fn (TreasuryEntry $record): ?string => $record->can_view_operation ? TreasuryOperationResource::sourceReference($record->operation) : null),
                 TextColumn::make('operation.posted_at')->toggleable(isToggledHiddenByDefault: true)->label(__('Posted at'))->dateTime(),
             ])->filters([
                 SelectFilter::make('account_id')->label(__('Treasury account'))->options(fn (): array => app(TreasuryWorkspace::class)->accountOptions(auth()->user())),
@@ -87,7 +85,6 @@ class TreasuryHistory extends Page implements HasTable
                 ? TreasuryOperationResource::getUrl('view', ['record' => $record->operation->uuid]) : null)
             ->recordActions([MasterDetail::action(fn (): array => [Section::make(__('Line details'))->columns(['default' => 1, 'sm' => 2])->schema([
                 TextEntry::make('operation.code')->label(__('Code'))->placeholder(__('Legacy / unlinked')),
-                TextEntry::make('operation.uuid')->label(__('Reference'))->copyable(),
                 TextEntry::make('account.name')->label(__('Treasury account')),
                 TextEntry::make('account.location.name')->label(__('Location'))->placeholder(__('Central administration')),
                 TextEntry::make('direction')->label(__('Direction'))->badge()->formatStateUsing(fn (string $state): string => __($state === 'in' ? 'Receipt' : 'Payment')),
@@ -99,7 +96,8 @@ class TreasuryHistory extends Page implements HasTable
                 })),
                 TextEntry::make('operation.type')->label(__('Entry type'))->formatStateUsing(fn (string $state): string => __(ucwords(str_replace('_', ' ', $state)))),
                 TextEntry::make('operation.effective_date')->label(__('Transaction date'))->date(),
-                TextEntry::make('operation.source_reference')->label(__('Transaction reference')),
+                TextEntry::make('operation.source_reference')->label(__('Transaction reference'))
+                    ->state(fn (TreasuryEntry $record): ?string => TreasuryOperationResource::sourceReference($record->operation)),
                 TextEntry::make('operation.posted_at')->label(__('Posted at'))->dateTime(),
             ])])->visible(fn (TreasuryEntry $record): bool => (bool) $record->can_view_operation)])->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }

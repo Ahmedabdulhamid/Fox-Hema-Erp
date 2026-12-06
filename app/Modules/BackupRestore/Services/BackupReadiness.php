@@ -69,13 +69,19 @@ class BackupReadiness
         if ($forDisplay) {
             $reasons = [...$reasons, ...$this->displayCapabilityBlockers($connection)];
         } else {
-            try {
-                if (! function_exists('sodium_crypto_secretstream_xchacha20poly1305_init_push')) {
-                    throw new BackupFailure('key_unavailable');
+            if (config('backup-restore.zip_enabled') === true) {
+                if (! class_exists(\ZipArchive::class)) {
+                    $reasons[] = 'zip_unavailable';
                 }
-                app(BackupKeyProvider::class)->withKey((string) config('backup-restore.key_id'), fn (#[\SensitiveParameter] string $key): bool => true);
-            } catch (Throwable $failure) {
-                $reasons[] = BackupFailure::sanitized($failure, 'key_unavailable')->getMessage();
+            } else {
+                try {
+                    if (! function_exists('sodium_crypto_secretstream_xchacha20poly1305_init_push')) {
+                        throw new BackupFailure('key_unavailable');
+                    }
+                    app(BackupKeyProvider::class)->withKey((string) config('backup-restore.key_id'), fn (#[\SensitiveParameter] string $key): bool => true);
+                } catch (Throwable $failure) {
+                    $reasons[] = BackupFailure::sanitized($failure, 'key_unavailable')->getMessage();
+                }
             }
             try {
                 app(DatabaseDumper::class)->client();
@@ -111,7 +117,8 @@ class BackupReadiness
             return [BackupFailure::sanitized($failure, 'dump_binary_unavailable')->getMessage()];
         }
 
-        $keyPath = config('backup-restore.key_files.'.config('backup-restore.key_id'));
+        $zipEnabled = config('backup-restore.zip_enabled') === true;
+        $keyPath = $zipEnabled ? null : config('backup-restore.key_files.'.config('backup-restore.key_id'));
         $dumpBinary = config('backup-restore.dump_binary');
         $systemRoot = getenv('SystemRoot') ?: 'C:\\Windows';
         $fingerprint = [
@@ -119,14 +126,15 @@ class BackupReadiness
             'environment' => app()->environment(),
             'php' => PHP_VERSION_ID,
             'os' => PHP_OS_FAMILY,
-            'sodium_secretstream_available' => function_exists('sodium_crypto_secretstream_xchacha20poly1305_init_push'),
+            'zip_enabled' => $zipEnabled,
+            'sodium_secretstream_available' => $zipEnabled || function_exists('sodium_crypto_secretstream_xchacha20poly1305_init_push'),
             'database' => [$connection->getDriverName(), $connection->getDatabaseName(), $connection->getConfig('host'),
                 $connection->getConfig('port'), $serverVersion],
-            'key_id' => config('backup-restore.key_id'),
-            'key_file' => $this->fileIdentity($keyPath),
+            'key_id' => $zipEnabled ? null : config('backup-restore.key_id'),
+            'key_file' => $zipEnabled ? null : $this->fileIdentity($keyPath),
             'key_exclusions' => [public_path(), config('filesystems.disks.public.root'), config('filesystems.disks.local.root'),
                 config('backup-restore.workspace_root'), config('backup-restore.restore.root')],
-            'app_key_fingerprint' => hash('sha256', (string) config('app.key')),
+            'app_key_fingerprint' => $zipEnabled ? null : hash('sha256', (string) config('app.key')),
             'dump_binary' => $this->fileIdentity($dumpBinary, true),
         ];
         if (PHP_OS_FAMILY === 'Windows') {
@@ -144,10 +152,16 @@ class BackupReadiness
         return Cache::store('file')->remember($cacheKey, self::DISPLAY_CAPABILITY_TTL_SECONDS, function (): array {
             $blockers = [];
             try {
-                if (! function_exists('sodium_crypto_secretstream_xchacha20poly1305_init_push')) {
-                    throw new BackupFailure('key_unavailable');
+                if (config('backup-restore.zip_enabled') === true) {
+                    if (! class_exists(\ZipArchive::class)) {
+                        throw new BackupFailure('zip_unavailable');
+                    }
+                } else {
+                    if (! function_exists('sodium_crypto_secretstream_xchacha20poly1305_init_push')) {
+                        throw new BackupFailure('key_unavailable');
+                    }
+                    app(BackupKeyProvider::class)->withKey((string) config('backup-restore.key_id'), fn (#[\SensitiveParameter] string $key): bool => true);
                 }
-                app(BackupKeyProvider::class)->withKey((string) config('backup-restore.key_id'), fn (#[\SensitiveParameter] string $key): bool => true);
             } catch (Throwable $failure) {
                 $blockers[] = BackupFailure::sanitized($failure, 'key_unavailable')->getMessage();
             }

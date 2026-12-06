@@ -63,7 +63,7 @@ class TreasuryWorkspace
 
         return TreasuryOperation::whereIn('account_id', clone $visible)
             ->where(fn (Builder $query) => $query->whereNull('destination_account_id')->orWhereIn('destination_account_id', clone $visible))
-            ->with(['account.location', 'destinationAccount', 'reversal', 'vendorPayment:id,uuid,payment_number,location_id']);
+            ->with(['account.location', 'destinationAccount', 'original', 'reversal', 'vendorPayment:id,uuid,payment_number,location_id']);
     }
 
     /** A branch may see its own transfer leg while the other account remains restricted. */
@@ -74,7 +74,7 @@ class TreasuryWorkspace
 
         return TreasuryEntry::whereIn('account_id', $visible)
             ->whereHas('operation', fn (Builder $query) => $query->where('status', 'posted'))
-            ->with(['account.location', 'operation'])
+            ->with(['account.location', 'operation.original'])
             ->withExists(['operation as can_view_operation' => fn (Builder $query) => $query->whereIn('treasury_operations.id', $operations)]);
     }
 

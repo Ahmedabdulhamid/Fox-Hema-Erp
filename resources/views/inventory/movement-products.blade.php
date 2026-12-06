@@ -19,7 +19,7 @@
                         <td><span class="fox-inventory-quantity fox-inventory-quantity-in"><bdi>+{{ \App\Models\QuantityFormatter::format((string) $group->incoming) }}</bdi></span></td>
                         <td><span class="fox-inventory-quantity fox-inventory-quantity-out"><bdi>{{ (float) $group->outgoing > 0 ? '−' : '' }}{{ \App\Models\QuantityFormatter::format((string) $group->outgoing) }}</bdi></span></td>
                         <td><bdi>{{ substr((string) $group->latest_at, 0, 16) }}</bdi></td>
-                        <td><x-filament::button size="sm" icon="heroicon-o-eye" wire:click="mountAction('movementHistory', { product: {{ $group->product_id }}, location: {{ $group->location_id }} })">{{ __('View Details') }}</x-filament::button></td>
+                        <td><x-filament::button class="fox-inventory-details-action" color="gray" size="sm" icon="heroicon-o-arrow-top-right-on-square" wire:click="mountAction('movementHistory', { product: {{ $group->product_id }}, location: {{ $group->location_id }} })">{{ __('View Details') }}</x-filament::button></td>
                     </tr>
                 @empty<tr><td colspan="7" class="fox-inventory-empty">{{ __('No matching inventory records') }}</td></tr>@endforelse</tbody>
             </table>

@@ -9,6 +9,7 @@ use App\Modules\BackupRestore\Services\BackupAccess;
 use App\Modules\BackupRestore\Services\BackupFailure;
 use App\Modules\BackupRestore\Services\BackupNameFormatter;
 use App\Modules\BackupRestore\Services\IsolatedRestoreCoordinator;
+use App\Modules\BackupRestore\Services\RecoveryArtifact;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
@@ -73,13 +74,81 @@ class RestoreCenter extends BackupPage
         $this->actor();
 
         return BackupRun::query()->where('status', 'available')->whereIn('verification_status', ['checksum_verified', 'restore_verified'])
-            ->latest('id')->limit(100)->get(['id', 'uuid', 'trigger', 'created_at', 'application_version', 'verification_status', 'size_bytes', 'file_count']);
+            ->whereNotNull('verified_at')
+            ->latest('id')->limit(100)->get([
+                'id', 'uuid', 'trigger', 'created_at', 'verified_at', 'application_version', 'verification_status', 'size_bytes', 'file_count',
+                'archive_format', 'destination_id', 'destination_snapshot', 'object_key', 'encryption_key_id', 'ciphertext_checksum',
+                'manifest_checksum', 'schema_checksum',
+            ]);
     }
 
     #[Computed]
     public function selectedBackup(): ?BackupRun
     {
         return $this->backupUuid === '' ? null : $this->backups->firstWhere('uuid', $this->backupUuid);
+    }
+
+    #[Computed]
+    public function selectedRecoveryAttempt(): ?BackupRestoreRun
+    {
+        $backup = $this->selectedBackup;
+        if ($backup === null || ! is_string($backup->ciphertext_checksum) || $backup->ciphertext_checksum === '') {
+            return null;
+        }
+
+        try {
+            $expectedIdentity = RecoveryArtifact::fromRun($backup)->identity;
+        } catch (BackupFailure $failure) {
+            if ($failure->getMessage() !== 'restore_identity_mismatch') {
+                throw $failure;
+            }
+
+            return null;
+        }
+
+        $attempts = BackupRestoreRun::query()->where('backup_run_id', $backup->id)
+            ->where('mode', 'verify_only')
+            ->where('artifact_checksum', $backup->ciphertext_checksum)
+            ->latest('id')->limit(50)
+            ->get(['id', 'status', 'completed_at', 'failure_code', 'artifact_checksum', 'artifact_identity', 'verification_findings']);
+
+        return $attempts->first(function (BackupRestoreRun $attempt) use ($expectedIdentity): bool {
+            $identity = $attempt->artifact_identity;
+            if (! is_array($identity)) {
+                return false;
+            }
+
+            $expected = $expectedIdentity;
+            ksort($expected);
+            ksort($identity);
+
+            return $expected === $identity;
+        });
+    }
+
+    #[Computed]
+    public function selectedRecoveryStatus(): string
+    {
+        $attempt = $this->selectedRecoveryAttempt;
+        if ($attempt === null) {
+            return 'not_requested';
+        }
+
+        if ($attempt->status === 'verified') {
+            $findings = $attempt->verification_findings ?? [];
+
+            return $attempt->completed_at !== null
+                && $attempt->artifact_checksum === $this->selectedBackup?->ciphertext_checksum
+                && ($findings['archive_integrity_verified'] ?? false) === true
+                && ($findings['isolated_restoration_completed'] ?? false) === true
+                && ($findings['isolated_restoration_verified'] ?? false) === true
+                ? 'verified'
+                : 'unverified';
+        }
+
+        return in_array($attempt->status, ['requested', 'verifying', 'failed', 'cancelled'], true)
+            ? $attempt->status
+            : 'failed';
     }
 
     /** @return Collection<int, BackupRestoreRun> */

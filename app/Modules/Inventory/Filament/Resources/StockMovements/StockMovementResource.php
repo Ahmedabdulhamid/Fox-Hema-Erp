@@ -96,7 +96,7 @@ class StockMovementResource extends Resource
             ->filtersFormWidth('4xl')->filtersFormMaxHeight('min(70dvh, calc(100dvh - 8rem))')
             ->defaultSort('created_at', 'desc')->paginationPageOptions([25, 50, 100])
             ->recordUrl(null)->recordActions([
-                Action::make('movementDetails')->label(__('View Details'))->modal()->slideOver()->modalWidth('4xl')->modalHeading(__('Stock Movements'))->modalSubmitAction(false)
+                Action::make('movementDetails')->label(__('View Details'))->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])->modal()->slideOver()->modalWidth('4xl')->modalHeading(__('Stock Movements'))->modalSubmitAction(false)
                     ->modalContent(fn (StockMovement $record) => view('inventory.movement-details', ['record' => $record])),
             ])->toolbarActions([]);
     }

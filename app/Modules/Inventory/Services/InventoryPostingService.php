@@ -8,9 +8,11 @@ use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Inventory\Data\StockPostingCommand;
 use App\Modules\Inventory\Data\SystemPostingContext;
 use App\Modules\Inventory\Enums\StockMovementType;
+use App\Modules\Inventory\Models\InventoryAdjustment;
 use App\Modules\Inventory\Models\SizeAllocationItem;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
+use App\Modules\InventoryCosting\Services\AdjustmentValuationService;
 use App\Modules\InventoryCosting\Services\SalesReturnValuationService;
 use App\Modules\InventoryCosting\Services\StockIssueValuationService;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
@@ -119,7 +121,8 @@ class InventoryPostingService
                         $quantity = $this->decimal((string) $next, 'quantity_on_hand');
                         if ($payload['reverses_movement_id'] !== null) {
                             $original = StockMovement::whereKey($payload['reverses_movement_id'])->lockForUpdate()->firstOrFail();
-                            if ($original->valuation_unit_cost !== null || (Schema::hasTable('inventory_cost_entries') && $original->inventoryCostEntry()->exists())) {
+                            if (($original->valuation_unit_cost !== null || (Schema::hasTable('inventory_cost_entries') && $original->inventoryCostEntry()->exists()))
+                                && (! $actor instanceof User || ! app(AdjustmentValuationService::class)->authorizesCommand($commands[$index], $actor))) {
                                 $this->invalid('reverses', 'Valued movements require a controlled stock and valuation reversal workflow.');
                             }
                             if ($original->posting_payload_hash === null || $original->variant_id !== $payload['variant_id']
@@ -222,6 +225,8 @@ class InventoryPostingService
         // Omit the new key for legacy commands, preserving every existing payload hash.
         if ($command->valuationUnitCost !== null) {
             $allocation = $command->reference instanceof SizeAllocationItem && $command->type === StockMovementType::Adjustment;
+            $adjustment = $command->reference instanceof InventoryAdjustment && $command->type === StockMovementType::Adjustment;
+            $adjustmentReversal = $command->reverses !== null && $command->type === StockMovementType::Adjustment;
             $sale = $command->reference instanceof SalesDeliveryItem && $command->type === StockMovementType::Sale;
             if ($return) {
                 $document = $command->reference;
@@ -232,6 +237,15 @@ class InventoryPostingService
             } elseif ($sale) {
                 if (! $actor instanceof User || ! app(StockIssueValuationService::class)->authorizesCommand($command, $actor)) {
                     $this->invalid('valuation', 'Sales issue costs must be computed inside the authorized delivery posting workflow.');
+                }
+            } elseif ($adjustment || $adjustmentReversal) {
+                if (! $actor instanceof User || ! app(AdjustmentValuationService::class)->authorizesCommand($command, $actor)) {
+                    $this->invalid('valuation', __('inventory.adjustments.validation.authorized_workflow_required'));
+                }
+                if ($adjustment && ($command->reference->status !== 'draft'
+                    || (int) $command->reference->variant_id !== (int) $command->variant->id
+                    || (int) $command->reference->location_id !== (int) $command->location->id)) {
+                    $this->invalid('valuation', __('inventory.adjustments.validation.document_mismatch'));
                 }
             } elseif ($allocation) {
                 if (! $actor instanceof User || DB::connection()->transactionLevel() === 0) {
@@ -254,7 +268,7 @@ class InventoryPostingService
                 || ! $actor instanceof User || DB::connection()->transactionLevel() === 0) {
                 $this->invalid('valuation', 'Six-decimal receipt valuation requires the authorized receipt transaction.');
             }
-            if (! $allocation && ! $sale && ! $return && ! $stockTransfer) {
+            if (! $allocation && ! $adjustment && ! $adjustmentReversal && ! $sale && ! $return && ! $stockTransfer) {
                 app(PurchasingAccess::class)->authorize($actor,
                     PurchasingPermissions::RECEIPTS_VIEW, (int) $command->location->id);
                 app(PurchasingAccess::class)->authorize($actor,

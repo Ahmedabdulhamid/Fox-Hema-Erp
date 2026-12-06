@@ -27,6 +27,10 @@ body:has(.fox-inventory-page) { --fox-sidebar-hover: #075b55; --fox-action: #087
 .fox-inventory-page .fi-ta-filters-above-content-ctn { background: var(--fox-primary-soft); border-block-end: 1px solid var(--fox-border); padding: 1rem 1.1rem; }
 .fox-inventory-page .fi-ta-filters-heading { color: var(--fox-ink); font-size: .85rem; }
 .fox-stock-balances-page :is(.fox-inventory-row-actions, .fi-ta-actions) .fi-btn { padding-block: .45rem; padding-inline: .85rem; border-radius: .5rem; }
+.fox-inventory-page .fox-inventory-details-action.fi-btn,
+.fox-inventory-page .fi-ta-actions .fi-btn { min-height: 2rem; padding: .35rem .6rem; border-color: var(--fox-border); background: transparent; color: var(--inventory-primary); font-size: .73rem; font-weight: 650; box-shadow: none; }
+.fox-inventory-page .fox-inventory-details-action.fi-btn:hover,
+.fox-inventory-page .fi-ta-actions .fi-btn:hover { border-color: color-mix(in srgb, var(--inventory-primary) 35%, var(--fox-border)); background: var(--fox-primary-soft); }
 .fox-inventory-page .fi-fo-field-label-content { font-size: .75rem; }
 .fox-inventory-page .fi-input-wrp { border-color: var(--fox-border); border-radius: .55rem; }
 .fox-inventory-page .fi-input-wrp:focus-within { border-color: var(--inventory-blue); }

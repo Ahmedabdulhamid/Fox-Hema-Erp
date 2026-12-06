@@ -65,10 +65,13 @@ final class RecoveryPackageDownload
     }
 
     /** @param resource $artifactStream
-     * @param resource $packageStream
+     * @param  resource  $packageStream
      */
     private function writePackage(BackupRun $run, mixed $artifactStream, mixed $packageStream): void
     {
+        if ($run->archive_format !== 'fhbk-v1/fhar-v1') {
+            throw new BackupFailure('archive_invalid');
+        }
         $destination = $run->destination()->firstOrFail();
         $identity = RecoveryArtifact::fromRun($run)->identity;
         $descriptor = [
@@ -139,7 +142,7 @@ final class RecoveryPackageDownload
     }
 
     /** @param resource $output
-     * @param resource $input
+     * @param  resource  $input
      */
     private function writeStreamMember(mixed $output, string $name, mixed $input, int $size, string $checksum, int &$written, int $maximum): void
     {
@@ -212,7 +215,7 @@ final class RecoveryPackageDownload
             .sprintf("%011o\0", time())
             .str_repeat(' ', 8)
             .$type.str_repeat("\0", 100)
-            ."ustar\0"."00"
+            ."ustar\0".'00'
             .str_repeat("\0", 32 + 32 + 8 + 8 + 155 + 12);
 
         if (strlen($header) !== 512) {

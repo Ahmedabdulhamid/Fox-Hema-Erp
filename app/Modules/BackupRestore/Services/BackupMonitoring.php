@@ -37,7 +37,9 @@ class BackupMonitoring
             && (bool) $policy?->retention_requested && $retentionBlockers === [];
 
         return ['last_verified' => BackupRun::query()->where('status', 'available')->whereNotNull('verified_at')
-            ->whereIn('verification_status', ['checksum_verified', 'restore_verified'])->latest('verified_at')->first(['uuid', 'trigger', 'created_at', 'verified_at', 'size_bytes']),
+            ->whereIn('verification_status', ['checksum_verified', 'restore_verified'])->latest('verified_at')->first([
+                'id', 'uuid', 'trigger', 'created_at', 'verified_at', 'size_bytes', 'ciphertext_checksum', 'archive_format', 'destination_id',
+            ]),
             'last_failed' => BackupRun::query()->where('status', 'failed')->latest('completed_at')->first(['uuid', 'trigger', 'created_at', 'failure_code', 'completed_at']), 'consecutive_failures' => $failures,
             'next_scheduled' => $policy?->schedule_requested ? app(BackupSchedule::class)->occurrence($policy, CarbonImmutable::now('UTC'), true) : null,
             'scheduling_effective' => (bool) $policy?->schedule_requested && $scheduleBlockers === [],

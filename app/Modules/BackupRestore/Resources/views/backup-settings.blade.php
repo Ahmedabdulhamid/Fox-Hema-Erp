@@ -1,4 +1,4 @@
-<x-filament-panels::page>
+<x-filament-panels::page class="fox-backup-page fox-backup-settings">
     <div class="space-y-5" dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}">
         <p class="text-sm text-gray-600 dark:text-gray-400">{{ __('backup_restore.page_subtitles.backup_settings') }}</p>
         @php
@@ -124,7 +124,7 @@
                 <details class="rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-900">
                     <summary class="cursor-pointer px-5 py-4 font-medium">{{ __('backup_restore.advanced_requirements') }}</summary>
                     <div class="space-y-3 border-t border-gray-200 px-5 py-4 text-sm dark:border-gray-700">
-                        <p>{{ __('backup_restore.online_capture_help') }}</p>
+                        <p>{{ $this->zipEnabled ? __('backup_restore.online_capture_help_zip') : __('backup_restore.online_capture_help') }}</p>
                         @if ($this->capturePrerequisites !== [])
                             <ul class="list-inside list-disc space-y-1 text-gray-600 dark:text-gray-400">
                                 @foreach ($this->capturePrerequisites as $reason)
@@ -132,7 +132,9 @@
                                 @endforeach
                             </ul>
                         @endif
-                        <p class="text-gray-600 dark:text-gray-400">{{ __('backup_restore.recovery_keys_help') }}</p>
+                        @if (! $this->zipEnabled)
+                            <p class="text-gray-600 dark:text-gray-400">{{ __('backup_restore.recovery_keys_help') }}</p>
+                        @endif
                     </div>
                 </details>
             </div>

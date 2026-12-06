@@ -1262,5 +1262,6 @@
     "Unknown sizes will be received as unallocated pieces. Choose colors and sizes during allocation; stock moves only when posted.": "Unknown sizes will be received as unallocated pieces. Choose colors and sizes during allocation; stock moves only when posted.",
     "Variants & inventory identities": "Variants & inventory identities",
     "Inventory identity": "Inventory identity",
-    "Unallocated pieces are separate inventory identities, not sellable size/color combinations.": "Unallocated pieces are separate inventory identities, not sellable size/color combinations."
+    "Unallocated pieces are separate inventory identities, not sellable size/color combinations.": "Unallocated pieces are separate inventory identities, not sellable size/color combinations.",
+    "Provider settlement account": "Provider settlement account"
 }

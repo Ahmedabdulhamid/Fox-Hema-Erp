@@ -99,15 +99,26 @@ class RestoreVerifier
         }
         $workspace->record('verification_checkpoint', ['check' => 'media']);
         $files = [];
+        $zip = ($manifest['format'] ?? null) === 'fox-hema-backup';
+        $databaseEntry = $zip ? 'database.sql' : 'database/database.sql';
         foreach ($manifest['files'] as $file) {
-            if ($file['path'] === 'database/database.sql') {
+            if ($file['path'] === $databaseEntry) {
                 continue;
             }
-            $path = $workspace->files->file('recovered/'.$file['path']);
+            if ($zip && str_starts_with($file['path'], 'storage/public/')) {
+                $relative = 'files/public/'.substr($file['path'], strlen('storage/public/'));
+            } elseif ($zip && str_starts_with($file['path'], 'storage/private/')) {
+                $relative = 'files/private/'.substr($file['path'], strlen('storage/private/'));
+            } elseif (! $zip) {
+                $relative = $file['path'];
+            } else {
+                throw new BackupFailure('archive_invalid');
+            }
+            $path = $workspace->files->file('recovered/'.$relative);
             if (is_link($path) || ! is_file($path) || filesize($path) !== $file['size'] || ! hash_equals($file['sha256'], hash_file('sha256', $path))) {
                 throw new BackupFailure('checksum_mismatch');
             }
-            $files[$file['path']] = true;
+            $files[$relative] = true;
             $tick();
         }
         $recovered = $workspace->files->path.'/recovered';

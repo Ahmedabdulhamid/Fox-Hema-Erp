@@ -69,6 +69,14 @@ class BackupSettings extends BackupPage
         ]));
     }
 
+    #[Computed]
+    public function zipEnabled(): bool
+    {
+        $this->actor();
+
+        return config('backup-restore.zip_enabled') === true;
+    }
+
     private function loadSettings(): void
     {
         $data = app(BackupSettingsStore::class)->policy($this->actor());

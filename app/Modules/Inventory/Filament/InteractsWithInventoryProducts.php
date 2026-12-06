@@ -37,7 +37,7 @@ trait InteractsWithInventoryProducts
 
     public function productDetailsAction(): Action
     {
-        return Action::make('productDetails')->label(__('View Details'))->modal()->slideOver()->modalWidth('5xl')
+        return Action::make('productDetails')->label(__('View Details'))->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])->modal()->slideOver()->modalWidth('5xl')
             ->modalHeading(__('Product Inventory'))->modalSubmitAction(false)
             ->visible(fn (): bool => app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::BALANCES))
             ->mountUsing(function (array $arguments): void {

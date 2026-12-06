@@ -96,7 +96,7 @@ final class RecoveryWorkspace
     public function removeTransient(): void
     {
         $this->assertOwned();
-        foreach (['artifact.fhbk', 'archive.plain', 'database', 'trusted-tables.sql', 'import.sql', 'import.sql.generated.jsonl', 'client.cnf'] as $path) {
+        foreach (['artifact.fhbk', 'artifact.zip', 'archive.plain', 'database', 'trusted-tables.sql', 'import.sql', 'import.sql.generated.jsonl', 'client.cnf'] as $path) {
             $this->files->remove($path);
         }
     }

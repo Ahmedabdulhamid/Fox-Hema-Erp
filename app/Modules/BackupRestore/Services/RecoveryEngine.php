@@ -9,7 +9,7 @@ use Throwable;
 class RecoveryEngine
 {
     /** @param array<string, mixed> $databaseSettings
-     * @param  Closure(string, Closure): void  $download  Writes only the supplied encrypted-artifact path.
+     * @param  Closure(string, Closure): void  $download  Writes only the supplied private artifact path.
      * @return array<string, mixed>
      */
     public function restore(RecoveryArtifact $artifact, RecoveryWorkspace $workspace, string $target, #[\SensitiveParameter] string $owner, #[\SensitiveParameter] array $databaseSettings, Closure $download, Closure $heartbeat, ?Closure $progress = null, bool $productionHostedApproval = false): array
@@ -52,22 +52,34 @@ class RecoveryEngine
             fclose($globalLock);
             throw new BackupFailure('restore_busy');
         }
+        $zip = $artifact->archiveFormat() === 'zip-v1';
         try {
             $workspace->record('downloading');
-            $encrypted = $workspace->files->file('artifact.fhbk');
-            $download($encrypted, $tick);
-            if (is_link($encrypted) || filesize($encrypted) !== $artifact->identity['size_bytes'] || ! hash_equals($artifact->identity['ciphertext_checksum'], hash_file('sha256', $encrypted))) {
+            $archivePath = $workspace->files->file($zip ? 'artifact.zip' : 'artifact.fhbk');
+            $download($archivePath, $tick);
+            if (is_link($archivePath) || filesize($archivePath) !== $artifact->identity['size_bytes']
+                || ! hash_equals($artifact->identity['ciphertext_checksum'], hash_file('sha256', $archivePath))) {
                 throw new BackupFailure('checksum_mismatch');
             }
-            $plain = $workspace->files->file('archive.plain');
-            $header = app(BackupEncryption::class)->decrypt($encrypted, $plain, $tick);
-            $verified = app(BackupArchive::class)->verify($plain, $tick);
-            $artifact->authenticate($header, $verified);
-            $manifest = $verified['manifest'];
+            if ($zip) {
+                $verified = app(StandardZipBackupArchive::class)->verify($archivePath, $tick, (int) config('backup-restore.restore.max_bytes'));
+                $artifact->authenticate([], $verified);
+                $manifest = $verified['manifest'];
+            } else {
+                $plain = $workspace->files->file('archive.plain');
+                $header = app(BackupEncryption::class)->decrypt($archivePath, $plain, $tick);
+                $verified = app(BackupArchive::class)->verify($plain, $tick);
+                $artifact->authenticate($header, $verified);
+                $manifest = $verified['manifest'];
+            }
             $triggerProfile = app(TrustedTreasuryTriggers::class)->authenticate($manifest);
             $workspace->record('archive_integrity_verified');
             $progress?->__invoke(['archive_integrity_verified' => true, 'isolated_restoration_completed' => false, 'isolated_restoration_verified' => false, 'production_recovery_ready' => false]);
-            $this->extract($plain, $workspace, $manifest, $tick);
+            if ($zip) {
+                app(StandardZipBackupArchive::class)->extractVerified($archivePath, $workspace->files, $artifact->identity['manifest_checksum'], $tick);
+            } else {
+                $this->extract($plain, $workspace, $manifest, $tick);
+            }
             $sqlSource = $workspace->files->file('database/database.sql');
             if ($triggerProfile !== null) {
                 app(TrustedTreasuryTriggers::class)->prepare($sqlSource, $workspace->files->file('trusted-tables.sql'), $triggerProfile, $tick);
@@ -89,13 +101,13 @@ class RecoveryEngine
             $progress?->__invoke(['archive_integrity_verified' => true, 'isolated_restoration_completed' => true, 'isolated_restoration_verified' => false, 'production_recovery_ready' => false]);
             $result = app(RestoreVerifier::class)->verify($database, $target, $workspace, $manifest, $counts, $tick);
             $workspace->record('isolated_restoration_verified', ['tables' => $result['tables_verified'], 'files' => $result['files_verified']]);
-            $workspace->removeTransient();
+            $this->removeTransient($workspace, $zip);
 
             return $result;
         } catch (Throwable $failure) {
             $safe = BackupFailure::sanitized($failure, 'restore_failed');
             $workspace->record('failed', ['failure_code' => $safe->getMessage()]);
-            $workspace->removeTransient();
+            $this->removeTransient($workspace, $zip);
             throw $safe;
         } finally {
             flock($lock, LOCK_UN);
@@ -103,6 +115,14 @@ class RecoveryEngine
             flock($globalLock, LOCK_UN);
             fclose($globalLock);
         }
+    }
+
+    private function removeTransient(RecoveryWorkspace $workspace, bool $zip): void
+    {
+        if ($zip) {
+            $workspace->files->remove('recovered');
+        }
+        $workspace->removeTransient();
     }
 
     /** @param array<string, mixed> $manifest */

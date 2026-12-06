@@ -1,4 +1,4 @@
-<x-filament-panels::page>
+<x-filament-panels::page class="fox-backup-page fox-restore-center">
     <div
         class="space-y-5"
         dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}"
@@ -45,18 +45,34 @@
             </form>
 
             @if ($this->selectedBackup)
+                @php
+                    $archiveIntegrityVerified = $this->selectedBackup->verified_at !== null
+                        && in_array($this->selectedBackup->verification_status, ['checksum_verified', 'restore_verified'], true);
+                    $selectedRecoveryStatus = $this->selectedRecoveryStatus;
+                    $selectedRecoveryAttempt = $this->selectedRecoveryAttempt;
+                @endphp
                 <div class="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-800">
                     <div class="flex flex-wrap items-start justify-between gap-3">
                         <div>
                             <p class="text-xs text-gray-500 dark:text-gray-400">{{ __('backup_restore.recovery.selected_backup') }}</p>
                             <h3 class="mt-1 font-semibold">{{ $this->displayNames[$this->selectedBackup->uuid] ?? '—' }}</h3>
                         </div>
-                        <x-filament::badge color="success">{{ __('backup_restore.recovery.verified') }}</x-filament::badge>
+                        <x-filament::badge :color="$archiveIntegrityVerified ? 'success' : 'gray'">
+                            {{ $archiveIntegrityVerified ? __('backup_restore.archive_integrity_verified') : __('backup_restore.recovery.unverified') }}
+                        </x-filament::badge>
                     </div>
                     <dl class="mt-4 grid gap-4 text-sm sm:grid-cols-2">
                         <div>
+                            <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.status') }}</dt>
+                            <dd class="mt-1 font-medium">{{ __('backup_restore.'.$this->selectedBackup->status) }}</dd>
+                        </div>
+                        <div>
                             <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.created_at') }}</dt>
                             <dd class="mt-1 font-medium">{{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->dateTime($this->selectedBackup->created_at) }}</dd>
+                        </div>
+                        <div>
+                            <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.trigger') }}</dt>
+                            <dd class="mt-1 font-medium">{{ __('backup_restore.backup_types.'.(in_array($this->selectedBackup->trigger, ['manual', 'scheduled'], true) ? $this->selectedBackup->trigger : 'other')) }}</dd>
                         </div>
                         <div>
                             <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.archive_size') }}</dt>
@@ -64,13 +80,32 @@
                         </div>
                         <div>
                             <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.archive_integrity') }}</dt>
-                            <dd class="mt-1">{{ __('backup_restore.recovery.verified') }}</dd>
+                            <dd class="mt-1">{{ $archiveIntegrityVerified ? __('backup_restore.archive_integrity_verified') : __('backup_restore.recovery.unverified') }}</dd>
                         </div>
                         <div>
                             <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.isolated_recovery') }}</dt>
-                            <dd class="mt-1">{{ __('backup_restore.recovery.verification_not_yet_run') }}</dd>
+                            <dd class="mt-1">
+                                @if ($selectedRecoveryStatus === 'verified')
+                                    {{ __('backup_restore.recovery.statuses.verified') }}
+                                @elseif ($selectedRecoveryStatus === 'unverified')
+                                    {{ __('backup_restore.recovery.unverified') }}
+                                @elseif ($selectedRecoveryStatus === 'not_requested')
+                                    {{ __('backup_restore.recovery.verification_not_yet_run') }}
+                                @else
+                                    {{ __('backup_restore.recovery.statuses.'.$selectedRecoveryStatus) }}
+                                @endif
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-gray-500 dark:text-gray-400">{{ __('backup_restore.production_restoration') }}</dt>
+                            <dd class="mt-1">{{ __('backup_restore.production_restoration_not_performed') }}</dd>
                         </div>
                     </dl>
+                    @if ($selectedRecoveryStatus === 'failed' && $selectedRecoveryAttempt?->failure_code)
+                        <p role="alert" class="mt-4 rounded-lg bg-danger-50 px-4 py-3 text-sm text-danger-700 dark:bg-danger-400/10 dark:text-danger-300">
+                            {{ app(\App\Modules\BackupRestore\Services\BackupNameFormatter::class)->failureMessage($selectedRecoveryAttempt->failure_code) }}
+                        </p>
+                    @endif
                 </div>
             @else
                 <div class="mt-4 flex items-center gap-3 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 dark:border-gray-700 dark:bg-gray-800">

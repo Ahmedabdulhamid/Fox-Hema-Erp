@@ -13,7 +13,6 @@ use App\Modules\BackupRestore\Services\BackupNameFormatter;
 use App\Modules\BackupRestore\Services\BackupPermissions;
 use App\Modules\BackupRestore\Services\BackupReadiness;
 use App\Modules\BackupRestore\Services\RecoveryPackageSigning;
-use App\Modules\BackupRestore\Filament\Pages\RestoreCenter;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -120,13 +119,18 @@ class BackupHistory extends BackupPage
                 ->visible(fn (): bool => app(BackupAccess::class)->allows(auth()->user(), 'backups.run'))
                 ->disabled(fn (): bool => $this->blockers !== [])
                 ->tooltip(fn (): ?string => $this->blockers !== [] ? __('backup_restore.engine_blocked') : null)
-                ->requiresConfirmation()->modalDescription(__('backup_restore.manual_confirmation'))
+                ->requiresConfirmation()->modalDescription(config('backup-restore.zip_enabled') === true
+                    ? __('backup_restore.manual_confirmation_zip')
+                    : __('backup_restore.manual_confirmation'))
                 ->action(fn () => $this->requestManualBackup()),
-            Action::make('downloadLatestRecoveryPackage')->label(__('backup_restore.download_recovery_package'))
+            Action::make('downloadLatestBackup')->label(__('backup_restore.download_archive'))
                 ->icon('heroicon-o-arrow-down-tray')
-                ->visible(fn (): bool => $this->latestVerifiedBackup() !== null && $this->canDownload
-                    && $this->recoveryPackageSigningAvailable)
-                ->url(fn (): string => route('backups.recovery-package', ['uuid' => $this->latestVerifiedBackup()->uuid])),
+                ->visible(fn (): bool => $this->latestVerifiedBackup() !== null && ! $this->isLegacyBackup($this->latestVerifiedBackup()) && $this->canDownload)
+                ->url(fn (): string => route('backups.download', ['uuid' => $this->latestVerifiedBackup()->uuid])),
+            Action::make('downloadLatestLegacyBackup')->label(__('backup_restore.download_legacy_backup'))
+                ->icon('heroicon-o-arrow-down-tray')
+                ->visible(fn (): bool => $this->latestVerifiedBackup() !== null && $this->isLegacyBackup($this->latestVerifiedBackup()) && $this->canDownload)
+                ->url(fn (): string => route('backups.download', ['uuid' => $this->latestVerifiedBackup()->uuid])),
             Action::make('verifyLatestBackup')->label(__('backup_restore.verify_backup'))
                 ->icon('heroicon-o-shield-check')->color('gray')
                 ->visible(fn (): bool => $this->canVerify)
@@ -139,6 +143,11 @@ class BackupHistory extends BackupPage
     public function latestVerifiedBackup(): ?BackupRun
     {
         return $this->monitoring['last_verified'];
+    }
+
+    public function isLegacyBackup(BackupRun $run): bool
+    {
+        return $run->archive_format !== 'zip-v1';
     }
 
     #[Computed]
@@ -218,8 +227,9 @@ class BackupHistory extends BackupPage
 
         return BackupRun::query()->where('uuid', $this->detailsUuid)
             ->select(['id', 'uuid', 'trigger', 'status', 'verification_status', 'created_at', 'started_at', 'completed_at', 'verified_at', 'failure_code',
-                'application_version', 'size_bytes', 'file_count', 'legal_hold', 'ciphertext_checksum'])
+                'application_version', 'size_bytes', 'file_count', 'legal_hold', 'ciphertext_checksum', 'archive_format', 'destination_id'])
             ->selectSub($this->verifiedRestoreEvidenceQuery(), 'has_verified_isolated_recovery')
+            ->with('destination:id,name,bucket')
             ->with(['restores' => fn ($query) => $query->where('mode', 'verify_only')->latest('id')->limit(1)])
             ->first();
     }
@@ -258,10 +268,11 @@ class BackupHistory extends BackupPage
         $this->actor();
         $this->validate(['status' => ['nullable', Rule::in(['queued', 'capturing', 'encrypting', 'uploading', 'verifying', 'available', 'failed', 'cancelled', 'deleting', 'deletion_failed', 'deleted'])]]);
 
-        return BackupRun::query()->select(['id', 'uuid', 'status', 'verification_status', 'trigger', 'created_at', 'started_at', 'captured_at', 'completed_at', 'verified_at', 'failure_code', 'application_version', 'size_bytes', 'file_count', 'legal_hold', 'ciphertext_checksum'])
+        return BackupRun::query()->select(['id', 'uuid', 'status', 'verification_status', 'trigger', 'created_at', 'started_at', 'captured_at', 'completed_at', 'verified_at', 'failure_code', 'application_version', 'size_bytes', 'file_count', 'legal_hold', 'ciphertext_checksum', 'archive_format', 'destination_id'])
             ->selectSub($this->verifiedRestoreEvidenceQuery(), 'has_verified_isolated_recovery')
             ->selectSub($this->latestRestoreAttemptStatusQuery(), 'latest_restore_attempt_status')
             ->selectRaw("JSON_UNQUOTE(JSON_EXTRACT(destination_snapshot, '$.cleanup_required')) AS cleanup_required")
+            ->with('destination:id,name,bucket')
             ->when($this->status !== '', fn ($query) => $query->where('status', $this->status))
             ->latest('id')->paginate(20);
     }

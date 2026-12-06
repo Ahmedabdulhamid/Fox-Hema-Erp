@@ -16,7 +16,7 @@ abstract class PremiumViewRecord extends ViewRecord
         return view('filament.components.record-heading', [
             'icon' => $this->getRecordHeaderIcon(),
             'resourceLabel' => static::getResource()::getModelLabel(),
-            'title' => $this->getRecordTitle(),
+            'title' => $this->resolveRecordTitle($this->getRecord()),
         ]);
     }
 
@@ -50,7 +50,7 @@ abstract class PremiumViewRecord extends ViewRecord
     /** @param array<string, mixed> $attributes */
     private function resolveRecordReference(Model $record, array $attributes): ?string
     {
-        foreach (['code', 'number', 'reference_number', 'reference', 'default_sku', 'sku', 'uuid'] as $attribute) {
+        foreach (['code', 'number', 'reference_number', 'reference', 'default_sku', 'sku'] as $attribute) {
             if (! array_key_exists($attribute, $attributes)) {
                 continue;
             }
@@ -62,6 +62,28 @@ abstract class PremiumViewRecord extends ViewRecord
         }
 
         return null;
+    }
+
+    private function resolveRecordTitle(Model $record): string
+    {
+        foreach (['name', 'display_name', 'title', 'code', 'number', 'reference_number', 'reference', 'default_sku', 'sku'] as $attribute) {
+            $value = $record->getAttribute($attribute);
+            if (filled($value)) {
+                return (string) $value;
+            }
+        }
+
+        foreach ($record->getAttributes() as $attribute => $value) {
+            if (str_ends_with($attribute, '_number') && filled($value)) {
+                return (string) $value;
+            }
+        }
+
+        if (filled($record->getAttribute('display_reference'))) {
+            return (string) $record->getAttribute('display_reference');
+        }
+
+        return __('admin_ui.record');
     }
 
     /** @param array<string, mixed> $attributes @return array{label: string, tone: string}|null */

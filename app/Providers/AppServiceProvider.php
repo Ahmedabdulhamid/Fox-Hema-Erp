@@ -16,6 +16,7 @@ use App\Modules\Inventory\Policies\SizeAllocationPolicy;
 use App\Modules\Inventory\Policies\StockBalancePolicy;
 use App\Modules\Inventory\Policies\StockMovementPolicy;
 use App\Modules\Inventory\Policies\StockReplenishmentRequestPolicy;
+use App\Modules\InventoryCosting\Services\AdjustmentValuationService;
 use App\Modules\InventoryCosting\Services\SalesReturnValuationService;
 use App\Modules\InventoryCosting\Services\StockIssueValuationService;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
@@ -87,6 +88,7 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(ReadModelCache::class);
+        $this->app->scoped(AdjustmentValuationService::class);
         $this->app->scoped(StockIssueValuationService::class);
         $this->app->scoped(StockTransferValuationService::class);
         $this->app->scoped(SalesReturnValuationService::class);

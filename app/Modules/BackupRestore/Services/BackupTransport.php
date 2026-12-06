@@ -21,9 +21,10 @@ class BackupTransport
             if ($client->doesObjectExistV2($bucket, $key) || filesize($path) > self::PART * 10000) {
                 throw new BackupFailure('upload_failed');
             }
+            $zip = $run->archive_format === 'zip-v1';
             $tick();
-            $created = $client->createMultipartUpload(['Bucket' => $bucket, 'Key' => $key, 'ContentType' => 'application/octet-stream',
-                'Metadata' => ['format' => 'fhbk-v1', 'sha256' => $run->ciphertext_checksum, 'application' => 'fox-hema-erp',
+            $created = $client->createMultipartUpload(['Bucket' => $bucket, 'Key' => $key, 'ContentType' => $zip ? 'application/zip' : 'application/octet-stream',
+                'Metadata' => ['format' => $zip ? 'zip-v1' : 'fhbk-v1', 'sha256' => $run->ciphertext_checksum, 'application' => 'fox-hema-erp',
                     'run-uuid' => $run->uuid, 'attempt-uuid' => $run->destination_snapshot['attempt_uuid']]]);
             $uploadId = (string) $created['UploadId'];
             if ($uploadId === '') {
@@ -112,7 +113,9 @@ class BackupTransport
         $body = null;
         try {
             $head = $client->headObject(['Bucket' => $bucket, 'Key' => $key]);
-            if ($expectedSize < 1 || $expectedSize > (int) config('backup-restore.max_archive_bytes') + (int) config('backup-restore.max_manifest_bytes') + 1048576 || (int) $head['ContentLength'] !== $expectedSize) {
+            $maximumSize = (int) config('backup-restore.max_archive_bytes') + (int) config('backup-restore.max_manifest_bytes')
+                + ((int) config('backup-restore.max_files') * 2048) + 65536;
+            if ($expectedSize < 1 || $expectedSize > $maximumSize || (int) $head['ContentLength'] !== $expectedSize) {
                 throw new BackupFailure('checksum_mismatch');
             }
             $response = $client->getObject(['Bucket' => $bucket, 'Key' => $key, '@http' => ['stream' => true, 'read_timeout' => R2Storage::REQUEST_TIMEOUT_SECONDS]]);
@@ -171,6 +174,17 @@ class BackupTransport
         }
         BackupWorkspace::assertRelative($run->object_key);
         BackupWorkspace::assertRelative($snapshot['prefix']);
+        $format = $run->archive_format ?? 'fhbk-v1/fhar-v1';
+        if (! in_array($format, ['zip-v1', 'fhbk-v1/fhar-v1'], true)) {
+            throw new BackupFailure('upload_failed');
+        }
+        if ($format === 'zip-v1') {
+            $attempt = $snapshot['attempt_uuid'] ?? null;
+            if (! is_string($attempt) || $run->object_key !== 'runs/'.$run->uuid.'/attempt-'.$attempt.'.zip'
+                || $run->encryption_key_id !== null) {
+                throw new BackupFailure('upload_failed');
+            }
+        }
 
         return [app(R2Storage::class)->disk($destination)->getClient(), $destination->bucket, $snapshot['prefix'].'/'.$run->object_key];
     }

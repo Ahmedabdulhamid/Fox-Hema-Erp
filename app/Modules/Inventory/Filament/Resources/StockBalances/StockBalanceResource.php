@@ -74,7 +74,7 @@ class StockBalanceResource extends Resource
             ...InventoryFilters::catalog(InventoryPermissions::BALANCES, 'balances'),
         ])->defaultSort('updated_at', 'desc')->paginationPageOptions([25, 50, 100])
             ->recordUrl(null)->recordActions([
-                Action::make('productInventory')->label(__('View Details'))->button()->color('primary')->icon('heroicon-o-eye')->size('sm')->modalSubmitAction(false)->slideOver()->modalWidth('5xl')
+                Action::make('productInventory')->label(__('View Details'))->button()->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])->modalSubmitAction(false)->slideOver()->modalWidth('5xl')
                     ->mountUsing(function (StockBalance $record, InventoryListRecords $livewire): void {
                         $livewire->inventoryDrawerLocation = (int) $record->location_id;
                         $livewire->inventoryDrawerTab = 'overview';

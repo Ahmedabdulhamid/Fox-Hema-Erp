@@ -9,8 +9,10 @@ use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductExport as ExportRecord;
 use App\Modules\Products\Services\ProductCatalogManager;
 use App\Modules\Products\Services\ProductExport;
+use App\Modules\Products\Services\ProductImportAccess;
 use App\Modules\Products\Services\ProductsAccess;
 use Filament\Actions\Action;
+use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkAction;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
@@ -44,7 +46,7 @@ class ProductsTable
                 return $query->where(function (Builder $query) use ($search): void {
                     $query->where('name', 'like', '%'.$search.'%')->orWhere('default_sku', 'like', '%'.$search.'%')->orWhereHas('variants', fn (Builder $variants): Builder => $variants->where('sku', 'like', '%'.$search.'%')->orWhere('barcode', 'like', '%'.$search.'%'));
                 });
-            })->sortable(),
+            })->sortable()->limit(48)->tooltip(fn (Product $record): string => $record->name),
             IconColumn::make('is_active')->toggleable(isToggledHiddenByDefault: true)->label(__('Active'))->boolean(),
             TextColumn::make('default_sku')->label(__('Catalog SKU')),
             TextColumn::make('brand.name')->toggleable(isToggledHiddenByDefault: true)->label(__('Brand')),
@@ -62,13 +64,18 @@ class ProductsTable
                 Filter::make('missing_variants')->label(__('Missing variants'))->query(fn (Builder $query): Builder => $query->doesntHave('variants'))])->defaultSort('name')->recordAction(null)->recordActions([
                     ViewAction::make(), EditAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record))),
                 ])->headerActions([
-                    Action::make('exportAll')->label(__('product_export.all'))->icon('heroicon-o-arrow-down-tray')
-                        ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.view'))
-                        ->action(fn () => self::exportProducts(ProductResource::getEloquentQuery())),
-                    Action::make('exportHistory')->label(__('product_export.history'))->icon('heroicon-o-clock')
-                        ->modalContent(fn () => view('products.export-history', ['exports' => ExportRecord::where('actor_id', auth()->id())
-                            ->where('location_id', getPermissionsTeamId())->latest('id')->limit(20)->get()]))
-                        ->modalSubmitAction(false)->modalCancelActionLabel(__('Close')),
+                    ActionGroup::make([
+                        Action::make('importExcel')->label(__('product_import.title'))->icon('heroicon-o-arrow-up-tray')
+                            ->visible(fn (): bool => app(ProductImportAccess::class)->allows(auth()->user()))
+                            ->url(fn (): string => ProductResource::getUrl('import')),
+                        Action::make('exportAll')->label(__('product_export.all'))->icon('heroicon-o-arrow-down-tray')
+                            ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.view'))
+                            ->action(fn () => self::exportProducts(ProductResource::getEloquentQuery())),
+                        Action::make('exportHistory')->label(__('product_export.history'))->icon('heroicon-o-clock')
+                            ->modalContent(fn () => view('products.export-history', ['exports' => ExportRecord::where('actor_id', auth()->id())
+                                ->where('location_id', getPermissionsTeamId())->latest('id')->limit(20)->get()]))
+                            ->modalSubmitAction(false)->modalCancelActionLabel(__('Close')),
+                    ])->label(__('Excel'))->icon('heroicon-o-table-cells')->button()->color('gray'),
                 ])->toolbarActions([
                     BulkAction::make('exportSelected')->label(__('product_export.selected'))->icon('heroicon-o-arrow-down-tray')
                         ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.view'))

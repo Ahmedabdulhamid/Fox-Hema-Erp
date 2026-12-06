@@ -33,6 +33,7 @@ return [
         'schedule_grace_minutes' => 60,
     ],
     'database' => env('BACKUP_DATABASE', 'fox_hema_pos'),
+    'zip_enabled' => env('BACKUP_ZIP_ENABLED', false),
     'dump_binary' => env('BACKUP_DUMP_BINARY'),
     'dump_timeout' => 120,
     'queue_connection' => env('BACKUP_QUEUE_CONNECTION', 'backup_database'),

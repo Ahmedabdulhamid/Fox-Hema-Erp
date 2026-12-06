@@ -2,25 +2,30 @@
 
 namespace Tests\Feature;
 
+use App\Modules\AccessManagement\Models\Module;
+use App\Modules\AccessManagement\Services\ModuleRegistry;
+use App\Modules\BackupRestore\Models\BackupDestination;
+use App\Modules\BackupRestore\Models\BackupOperationLease;
+use App\Modules\BackupRestore\Models\BackupRun;
 use App\Modules\BackupRestore\Services\BackupArchive;
 use App\Modules\BackupRestore\Services\BackupEncryption;
 use App\Modules\BackupRestore\Services\BackupFailure;
 use App\Modules\BackupRestore\Services\BackupLease;
+use App\Modules\BackupRestore\Services\BackupLeaseManager;
+use App\Modules\BackupRestore\Services\BackupTransport;
 use App\Modules\BackupRestore\Services\BackupWorkspace;
 use App\Modules\BackupRestore\Services\PrivateFiles;
+use App\Modules\BackupRestore\Services\R2Storage;
+use App\Modules\BackupRestore\Services\RecoveryArtifact;
 use App\Modules\BackupRestore\Services\RecoveryDatabase;
+use App\Modules\BackupRestore\Services\RecoveryEngine;
 use App\Modules\BackupRestore\Services\RecoveryPackageDownload;
 use App\Modules\BackupRestore\Services\RecoveryPackageVerifier;
 use App\Modules\BackupRestore\Services\RecoveryResultAuthenticator;
 use App\Modules\BackupRestore\Services\RecoverySql;
 use App\Modules\BackupRestore\Services\RecoveryWorkspace;
-use App\Modules\BackupRestore\Services\R2Storage;
 use App\Modules\BackupRestore\Services\RestoreVerifier;
-use App\Modules\BackupRestore\Models\BackupDestination;
-use App\Modules\BackupRestore\Models\BackupRun;
-use App\Modules\AccessManagement\Models\Module;
-use App\Modules\AccessManagement\Models\User;
-use App\Modules\AccessManagement\Services\ModuleRegistry;
+use App\Modules\BackupRestore\Services\StandardZipBackupArchive;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -526,6 +531,215 @@ class DisposableRecoveryPipelineTest extends TestCase
         }
         file_put_contents(storage_path('framework/testing/phase6b/full-schema-language-probe.json'), json_encode($result, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
         $this->assertNull($this->recoveryWorkspace);
+    }
+
+    public function test_standard_zip_backup_and_isolated_restore_end_to_end(): void
+    {
+        $this->assertSame(33317, (int) DB::connection()->getConfig('port'));
+        config([
+            'backup-restore.release_id' => 'synthetic-zip-e2e-release',
+            'backup-restore.key_id' => null,
+            'backup-restore.key_files' => [],
+            'backup-restore.package_signing' => [],
+            'backup-restore.restore.enabled' => true,
+            'backup-restore.restore.client_binary' => $this->recoveryClientBinary($this->backupTestRoot),
+        ]);
+
+        $runUuid = (string) Str::uuid();
+        $attemptUuid = (string) Str::uuid();
+        $backupWorkspace = BackupWorkspace::forLease(new BackupLease($runUuid, bin2hex(random_bytes(32)), 1));
+        $dumpPath = $backupWorkspace->file('database.sql');
+        file_put_contents($dumpPath, $this->recoveryDump($this->backupTestRoot, $this->source, [
+            '--single-transaction',
+            '--skip-lock-tables',
+            '--hex-blob',
+            '--skip-triggers',
+            '--routines=false',
+            '--events=false',
+        ]));
+
+        $tables = ['branches', 'brands', 'product_images', 'sales_invoices', 'stock_movements', 'synthetic_ledger_entries'];
+        $before = $this->rows($this->sourceConnection, $tables);
+        $schemaChecksum = app(RestoreVerifier::class)->schemaChecksum($this->sourceConnection);
+        $files = [[
+            'path' => 'database/database.sql',
+            'source' => $dumpPath,
+            'size' => filesize($dumpPath),
+            'sha256' => hash_file('sha256', $dumpPath),
+            'mtime' => 1,
+            'mode' => 0600,
+        ]];
+        $mediaContents = [
+            'files/public/brand.png' => 'synthetic-zip-brand',
+            'files/public/products/shirt.png' => 'synthetic-zip-shirt',
+            'files/private/master-data/exports/12345678-1234-4234-8234-123456789abc.xlsx' => "id,value\n1,synthetic\n",
+        ];
+        $expectedMediaChecksums = [];
+        foreach ($mediaContents as $path => $contents) {
+            $sourcePath = $backupWorkspace->file(substr(hash('sha256', $path), 0, 16).'.bin');
+            file_put_contents($sourcePath, $contents);
+            $files[] = [
+                'path' => $path,
+                'source' => $sourcePath,
+                'size' => filesize($sourcePath),
+                'sha256' => hash_file('sha256', $sourcePath),
+                'mtime' => 1,
+                'mode' => 0600,
+            ];
+            $archivePath = str_starts_with($path, 'files/public/')
+                ? 'storage/public/'.substr($path, strlen('files/public/'))
+                : 'storage/private/'.substr($path, strlen('files/private/'));
+            $expectedMediaChecksums[$archivePath] = hash_file('sha256', $sourcePath);
+        }
+
+        $archive = app(StandardZipBackupArchive::class)->build($backupWorkspace, $files, [
+            'run_uuid' => $runUuid,
+            'attempt_uuid' => $attemptUuid,
+            'fence' => 1,
+            'release_id' => config('backup-restore.release_id'),
+            'composer_lock_checksum' => hash_file('sha256', base_path('composer.lock')),
+            'consistency_mode' => 'online_transactional',
+            'database' => [
+                'database' => $this->source,
+                'schema_checksum' => $schemaChecksum,
+                'migrations' => [],
+                'row_counts' => array_map('count', $before),
+            ],
+        ], static fn () => null);
+        $verifiedArchive = app(StandardZipBackupArchive::class)->verify($archive['path'], static fn () => null);
+        $this->assertSame($archive['manifest_checksum'], $verifiedArchive['manifest_checksum']);
+        $this->assertSame('fox-hema-backup', $verifiedArchive['manifest']['format']);
+        $this->assertSame($schemaChecksum, $verifiedArchive['manifest']['schema_checksum']);
+        $this->assertSame('database.sql', $verifiedArchive['manifest']['files'][0]['path']);
+        $this->assertSame(hash_file('sha256', $dumpPath), $verifiedArchive['manifest']['files'][0]['sha256']);
+
+        $destination = BackupDestination::factory()->create([
+            'name' => 'Synthetic standard ZIP destination',
+            'bucket' => 'synthetic-standard-zip',
+            'prefix' => 'synthetic-zip-namespace',
+            'status' => 'active',
+        ])->fresh();
+        $objectKey = 'runs/'.$runUuid.'/attempt-'.$attemptUuid.'.zip';
+        $archiveChecksum = hash_file('sha256', $archive['path']);
+        $run = BackupRun::factory()->create([
+            'uuid' => $runUuid,
+            'destination_id' => $destination->id,
+            'status' => 'available',
+            'verification_status' => 'checksum_verified',
+            'verified_at' => now(),
+            'completed_at' => now(),
+            'archive_format' => 'zip-v1',
+            'encryption_key_id' => null,
+            'application_version' => config('backup-restore.release_id'),
+            'schema_checksum' => $schemaChecksum,
+            'manifest_checksum' => $archive['manifest_checksum'],
+            'ciphertext_checksum' => $archiveChecksum,
+            'size_bytes' => filesize($archive['path']),
+            'file_count' => $verifiedArchive['file_count'],
+            'object_key' => $objectKey,
+            'destination_snapshot' => [
+                'endpoint' => $destination->endpoint,
+                'bucket' => $destination->bucket,
+                'prefix' => $destination->prefix,
+                'configuration_version' => $destination->configuration_version,
+                'attempt_uuid' => $attemptUuid,
+                'fence' => 1,
+                'database_name' => $this->source,
+            ],
+        ]);
+
+        $objectDisk = Storage::fake('standard-zip-r2-'.bin2hex(random_bytes(8)));
+        $this->fakeDiskRoot = $objectDisk->path('');
+        $objectStore = new BackupS3Fake($objectDisk);
+        app()->instance(R2Storage::class, new FakeBackupR2Storage($objectStore));
+        $backupLease = new BackupLease($runUuid, bin2hex(random_bytes(32)), 1);
+        BackupOperationLease::query()->create([
+            'scope' => 'global',
+            'operation_uuid' => $runUuid,
+            'operation_type' => 'backup',
+            'owner_token' => $backupLease->owner,
+            'fencing_number' => 1,
+            'heartbeat_at' => now(),
+            'expires_at' => now()->addMinutes(10),
+        ]);
+        $transport = app(BackupTransport::class);
+        try {
+            $transport->upload($run, $archive['path'], $backupLease, static fn () => null);
+        } finally {
+            app(BackupLeaseManager::class)->release($backupLease);
+        }
+
+        $storageKey = $destination->prefix.'/'.$objectKey;
+        $this->assertContains('CompleteMultipartUpload', $objectStore->commands);
+        $this->assertSame('zip-v1', $objectStore->metadata[$storageKey]['format']);
+        $downloadedPath = $backupWorkspace->file('downloaded.zip');
+        $transport->download($run, $downloadedPath, static fn () => null);
+        $this->assertContains('GetObject', $objectStore->commands);
+        $this->assertSame($archiveChecksum, hash_file('sha256', $downloadedPath));
+        $downloadedVerification = app(StandardZipBackupArchive::class)->verify($downloadedPath, static fn () => null);
+        $this->assertSame($run->manifest_checksum, $downloadedVerification['manifest_checksum']);
+
+        $artifact = new RecoveryArtifact([
+            'run_uuid' => $runUuid,
+            'attempt_uuid' => $attemptUuid,
+            'fence' => 1,
+            'archive_format' => 'zip-v1',
+            'key_id' => null,
+            'release_id' => config('backup-restore.release_id'),
+            'source_database' => $this->source,
+            'ciphertext_checksum' => $run->ciphertext_checksum,
+            'manifest_checksum' => $run->manifest_checksum,
+            'schema_checksum' => $run->schema_checksum,
+            'size_bytes' => $run->size_bytes,
+            'file_count' => $run->file_count,
+        ]);
+        $this->assertNull($artifact->identity['key_id']);
+        $operation = bin2hex(random_bytes(16));
+        $owner = bin2hex(random_bytes(32));
+        $workspace = RecoveryWorkspace::create($operation, $owner);
+        $this->recoveryWorkspace = $workspace;
+        $this->recoveryOwner = $owner;
+        $restoredMediaChecksums = [];
+        $heartbeat = function () use ($workspace, $expectedMediaChecksums, &$restoredMediaChecksums): void {
+            foreach ($expectedMediaChecksums as $archivePath => $checksum) {
+                $relative = str_starts_with($archivePath, 'storage/public/')
+                    ? 'files/public/'.substr($archivePath, strlen('storage/public/'))
+                    : 'files/private/'.substr($archivePath, strlen('storage/private/'));
+                $recoveredPath = $workspace->files->file('recovered/'.$relative);
+                if (is_file($recoveredPath)) {
+                    $restoredMediaChecksums[$archivePath] = hash_file('sha256', $recoveredPath);
+                }
+            }
+        };
+        $target = 'fh_recovery_'.$operation;
+        $result = app(RecoveryEngine::class)->restore(
+            $artifact,
+            $workspace,
+            $target,
+            $owner,
+            $this->settings,
+            static function (string $path, \Closure $tick) use ($transport, $run): void {
+                $transport->download($run, $path, $tick);
+            },
+            $heartbeat,
+        );
+
+        $this->assertTrue($result['archive_integrity_verified']);
+        $this->assertTrue($result['isolated_restoration_completed']);
+        $this->assertTrue($result['isolated_restoration_verified']);
+        $this->assertFalse($result['production_recovery_ready']);
+        $this->assertSame(3, $result['foreign_keys_verified']);
+        $this->assertSame(count($expectedMediaChecksums), $result['files_verified']);
+        ksort($expectedMediaChecksums);
+        ksort($restoredMediaChecksums);
+        $this->assertSame($expectedMediaChecksums, $restoredMediaChecksums);
+
+        $this->sourceConnection->exec('USE '.$target);
+        $this->assertSame($before, $this->rows($this->sourceConnection, $tables));
+        $this->assertSame($schemaChecksum, app(RestoreVerifier::class)->schemaChecksum($this->sourceConnection));
+        $this->sourceConnection->exec('USE '.$this->source);
+        $this->assertSame($before, $this->rows($this->sourceConnection, $tables));
+        $this->assertSame($schemaChecksum, app(RestoreVerifier::class)->schemaChecksum($this->sourceConnection));
     }
 
     /** @param list<string> $tables

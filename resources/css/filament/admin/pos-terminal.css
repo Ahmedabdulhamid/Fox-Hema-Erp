@@ -153,6 +153,7 @@
     [data-pos-terminal] .fox-pos-product-grid { display: grid; flex: 0 0 auto; overflow: visible; align-content: start; grid-auto-rows: max-content; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr)); gap: .8rem; padding: .15rem .25rem .5rem 0; }
     [data-pos-terminal] .fox-pos-product-card { min-width: 0; height: 100%; display: flex; flex-direction: column; box-sizing: border-box; padding: .75rem; border: 1px solid var(--fox-border); border-radius: 1rem; background: var(--fox-surface); box-shadow: 0 3px 8px #233e6410; transition: border-color .15s, box-shadow .15s; }
     [data-pos-terminal] .fox-pos-product-card:hover { border-color: color-mix(in srgb, var(--fox-primary) 55%, var(--fox-border)); box-shadow: 0 6px 16px color-mix(in srgb, var(--fox-primary) 12%, transparent); }
+    [data-pos-terminal] .fox-pos-product-card:focus-within { border-color: var(--fox-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fox-primary) 16%, transparent); }
     [data-pos-terminal] .fox-pos-product-image { height: clamp(6.5rem, 10vw, 9rem); border-radius: .6rem; background: var(--fox-canvas); object-fit: contain; }
     [data-pos-terminal] .fox-pos-product-card h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; flex-shrink: 0; font-size: .85rem; line-height: 1.35; height: 4.05em; min-height: 4.05em; margin-block: .5rem; overflow: hidden; overflow-wrap: anywhere; white-space: normal; }
     [data-pos-terminal] .fox-pos-card-variants { display: grid; align-content: start; min-height: 6.5rem; gap: .55rem; padding-block-end: .65rem; }
@@ -172,6 +173,12 @@
     [data-pos-terminal] .fox-pos-add-button { display: flex; align-items: center; justify-content: center; gap: .4rem; width: 100%; min-height: 2.3rem; padding: .3rem; border: 0; border-radius: .6rem; background: var(--fox-action); color: var(--fox-button-text); font-size: .78rem; font-weight: 750; margin-block-start: .35rem; }
     [data-pos-terminal] .fox-pos-add-button svg { flex: 0 0 1rem; width: 1rem; height: 1rem; }
     [data-pos-terminal] .fox-pos-cart { grid-area: cart; display: flex; flex-direction: column; align-self: stretch; height: 100%; min-height: 0; max-height: 100%; padding: 0; overflow: hidden; position: static; border: 1px solid var(--fox-border); border-radius: 1.05rem; background: var(--fox-surface); box-shadow: 0 4px 12px #233e640d; }
+    [data-pos-terminal] .fox-pos-empty-shift { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-block-end: .75rem; padding: .8rem 1rem; border: 1px solid color-mix(in srgb, var(--fox-primary) 22%, var(--fox-border)); border-radius: .85rem; background: color-mix(in srgb, var(--fox-primary) 5%, var(--fox-surface)); box-shadow: 0 3px 12px rgb(23 50 77 / 5%); }
+    [data-pos-terminal] .fox-pos-empty-shift > div { display: grid; min-width: 0; gap: .15rem; }
+    [data-pos-terminal] .fox-pos-empty-shift strong { color: var(--fox-ink); font-size: .84rem; }
+    [data-pos-terminal] .fox-pos-empty-shift span { color: var(--fox-muted); font-size: .72rem; line-height: 1.45; }
+    [data-pos-terminal] .fox-pos-empty-shift .fox-pos-button { flex: 0 0 auto; min-height: 2.35rem; padding: .5rem .8rem; border-radius: .6rem; }
+    [data-pos-terminal] .fox-pos-empty-shift .fox-pos-button svg { width: 1rem; height: 1rem; }
     [data-pos-terminal] .fox-pos-cart-sale { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; overflow: hidden; background: transparent; }
     [data-pos-terminal] .fox-pos-section-heading { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: .5rem; padding: 1rem; margin: 0; border-bottom: 1px solid var(--fox-border); }
     [data-pos-terminal] .fox-pos-section-heading h2 { display: flex; align-items: center; gap: .45rem; margin: 0; font-size: 1rem; font-weight: 750; }

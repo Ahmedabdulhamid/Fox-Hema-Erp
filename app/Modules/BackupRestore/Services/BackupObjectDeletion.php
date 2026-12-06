@@ -23,10 +23,17 @@ class BackupObjectDeletion
             }
         }
         $attempt = $snapshot['attempt_uuid'] ?? '';
+        $format = $run->archive_format ?? 'fhbk-v1/fhar-v1';
+        $extension = match ($format) {
+            'zip-v1' => 'zip',
+            'fhbk-v1/fhar-v1' => 'fhbk',
+            default => '',
+        };
         if ($destination->bucket !== 'fox-hema-backups' || $destination->status !== 'active'
             || ! R2Storage::validEndpoint($destination->endpoint)
             || ! Str::isUuid($attempt)
-            || $run->object_key !== 'runs/'.$run->uuid.'/attempt-'.$attempt.'.fhbk'
+            || $extension === '' || $run->object_key !== 'runs/'.$run->uuid.'/attempt-'.$attempt.'.'.$extension
+            || ($format === 'zip-v1' && $run->encryption_key_id !== null)
             || ($snapshot['database_name'] ?? null) !== app(DatabaseDumper::class)->connection()->getDatabaseName()
             || ! preg_match('/\A[a-f0-9]{64}\z/D', $run->ciphertext_checksum ?? '') || $run->size_bytes < 1) {
             throw new BackupFailure('retention_identity_mismatch');
@@ -78,8 +85,9 @@ class BackupObjectDeletion
         }
         $metadata = $head['Metadata'] ?? [];
         $etag = $head['ETag'] ?? null;
+        $format = ($run->archive_format ?? 'fhbk-v1/fhar-v1') === 'zip-v1' ? 'zip-v1' : 'fhbk-v1';
         if (($metadata['application'] ?? null) !== 'fox-hema-erp' || ($metadata['run-uuid'] ?? null) !== $run->uuid
-            || ($metadata['attempt-uuid'] ?? null) !== $identity['attempt'] || ($metadata['format'] ?? null) !== 'fhbk-v1'
+            || ($metadata['attempt-uuid'] ?? null) !== $identity['attempt'] || ($metadata['format'] ?? null) !== $format
             || ($metadata['sha256'] ?? null) !== $identity['sha256'] || (int) ($head['ContentLength'] ?? -1) !== $identity['size']
             || ! is_string($etag) || $etag === '' || ($claimedEtag !== null && ! hash_equals($claimedEtag, $etag))) {
             throw new BackupFailure('retention_identity_mismatch');
