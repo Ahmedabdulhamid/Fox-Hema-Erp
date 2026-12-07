@@ -1720,10 +1720,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 serverCatalog = null;
                 catalog = null;
                 setCatalogReadiness(false);
-                scopeContexts.delete(key);
                 catalogContexts.delete(key);
-                checkContext();
-                root.replaceChildren(makeElement('p', '', labels.outboxMembership));
             }
             elements.status.textContent = error instanceof Error ? error.message : labels.unavailable;
         } finally {

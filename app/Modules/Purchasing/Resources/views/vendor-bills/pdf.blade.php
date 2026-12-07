@@ -34,7 +34,7 @@ table { width: 100%; border-collapse: collapse; }
 <span class="contact">{{ $company['address'] ?? '' }}<br>{{ implode(' | ', array_filter([$company['phone'] ?? null, $company['email'] ?? null])) }}</span>
 @if(!empty($company['tax_number']))<br><span class="contact">{{ $label('tax_number') }}: {{ $company['tax_number'] }}</span>@endif
 @if(!empty($company['registration_number']))<br><span class="contact">{{ $label('registration_number') }}: {{ $company['registration_number'] }}</span>@endif
-</td><td><span class="eyebrow">FOX &amp; HEMA</span><br><span class="title">{{ $purchaseLabel('Vendor Bill') }}</span><br><span dir="ltr">{{ $bill->display_reference }}</span><br><span class="contact">{{ $purchaseLabel('Supplier invoice number') }}: {{ $bill->bill_number }}</span></td></tr></table>
+</td><td><span class="eyebrow">FOX &amp; HEMA</span><br><span class="title">{{ $purchaseLabel('Vendor Bill') }}</span><br><span dir="ltr">{{ $bill->display_reference }}</span>@if (filled($bill->bill_number))<br><span class="contact">{{ $purchaseLabel('Supplier invoice reference') }}: {{ $bill->bill_number }}</span>@endif</td></tr></table>
 <table class="panel"><tr><td>
 <span class="label">{{ $purchaseLabel('Supplier') }}</span><br><span class="value">{{ $supplier?->name ?? '—' }}</span><br>
 <span dir="ltr">{{ $supplier?->phone }}</span><br><br>

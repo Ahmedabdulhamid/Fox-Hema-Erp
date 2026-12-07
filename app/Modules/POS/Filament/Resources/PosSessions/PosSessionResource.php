@@ -2,6 +2,7 @@
 
 namespace App\Modules\POS\Filament\Resources\PosSessions;
 
+use App\Filament\ActionMenu;
 use App\Models\MoneyFormatter;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\POS\Models\PosCashMovement;
@@ -334,12 +335,12 @@ class PosSessionResource extends Resource
             SelectFilter::make('status')->label(__('pos.fields.status'))
                 ->options(['open' => __('pos.status.open'), 'closing' => __('pos.status.closing'), 'closed' => __('pos.status.closed')]),
         ])->recordAction(null)
-            ->recordActions([
+            ->recordActions(ActionMenu::forTable([
                 ViewAction::make(),
                 static::cashMovementAction(),
                 static::closeAction(),
                 static::approveAction(),
-            ])->toolbarActions([])->defaultSort('opened_at', 'desc');
+            ]))->toolbarActions([])->defaultSort('opened_at', 'desc');
     }
 
     public static function getPages(): array

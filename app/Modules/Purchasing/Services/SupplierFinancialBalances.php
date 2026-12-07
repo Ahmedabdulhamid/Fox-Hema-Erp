@@ -95,13 +95,70 @@ class SupplierFinancialBalances
             }
             $open = BigDecimal::zero();
             $advances = BigDecimal::zero();
-            $bills = VendorBill::where('supplier_id', $supplierId)->where('status', 'posted')->whereHas('purchaseOrder', fn ($query) => $this->access->scope($query, $actor));
-            foreach ($bills->with('purchaseOrder')->get() as $bill) {
-                $open = $open->plus($this->billAmounts($bill)['outstanding']);
+            $bills = VendorBill::where('supplier_id', $supplierId)->where('status', 'posted')
+                ->whereHas('purchaseOrder', fn ($query) => $this->access->scope($query, $actor))
+                ->with(['purchaseOrder', 'paymentAllocations' => fn ($query) => $query->whereNull('released_at')->with('vendorPayment')])
+                ->get();
+            $billCredits = $bills->isEmpty() ? collect() : DB::table('supplier_return_bill_credits')
+                ->whereIn('vendor_bill_id', $bills->modelKeys())
+                ->selectRaw('vendor_bill_id, SUM(amount) as credited')->groupBy('vendor_bill_id')->pluck('credited', 'vendor_bill_id');
+            foreach ($bills as $bill) {
+                $paid = BigDecimal::zero();
+                foreach ($bill->paymentAllocations as $allocation) {
+                    $payment = $allocation->vendorPayment;
+                    if ($payment->status === 'posted' && $payment->voided_at === null) {
+                        $this->payments->managed($payment);
+                        if ((int) $payment->location_id !== (int) $bill->purchaseOrder->location_id || (int) $payment->supplier_id !== (int) $bill->supplier_id) {
+                            $this->payments->invalid('allocation', 'Allocation ownership requires reconciliation.');
+                        }
+                        $paid = $paid->plus($allocation->amount);
+                    }
+                }
+                $credits = BigDecimal::of($billCredits[$bill->id] ?? '0');
+                $outstanding = BigDecimal::of($bill->total_amount)->minus($paid)->minus($credits);
+                if ($outstanding->isNegative()) {
+                    $outstanding = BigDecimal::zero();
+                }
+                $open = $open->plus($outstanding);
+                $excess = $paid->plus($credits)->minus($bill->total_amount);
+                if ($excess->isPositive()) {
+                    $advances = $advances->plus($excess);
+                }
             }
-            foreach ($this->access->scope(VendorPayment::query(), $actor)->where('supplier_id', $supplierId)->where('status', 'posted')->whereNull('voided_at')->get() as $payment) {
+            $payments = $this->access->scope(VendorPayment::query(), $actor)->where('supplier_id', $supplierId)
+                ->where('status', 'posted')->whereNull('voided_at')->get();
+            $allocatedByPayment = [];
+            if ($payments->isNotEmpty()) {
+                $paymentsById = $payments->keyBy('id');
+                $allocations = DB::table('vendor_payment_allocations')
+                    ->leftJoin('vendor_bills as allocation_bills', 'allocation_bills.id', '=', 'vendor_payment_allocations.vendor_bill_id')
+                    ->leftJoin('purchase_orders as allocation_orders', 'allocation_orders.id', '=', 'allocation_bills.purchase_order_id')
+                    ->whereIn('vendor_payment_allocations.vendor_payment_id', $payments->modelKeys())
+                    ->whereNull('vendor_payment_allocations.released_at')
+                    ->get([
+                        'vendor_payment_allocations.vendor_payment_id',
+                        'vendor_payment_allocations.amount',
+                        'allocation_bills.status as allocation_bill_status',
+                        'allocation_bills.supplier_id as allocation_bill_supplier_id',
+                        'allocation_orders.location_id as allocation_order_location_id',
+                    ]);
+                foreach ($allocations as $allocation) {
+                    $payment = $paymentsById->get($allocation->vendor_payment_id);
+                    if ($payment === null || $allocation->allocation_bill_status !== 'posted' || $allocation->allocation_order_location_id === null
+                        || (int) $allocation->allocation_order_location_id !== (int) $payment->location_id
+                        || (int) $allocation->allocation_bill_supplier_id !== (int) $payment->supplier_id) {
+                        $this->payments->invalid('allocation', 'Existing allocation evidence requires reconciliation.');
+                    }
+                    $allocatedByPayment[$payment->id] = ($allocatedByPayment[$payment->id] ?? BigDecimal::zero())->plus($allocation->amount);
+                }
+            }
+            foreach ($payments as $payment) {
                 $this->payments->managed($payment);
-                $advances = $advances->plus($this->paymentAmounts($payment)['unallocated']);
+                $unallocated = BigDecimal::of($payment->amount)->minus($allocatedByPayment[$payment->id] ?? BigDecimal::zero());
+                if ($unallocated->isNegative()) {
+                    $this->payments->invalid('payment', 'Existing allocations exceed the payment amount.');
+                }
+                $advances = $advances->plus($unallocated);
             }
 
             return ['gross_open_invoices' => $this->decimal($open), 'unallocated_advances' => $this->decimal($advances), 'net_supplier_balance' => $this->decimal($open->minus($advances))];
@@ -125,9 +182,10 @@ class SupplierFinancialBalances
                 $paid = $paid->plus($allocation->amount);
             }
         }
-        $outstanding = BigDecimal::of($bill->total_amount)->minus($paid);
+        $credits = BigDecimal::of(DB::table('supplier_return_bill_credits')->where('vendor_bill_id', $bill->id)->sum('amount'));
+        $outstanding = BigDecimal::of($bill->total_amount)->minus($paid)->minus($credits);
         if ($outstanding->isNegative()) {
-            $this->payments->invalid('bill', 'Existing allocations exceed the bill total.');
+            $outstanding = BigDecimal::zero();
         }
 
         return ['paid' => $this->decimal($paid), 'outstanding' => $this->decimal($outstanding)];

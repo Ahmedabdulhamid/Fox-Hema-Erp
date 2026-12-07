@@ -4,6 +4,7 @@ namespace App\Modules\Reporting\Services;
 
 use App\Filament\ReadModelCache;
 use App\Modules\AccessManagement\Models\User;
+use Brick\Math\BigDecimal;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -37,14 +38,14 @@ class PurchasingReadReport extends SalesReport
                 $dependencies[] = DailyProjectionState::epoch('purchasing', $id, $date);
             }
         }
-        $data = app(ReadModelCache::class)->remember('reporting_purchasing', [$locations, $from, $until, $currency, $supplierId, $variantId, $page],
+        $data = app(ReadModelCache::class)->remember('reporting_purchasing', ['supplier-returns-product-name-v1', $locations, $from, $until, $currency, $supplierId, $variantId, $page],
             function () use ($locations, $from, $until, $currency, $supplierId, $variantId, $page, $dates): array {
                 $base = DB::table('reporting_purchasing_daily as d')->whereIn('d.location_id', $locations)
                     ->whereBetween('d.report_date', [$from, $until])->where('d.currency', $currency)
                     ->when($supplierId !== null, fn ($q) => $q->where('d.supplier_id', $supplierId));
                 $events = $this->aggregate(clone $base)->addSelect('d.event')->groupBy('d.event')->get()->keyBy('event');
                 $totals = [];
-                foreach (['order', 'order_line', 'receipt', 'receipt_line', 'bill', 'bill_line', 'payment', 'recovery'] as $event) {
+                foreach (['order', 'order_line', 'receipt', 'receipt_line', 'bill', 'bill_line', 'supplier_return', 'supplier_return_line', 'payment', 'recovery'] as $event) {
                     $totals[$event] = isset($events[$event]) ? (array) $events[$event] : array_fill_keys(PurchasingReportingEvidence::FIELDS, '0.0000');
                     if ((float) $totals[$event]['missing'] > 0) {
                         foreach (['amount', 'quantity', 'remaining'] as $field) {
@@ -60,15 +61,15 @@ class PurchasingReadReport extends SalesReport
                         ? null : ($trendRows[$date]->quantity ?? '0.0000')], $dates);
                 $rows = $this->aggregate((clone $base)->join('suppliers as s', 's.id', '=', 'd.supplier_id')->join('locations as l', 'l.id', '=', 'd.location_id'))
                     ->addSelect('d.report_date', 'd.supplier_id', 's.name as supplier', 'd.location_id', 'l.name as location', 'd.event', 'd.status')
-                    ->whereIn('d.event', ['order', 'receipt', 'bill', 'payment', 'recovery'])
+                    ->whereIn('d.event', ['order', 'receipt', 'bill', 'supplier_return', 'payment', 'recovery'])
                     ->groupBy('d.report_date', 'd.supplier_id', 's.name', 'd.location_id', 'l.name', 'd.event', 'd.status')->orderByDesc('d.report_date')->orderBy('d.supplier_id')->orderBy('d.location_id')->orderBy('d.event')->orderBy('d.status')->paginate(25, ['*'], 'page', $page);
-                $variants = $this->aggregate((clone $base)->whereIn('d.event', ['order_line', 'receipt_line', 'bill_line'])
+                $variants = $this->aggregate((clone $base)->whereIn('d.event', ['order_line', 'receipt_line', 'bill_line', 'supplier_return_line'])
                     ->when($variantId !== null, fn ($q) => $q->where('d.variant_id', $variantId))
                     ->join('suppliers as s', 's.id', '=', 'd.supplier_id')->join('locations as l', 'l.id', '=', 'd.location_id')
                     ->leftJoin('product_variants as v', 'v.id', '=', 'd.variant_id')->leftJoin('products as p', 'p.id', '=', 'v.product_id')
                     ->leftJoin('brands as brand', 'brand.id', '=', 'p.brand_id')->leftJoin('colors as c', 'c.id', '=', 'v.color_id')->leftJoin('sizes as z', 'z.id', '=', 'v.size_id'))
-                    ->addSelect('d.variant_id', 'd.event', 's.name as supplier', 'l.name as location', 'brand.name as brand_name', 'c.name as color_name', 'c.hex_code as color_hex', 'z.name as size_name')
-                    ->groupBy('d.variant_id', 'd.event', 'd.supplier_id', 's.name', 'd.location_id', 'l.name', 'brand.name', 'c.name', 'c.hex_code', 'z.name')
+                    ->addSelect('d.variant_id', 'd.event', 's.name as supplier', 'l.name as location', 'p.name as product_name', 'brand.name as brand_name', 'c.name as color_name', 'c.hex_code as color_hex', 'z.name as size_name')
+                    ->groupBy('d.variant_id', 'd.event', 'd.supplier_id', 's.name', 'd.location_id', 'l.name', 'p.name', 'brand.name', 'c.name', 'c.hex_code', 'z.name')
                     ->orderBy('d.variant_id')->orderBy('d.supplier_id')->orderBy('d.location_id')->orderBy('d.event')->paginate(25, ['*'], 'page', $page);
                 $balances = DB::table('reporting_purchasing_balances as b')->join('suppliers as s', 's.id', '=', 'b.supplier_id')->join('locations as l', 'l.id', '=', 'b.location_id')
                     ->whereIn('b.location_id', $locations)->where('b.currency', $currency)->when($supplierId !== null, fn ($q) => $q->where('b.supplier_id', $supplierId))
@@ -76,7 +77,11 @@ class PurchasingReadReport extends SalesReport
                 $balanceMissing = DB::table('reporting_purchasing_balances')->whereIn('location_id', $locations)->where('currency', $currency)
                     ->when($supplierId !== null, fn ($q) => $q->where('supplier_id', $supplierId))->where('missing', '>', 0)->exists();
 
-                return ['balance_missing' => $balanceMissing, 'totals' => $totals, 'daily' => $daily, 'rows' => $rows->getCollection()->map(fn ($row): array => (array) $row)->all(), 'total' => $rows->total(),
+                $netPurchases = $totals['bill']['amount'] === null || $totals['supplier_return']['amount'] === null
+                    ? null
+                    : (string) BigDecimal::of($totals['bill']['amount'])->minus($totals['supplier_return']['amount'])->toScale(4);
+
+                return ['balance_missing' => $balanceMissing, 'totals' => $totals, 'net_purchases' => $netPurchases, 'daily' => $daily, 'rows' => $rows->getCollection()->map(fn ($row): array => (array) $row)->all(), 'total' => $rows->total(),
                     'variants' => $variants->getCollection()->map(fn ($row): array => (array) $row)->all(), 'variant_total' => $variants->total(),
                     'balances' => $balances->getCollection()->map(fn ($row): array => (array) $row)->all(), 'balance_total' => $balances->total()];
             }, config('read_cache.report_ttl'), dependencies: $dependencies);
@@ -88,6 +93,7 @@ class PurchasingReadReport extends SalesReport
                 }
             }
             unset($total);
+            $data['net_purchases'] = null;
         }
         $pending = DB::table('reporting_purchasing_partitions')->whereIn('location_id', $locations)->whereColumn('revision', '>', 'projected_revision')->exists();
         foreach (['rows', 'variants'] as $collection) {
@@ -112,6 +118,7 @@ class PurchasingReadReport extends SalesReport
             foreach (['bill', 'payment'] as $event) {
                 $data['totals'][$event]['amount'] = null;
             }
+            $data['net_purchases'] = null;
         }
 
         return $data + ['freshness' => $freshness, 'balances_pending' => $pending, 'page' => $page];

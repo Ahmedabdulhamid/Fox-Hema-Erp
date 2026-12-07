@@ -21,6 +21,7 @@ use App\Modules\POS\Models\PosSession;
 use App\Modules\POS\Models\PosTransaction;
 use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\POS\Services\PosAccess;
+use App\Modules\POS\Services\PosCashMovementService;
 use App\Modules\POS\Services\PosCheckoutService;
 use App\Modules\POS\Services\PosOfflineAuthorizationLease;
 use App\Modules\POS\Services\PosOfflineReturnSources;
@@ -264,6 +265,47 @@ class PosTerminal extends Page
                     'external_reference' => null, 'reason' => $data['reason'],
                 ], $data['operation_key']));
                 Notification::make()->title(__('payments.refund_posted'))->body($refund->refund_number)->success()->send();
+            });
+    }
+
+    public function cashInAction(): Action
+    {
+        return $this->cashMovementAction('cash_in');
+    }
+
+    public function cashOutAction(): Action
+    {
+        return $this->cashMovementAction('cash_out');
+    }
+
+    private function cashMovementAction(string $movementType): Action
+    {
+        return Action::make($movementType === 'cash_in' ? 'cashIn' : 'cashOut')
+            ->label(__('pos.movement_types.'.$movementType))
+            ->icon($movementType === 'cash_in' ? 'heroicon-o-arrow-down-left' : 'heroicon-o-arrow-up-right')
+            ->button()->color($movementType === 'cash_in' ? 'success' : 'warning')
+            ->extraAttributes(['class' => 'fox-pos-cash-movement-action'])
+            ->modalHeading(__('pos.movement_types.'.$movementType))
+            ->modalWidth(Width::Small)
+            ->visible(fn (): bool => $this->currentSession !== null
+                && app(PosAccess::class)->can($this->actor(), PosPermissions::CASH_MOVEMENTS))
+            ->schema([
+                Hidden::make('idempotency_key')->default(fn (): string => (string) Str::uuid7())->required(),
+                TextInput::make('amount')->label(__('pos.fields.amount'))->inputMode('decimal')->suffix(__('pos.currency'))->required(),
+                Textarea::make('reason')->label(__('pos.fields.reason'))->rows(3)->required()->maxLength(191),
+            ])
+            ->action(function (array $data) use ($movementType): void {
+                $session = $this->currentSession;
+                abort_unless($session !== null, 409);
+                app(PosCashMovementService::class)->post(
+                    $this->actor(),
+                    (int) $session->id,
+                    $movementType,
+                    $data['amount'],
+                    $data['reason'],
+                    $data['idempotency_key'],
+                );
+                Notification::make()->title(__('pos.notifications.cash_movement_posted'))->success()->send();
             });
     }
 

@@ -12,23 +12,30 @@ use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\View;
 
 class ProductVariantFields
 {
-    public static function make(bool $duringProductCreation = false): array
+    public static function make(bool $duringProductCreation = false, bool $batchVariantCreation = false): array
     {
         $access = app(ProductsAccess::class);
-        $size = Select::make('size_id')->label(__('Size'))->searchable()->preload();
+        $size = Select::make('size_id')->label($batchVariantCreation ? __('Sizes') : __('Size'))->searchable()->preload();
         $color = Select::make('color_id')->label(__('Color'))->searchable()->preload()->allowHtml()->getOptionLabelFromRecordUsing(fn (Color $record): string => view('components.inventory-color', ['color' => $record])->render());
-        if ($duringProductCreation) {
+        if ($duringProductCreation || $batchVariantCreation) {
             $size->options(fn (): array => Size::where('is_active', true)->orderBy('sort_order')->pluck('name', 'id')->all());
             $color->options(fn (): array => Color::where('is_active', true)->orderBy('sort_order')->get(['id', 'name', 'hex_code'])->mapWithKeys(fn (Color $record): array => [$record->id => view('components.inventory-color', ['color' => $record])->render()])->all());
         } else {
             $size->relationship('size', 'name', modifyQueryUsing: fn ($query, ?ProductVariant $record) => $query->where(fn ($query) => $query->where('is_active', true)->orWhere('id', $record?->size_id)));
             $color->relationship('color', 'name', modifyQueryUsing: fn ($query, ?ProductVariant $record) => $query->where(fn ($query) => $query->where('is_active', true)->orWhere('id', $record?->color_id)));
         }
-        $fields = [$size, $color];
+        if ($batchVariantCreation) {
+            $size->multiple()->helperText(__('All available sizes are selected when you choose a color. Remove any unwanted size with the X button.'));
+            $color->live()->afterStateUpdated(fn (mixed $state, Set $set) => $state
+                ? $set('size_id', Size::where('is_active', true)->orderBy('sort_order')->pluck('id')->all())
+                : null);
+        }
+        $fields = $batchVariantCreation ? [$color, $size] : [$size, $color];
         if (! $duringProductCreation) {
             $fields[] = TextEntry::make('identifier_sku')->label(__('SKU'))->state(fn (?ProductVariant $record): ?string => $record?->sku)->visible(fn (?ProductVariant $record): bool => $record?->exists ?? false)->copyable();
             $fields[] = TextEntry::make('identifier_barcode')->label(__('Barcode'))->formatStateUsing(fn ($state) => view('components.barcode-preview', ['value' => $state]))->state(fn (?ProductVariant $record): ?string => $record?->barcode)->visible(fn (?ProductVariant $record): bool => $record?->exists ?? false)->copyable();

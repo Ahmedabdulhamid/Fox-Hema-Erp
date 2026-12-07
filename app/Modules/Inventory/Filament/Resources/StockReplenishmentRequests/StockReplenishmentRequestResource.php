@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Filament\Resources\StockReplenishmentRequests;
 
+use App\Filament\ActionMenu;
 use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Models\User;
@@ -215,10 +216,10 @@ class StockReplenishmentRequestResource extends Resource
         ])->columnManagerTriggerAction(fn (Action $action): Action => $action
             ->label(__('pos.stock_requests.column_visibility'))
             ->icon(Heroicon::OutlinedTableCells))
-            ->recordActions([
+            ->recordActions(ActionMenu::forTable([
                 ViewAction::make()->visible(fn (StockReplenishmentRequest $record): bool => static::canView($record)),
                 ...static::workflowActions(),
-            ])->recordActionsPosition(RecordActionsPosition::BeforeColumns)
+            ]))->recordActionsPosition(RecordActionsPosition::BeforeColumns)
             ->recordUrl(fn (StockReplenishmentRequest $record): ?string => static::canView($record) ? static::getUrl('view', ['record' => $record]) : null)
             ->toolbarActions([])->defaultSort('requested_at', 'desc')->paginationPageOptions([25, 50, 100]);
     }

@@ -19,7 +19,7 @@ class TreasuryVouchers
             'data' => ['array:account_id,destination_account_id,amount,effective_date,source_type,source_reference,reason'],
             'data.account_id' => ['required', 'integer'],
             'data.source_type' => [Rule::requiredIf(in_array($kind, ['receipt', 'payment'], true)), Rule::in(['external_capital', 'external_expense', 'external_other'])],
-            'data.source_reference' => [Rule::requiredIf(in_array($kind, ['receipt', 'payment'], true)), 'string', 'max:191'],
+            'data.source_reference' => ['nullable', 'string', 'max:191'],
         ])->validate();
         $account = $this->workspace->accounts($actor)->findOrFail($data['account_id']);
         $data['type'] = self::movementType($kind, $account->type);

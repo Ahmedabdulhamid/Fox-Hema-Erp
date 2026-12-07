@@ -2,6 +2,7 @@
 
 namespace App\Modules\Discounts\Filament\Resources\Discounts\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Discounts\Filament\Resources\Discounts\DiscountResource;
 use App\Modules\MasterData\Filament\MasterDataActions;
 use Filament\Actions\CreateAction;
@@ -13,6 +14,6 @@ class ListDiscounts extends ListRecords
 
     protected function getHeaderActions(): array
     {
-        return [CreateAction::make(), ...MasterDataActions::headerActions('discounts')];
+        return [ActionMenu::forHeader([CreateAction::make(), ...MasterDataActions::headerActions('discounts')])];
     }
 }

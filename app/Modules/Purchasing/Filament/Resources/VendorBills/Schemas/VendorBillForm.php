@@ -70,7 +70,8 @@ class VendorBillForm
                     }),
                 Hidden::make('supplier_id')->required(),
                 Text::make(fn (Get $get): string => __('Supplier').': '.(self::authorizedOrder($get('purchase_order_id'))?->supplier?->name ?? '—')),
-                TextInput::make('bill_number')->label(__('Supplier invoice number'))->required()->maxLength(255),
+                TextInput::make('bill_number')->label(__('Supplier invoice reference'))->nullable()->maxLength(255)
+                    ->helperText(__('Optional external reference used to reconcile the supplier invoice.')),
                 DatePicker::make('bill_date')->label(__('Bill date'))->default(now())->required(),
                 DatePicker::make('due_date')->label(__('Due date'))->afterOrEqual('bill_date'),
                 Select::make('settlement_terms')->label(__('Commercial settlement terms'))

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Filament\Resources\Customers;
 
+use App\Filament\ActionMenu;
 use App\Models\MoneyFormatter;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\Payments\Models\Customer;
@@ -64,7 +65,7 @@ class CustomerResource extends Resource
 
     public static function table(Table $table): Table
     {
-        return $table->columns([TextColumn::make('code')->label(__('payments.fields.code'))->searchable(), TextColumn::make('name')->label(__('payments.fields.name'))->searchable(), TextColumn::make('phone')->label(__('payments.fields.phone'))->searchable(), TextColumn::make('is_active')->label(__('payments.fields.is_active'))->formatStateUsing(fn (bool $state): string => __('payments.status.'.($state ? 'active' : 'inactive')))])->recordActions([ViewAction::make(), EditAction::make()]);
+        return $table->columns([TextColumn::make('code')->label(__('payments.fields.code'))->searchable(), TextColumn::make('name')->label(__('payments.fields.name'))->searchable(), TextColumn::make('phone')->label(__('payments.fields.phone'))->searchable(), TextColumn::make('is_active')->label(__('payments.fields.is_active'))->formatStateUsing(fn (bool $state): string => __('payments.status.'.($state ? 'active' : 'inactive')))])->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make()]));
     }
 
     public static function getPages(): array

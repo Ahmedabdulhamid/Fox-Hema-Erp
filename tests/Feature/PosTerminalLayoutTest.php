@@ -65,6 +65,10 @@ class PosTerminalLayoutTest extends TestCase
             $this->assertStringContainsString($binding, $html);
         }
         $this->assertStringContainsString('class="fox-pos-navigation"', $html);
+        $this->assertStringContainsString('class="fox-pos-cash-movements"', $html);
+        $this->assertStringContainsString(__('pos.actions.cash_movements'), $html);
+        $this->assertStringContainsString(__('pos.movement_types.cash_in'), $html);
+        $this->assertStringContainsString(__('pos.movement_types.cash_out'), $html);
         if ($administration) {
             $this->assertStringContainsString('data-pos-administration', $html);
             $this->assertStringContainsString(route('filament.admin.pages.dashboard'), $html);
@@ -87,6 +91,20 @@ class PosTerminalLayoutTest extends TestCase
         $suffix = $checkout ? '-checkout' : ($administration ? '-admin' : ($shiftAccess ? '' : '-restricted'));
         File::put(storage_path('framework/testing/pos-layout-'.$locale.$suffix.'.html'),
             '<!doctype html><html lang="'.$locale.'" dir="'.$direction.'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="'.$style.'"></head><body class="fi-body fi-body-has-navigation fi-body-has-topbar"><nav class="fi-topbar">Admin topbar</nav><div class="fi-layout"><div><aside class="fi-sidebar fi-main-sidebar">Admin sidebar</aside></div><div class="fi-main-ctn" style="display:flex;opacity:1"><main class="fi-main">'.$html.'</main></div></div></body></html>');
+    }
+
+    public function test_outbox_authorization_failure_does_not_replace_the_live_terminal(): void
+    {
+        $source = File::get(resource_path('js/pos-offline.js'));
+        $start = strpos($source, 'if (error?.outboxAuthorizationFailed)');
+        $end = strpos($source, '} finally {', $start);
+        $this->assertNotFalse($start);
+        $this->assertNotFalse($end);
+        $failureHandler = substr($source, $start, $end - $start);
+
+        $this->assertStringContainsString('setCatalogReadiness(false)', $failureHandler);
+        $this->assertStringNotContainsString('root.replaceChildren', $failureHandler);
+        $this->assertStringNotContainsString('scopeContexts.delete', $failureHandler);
     }
 
     #[TestWith([false, true, false, false])]

@@ -103,7 +103,7 @@
                                 @if ($collection === 'rows')
                                     @foreach (['date', 'route', 'event', 'status', 'document_count'] as $field)<th scope="col">{{ __('stock_transfer_reporting.'.$field) }}</th>@endforeach
                                 @else
-                                    <th scope="col">{{ __('reporting.variant_fields.heading') }}</th>
+                                    <th scope="col">{{ __('reporting.tables.product') }}</th>
                                     @foreach (['event', 'quantity', 'remaining'] as $field)<th scope="col">{{ __('stock_transfer_reporting.'.$field) }}</th>@endforeach
                                 @endif
                                 <th scope="col">{{ __('stock_transfer_reporting.progress_evidence') }}</th>
@@ -123,7 +123,7 @@
                                                 <td><span @class(['reporting-status', 'reporting-status--success' => in_array($row['status'], ['posted', 'received', 'closed']), 'reporting-status--danger' => $row['status'] === 'cancelled', 'reporting-status--warning' => ! in_array($row['status'], ['posted', 'received', 'closed', 'cancelled'])])>{{ __('stock_transfer_reporting.statuses.'.$row['status']) }}</span></td>
                                                 <td class="reporting-table__numeric" dir="ltr">{{ $this->quantity($row['document_count']) }}</td>
                                             @else
-                                                <td>@include('reporting::components.variant-attributes', ['brand' => $row['brand_name'], 'color' => $row['color_name'], 'hex' => $row['color_hex'], 'size' => $row['size_name']])</td>
+                                                <td>@include('reporting::components.variant-attributes', ['product' => $row['product_name'] ?? null, 'brand' => $row['brand_name'], 'color' => $row['color_name'], 'hex' => $row['color_hex'], 'size' => $row['size_name']])</td>
                                                 <td>{{ __('stock_transfer_reporting.events.'.$row['event']) }}</td>
                                                 <td class="reporting-table__numeric" dir="ltr">{{ $this->quantity($row['quantity']) }}</td>
                                                 <td class="reporting-table__numeric" dir="ltr">{{ $row['event'] !== 'dispatch_line' ? __('reporting.values.not_applicable') : $this->quantity($row['remaining']) }}</td>
@@ -159,14 +159,14 @@
                 <div class="reporting-table-wrap">
                     <table class="reporting-table stock-transfer-transit-table">
                         <thead><tr>
-                            @foreach (['shipment', 'route', 'variant', 'dispatched_at', 'dispatched', 'received', 'remaining', 'progress_evidence'] as $field)<th scope="col">{{ __('stock_transfer_reporting.'.$field) }}</th>@endforeach
+                            @foreach (['shipment', 'route', 'variant', 'dispatched_at', 'dispatched', 'received', 'remaining', 'progress_evidence'] as $field)<th scope="col">{{ $field === 'variant' ? __('reporting.tables.product') : __('stock_transfer_reporting.'.$field) }}</th>@endforeach
                         </tr></thead>
                         <tbody>
                             @forelse ($report['transit']['items'] as $row)
                                 <tr>
                                     <td>{{ $row['shipment_number'] }}<small class="stock-transfer-secondary">{{ __('stock_transfer_reporting.transfer') }}: {{ $row['transfer_number'] }}</small></td>
                                     <td>{{ $report['locations'][$row['location_id']] }} {{ app()->getLocale() === 'ar' ? '←' : '→' }} {{ $report['locations'][$row['to_location_id']] }}</td>
-                                    <td>@include('reporting::components.variant-attributes', ['brand' => $row['brand_name'], 'color' => $row['color_name'], 'hex' => $row['color_hex'], 'size' => $row['size_name']])</td>
+                                    <td>@include('reporting::components.variant-attributes', ['product' => $row['product_name'] ?? null, 'brand' => $row['brand_name'], 'color' => $row['color_name'], 'hex' => $row['color_hex'], 'size' => $row['size_name']])</td>
                                     <td><bdi dir="ltr">{{ $row['dispatched_at'] === null ? __('reporting.values.unavailable') : \Carbon\CarbonImmutable::parse($row['dispatched_at'])->locale(app()->getLocale())->translatedFormat('d M Y H:i') }}</bdi><small class="stock-transfer-secondary">{{ __('stock_transfer_reporting.age') }}: {{ $this->age($row['dispatched_at']) }}</small></td>
                                     @foreach (['dispatched', 'received', 'remaining'] as $field)<td class="reporting-table__numeric" dir="ltr">{{ $this->quantity($row['missing'] > 0 || $report['current_pending'] ? null : $row[$field]) }}</td>@endforeach
                                     <td>

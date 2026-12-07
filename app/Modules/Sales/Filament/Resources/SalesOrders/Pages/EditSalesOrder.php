@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesOrders\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
 use App\Modules\Sales\Filament\Resources\SalesOrders\SalesOrderResource;
 use App\Modules\Sales\Filament\SalesMutation;
@@ -43,7 +44,7 @@ class EditSalesOrder extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('save'), ViewAction::make()->label(__('Back'))->icon('heroicon-o-arrow-uturn-left')->color('gray')];
+        return [ActionMenu::forHeader([Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('save'), ViewAction::make()->label(__('Back'))->icon('heroicon-o-arrow-uturn-left')->color('gray')])];
     }
 
     protected function getFormActions(): array

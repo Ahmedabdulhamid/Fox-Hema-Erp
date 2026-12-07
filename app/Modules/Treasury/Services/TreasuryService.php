@@ -164,7 +164,10 @@ class TreasuryService
                 }
             }
             $accounts = $this->accounts($payload);
-            $this->authorizeAccounts($actor, TreasuryPermissions::POST, $accounts, $posContext);
+            $managedPosCashMovement = $this->isManagedPosCashMovement($actor, $payload, $operation->idempotency_key, $accounts);
+            if (! $managedPosCashMovement) {
+                $this->authorizeAccounts($actor, TreasuryPermissions::POST, $accounts, $posContext);
+            }
             if ($operation->destination_account_id !== null) {
                 $this->authorizeAccounts($actor, TreasuryPermissions::TRANSFER, $accounts, $posContext);
             }
@@ -410,6 +413,9 @@ class TreasuryService
         $this->validateKey($key);
         $data = array_replace(['destination_account_id' => null, 'currency' => 'EGP', 'source_type' => null,
             'source_reference' => null, 'payment_id' => null, 'opening_account_id' => null, 'reversal_of_id' => null, 'vendor_payment_id' => null], $data);
+        if (is_string($data['source_reference'])) {
+            $data['source_reference'] = trim($data['source_reference']) ?: null;
+        }
         Validator::make($data, [
             'account_id' => ['required', 'integer'], 'destination_account_id' => ['nullable', 'integer', 'different:account_id'],
             'effective_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
@@ -433,7 +439,7 @@ class TreasuryService
         } elseif ($data['payment_id'] === null && $data['vendor_payment_id'] === null) {
             Validator::make($data, [
                 'source_type' => ['required', Rule::in(['external_capital', 'external_expense', 'external_other'])],
-                'source_reference' => ['required', 'string', 'max:191'],
+                'source_reference' => ['nullable', 'string', 'max:191'],
             ])->validate();
         }
         $accounts = $this->accounts($data);
@@ -442,7 +448,9 @@ class TreasuryService
                 && $data['payment_id'] !== null && $data['vendor_payment_id'] === null
                 && $data['destination_account_id'] === null && $data['reversal_of_id'] === null, 403);
         }
-        $this->authorizeAccounts($actor, TreasuryPermissions::CREATE, $accounts, $posContext);
+        if (! $this->isManagedPosCashMovement($actor, $data, $key, $accounts)) {
+            $this->authorizeAccounts($actor, TreasuryPermissions::CREATE, $accounts, $posContext);
+        }
         if ($data['type'] === 'transfer') {
             $this->authorizeAccounts($actor, TreasuryPermissions::TRANSFER, $accounts, $posContext);
         }
@@ -454,7 +462,8 @@ class TreasuryService
 
             return $existing;
         }
-        if (TreasuryOperation::where('source_type', $data['source_type'])->where('source_reference', $data['source_reference'])->lockForUpdate()->first() !== null
+        if (($data['source_reference'] !== null && TreasuryOperation::where('source_type', $data['source_type'])
+            ->where('source_reference', $data['source_reference'])->lockForUpdate()->first() !== null)
             || ($data['payment_id'] !== null && TreasuryOperation::where('payment_id', $data['payment_id'])->lockForUpdate()->first() !== null)) {
             $this->invalid('source_reference', __('treasury.validation.duplicate_source'));
         }
@@ -497,6 +506,29 @@ class TreasuryService
         foreach ($accounts as $account) {
             $this->access->operation($actor, $permission, $account->location_id, $posContext);
         }
+    }
+
+    private function isManagedPosCashMovement(User $actor, array $data, string $key, Collection $accounts): bool
+    {
+        $movement = PosCashMovement::query()->where('idempotency_key', $key)->with('posSession')->first();
+        if ($movement === null || ! PosCashMovementService::isPosting((int) $movement->id)) {
+            return false;
+        }
+
+        $session = $movement->posSession;
+
+        return $session !== null
+            && (int) $movement->created_by === (int) $actor->id
+            && (int) $movement->pos_session_id === (int) $session->id
+            && $movement->amount === $data['amount']
+            && $movement->direction === ($data['type'] === 'cash_deposit' ? 'in' : 'out')
+            && $data['type'] === ($movement->direction === 'in' ? 'cash_deposit' : 'cash_withdrawal')
+            && $data['source_type'] === 'external_other'
+            && $data['source_reference'] === 'pos-cash-movement:'.$movement->uuid
+            && (int) $data['account_id'] === (int) $session->cash_treasury_account_id
+            && ($data['destination_account_id'] ?? null) === null
+            && $accounts->count() === 1
+            && (int) $accounts->first()->id === (int) $session->cash_treasury_account_id;
     }
 
     /** @param array<string, mixed> $data */

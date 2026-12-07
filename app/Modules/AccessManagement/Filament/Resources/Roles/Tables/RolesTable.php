@@ -2,6 +2,7 @@
 
 namespace App\Modules\AccessManagement\Filament\Resources\Roles\Tables;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Services\LocationContext;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
@@ -23,9 +24,9 @@ class RolesTable
         ])->filters([
             SelectFilter::make('location_id')->label(__('Location'))->relationship('location', 'name',
                 fn (Builder $query): Builder => app(LocationContext::class)->scopeLocationQuery($query, auth()->user(), 'roles.view')),
-        ])->recordActions([
+        ])->recordActions(ActionMenu::forTable([
             EditAction::make(),
             DeleteAction::make(),
-        ])->defaultPaginationPageOption(25)->paginationPageOptions([10, 25, 50, 100]);
+        ]))->defaultPaginationPageOption(25)->paginationPageOptions([10, 25, 50, 100]);
     }
 }

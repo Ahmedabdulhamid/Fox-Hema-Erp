@@ -58,7 +58,8 @@ class PosShiftService
                 ->whereColumn('pos_sessions.cash_treasury_account_id', 'treasury_accounts.id')
                 ->whereIn('pos_sessions.status', ['open', 'closing']))
             ->orderBy('name')
-            ->pluck('name', 'id')
+            ->get(['id', 'name', 'code'])
+            ->mapWithKeys(fn (TreasuryAccount $account): array => [$account->id => $account->display_name])
             ->all();
     }
 

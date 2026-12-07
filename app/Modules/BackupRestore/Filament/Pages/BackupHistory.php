@@ -2,6 +2,7 @@
 
 namespace App\Modules\BackupRestore\Filament\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\BackupRestore\Filament\BackupPage;
 use App\Modules\BackupRestore\Models\BackupRestoreRun;
 use App\Modules\BackupRestore\Models\BackupRun;
@@ -114,7 +115,7 @@ class BackupHistory extends BackupPage
 
     protected function getHeaderActions(): array
     {
-        return [
+        return [ActionMenu::forHeader([
             Action::make('manualFullBackup')->label(__('backup_restore.create_backup'))->icon('heroicon-o-plus')
                 ->visible(fn (): bool => app(BackupAccess::class)->allows(auth()->user(), 'backups.run'))
                 ->disabled(fn (): bool => $this->blockers !== [])
@@ -137,7 +138,7 @@ class BackupHistory extends BackupPage
                 ->url(fn (): string => RestoreCenter::getUrl()),
             Action::make('refreshHistory')->label(__('backup_restore.refresh'))->icon('heroicon-o-arrow-path')
                 ->color('gray')->action(fn () => $this->refreshHistory()),
-        ];
+        ])];
     }
 
     public function latestVerifiedBackup(): ?BackupRun

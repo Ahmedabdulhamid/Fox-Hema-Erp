@@ -1,14 +1,30 @@
+@php
+    $displayPrice = $unified ? $sharedPrice : $field->getState();
+    $formattedPrice = \App\Models\MoneyFormatter::amount(is_numeric($displayPrice) ? (string) $displayPrice : null);
+@endphp
+
 @if ($unified)
     <x-dynamic-component :component="$getFieldWrapperView()" :field="$field">
         <x-filament::input.wrapper :disabled="true">
             <x-filament::input
-                type="number"
+                type="text"
                 :id="$getId()"
-                :value="$sharedPrice"
-                step="0.0001"
+                :value="$formattedPrice"
                 disabled
                 readonly
                 data-unified-selling-price
+            />
+        </x-filament::input.wrapper>
+    </x-dynamic-component>
+@elseif ($field->isDisabled())
+    <x-dynamic-component :component="$getFieldWrapperView()" :field="$field">
+        <x-filament::input.wrapper :disabled="true">
+            <x-filament::input
+                type="text"
+                :id="$getId()"
+                :value="$formattedPrice"
+                disabled
+                readonly
             />
         </x-filament::input.wrapper>
     </x-dynamic-component>

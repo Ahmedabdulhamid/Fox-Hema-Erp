@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Products\RelationManagers;
 
+use App\Models\MoneyFormatter;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Inventory\Services\ProductInventorySummary;
@@ -17,6 +18,7 @@ use App\Modules\Products\Services\SellingPriceResolver;
 use App\Modules\Products\Services\UnallocatedVariantService;
 use App\Modules\Products\Services\VariantInventoryValuation;
 use Filament\Actions\Action;
+use Filament\Actions\ActionGroup;
 use Filament\Actions\CreateAction;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
@@ -31,6 +33,7 @@ use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Reactive;
 
 class VariantsRelationManager extends RelationManager
@@ -77,62 +80,106 @@ class VariantsRelationManager extends RelationManager
     {
         $canViewValuation = app(VariantInventoryValuation::class)->canView(auth()->user())
             && auth()->user()->can('view', $this->getOwnerRecord());
+        $isSalePriceEditable = fn (ProductVariant $record): bool => ! $record->isUnallocated()
+            && ! $this->usesUnifiedPrice()
+            && auth()->user()->can('updateSalePrice', $record);
 
-        return $table->heading(__('Variants & inventory identities'))->description(__('Unallocated pieces are separate inventory identities, not sellable size/color combinations.'))->emptyStateHeading(__('Add the first sellable variant'))->emptyStateDescription(__('Create a dimensionless variant for a simple product, or size/color variants for a variable product.'))->recordTitleAttribute('sku')->modifyQueryUsing(function (Builder $query): Builder {
-            if (! app(ProductsAccess::class)->referenceCost(auth()->user())) {
-                $query->select(['product_variants.id', 'product_variants.uuid', 'product_id', 'unallocated_product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'is_active', 'created_at', 'updated_at']);
-            }
-
-            return $query->with(['product.images', 'product.brand', 'images', 'size', 'color']);
-        })->columns([
-            TextColumn::make('sku')->formatStateUsing(fn ($state, $record) => view('components.product-line-identity', ['variant' => $record, 'title' => $state]))->label(__('SKU'))->searchable(), TextColumn::make('barcode')->label(__('Barcode'))->searchable()->placeholder(__('No barcode'))->toggleable(isToggledHiddenByDefault: true), TextColumn::make('variant_summary')->label(__('Variant'))->state('variant')->formatStateUsing(fn ($record) => view('components.variant-summary', ['variant' => $record])), TextInputColumn::make('sale_price')->label(__('Effective selling price'))
-                ->state(fn (ProductVariant $record): mixed => $this->pricingContext === null
-                    ? app(SellingPriceResolver::class)->resolve($record)
-                    : ($this->usesUnifiedPrice() ? $this->sharedSellingPrice() : $record->sale_price))
-                ->type('number')->step('0.0001')->rules(['required', 'numeric', 'min:0', 'decimal:0,4'])
-                ->disabled(fn (ProductVariant $record): bool => $record->isUnallocated() || $this->usesUnifiedPrice() || ! auth()->user()->can('updateSalePrice', $record))
-                ->updateStateUsing(fn (ProductVariant $record, mixed $state): string => ProductMutation::run(fn () => app(ProductVariantManager::class)->save(auth()->user(), $this->getOwnerRecord(), ['sale_price' => $state], $record))->sale_price), TextColumn::make('cost_price')->label(__('Reference cost'))->toggleable(isToggledHiddenByDefault: true)->visible(fn (): bool => app(ProductsAccess::class)->referenceCost(auth()->user())), IconColumn::make('is_active')->label(__('Active'))->boolean(),
-            TextColumn::make('estimated_profitability')->label(__('Estimated profitability'))->toggleable(isToggledHiddenByDefault: true)->visible(fn (): bool => app(ProductsAccess::class)->referenceCost(auth()->user()))
-                ->state('estimated')->formatStateUsing(fn (ProductVariant $record) => view('components.profitability-summary', ['profitability' => app(ProfitabilityCalculator::class)->preview(
-                    $this->usesUnifiedPrice() ? $this->sharedSellingPrice() : $record->sale_price, $record->cost_price,
-                ), 'source' => __('Reference unit cost; before configured discounts and taxes')])),
-        ])->filters([TernaryFilter::make('is_active')->label(__('Active'))])->headerActions([
-            Action::make('enableUnallocated')->label(__('Enable unallocated receiving'))->requiresConfirmation()
-                ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.variants.create')
-                    && ! $this->getOwnerRecord()->variants()->whereNotNull('unallocated_product_id')->exists())
-                ->action(function (): void {
-                    ProductMutation::run(fn () => app(UnallocatedVariantService::class)->ensure(auth()->user(), $this->getOwnerRecord()));
-                    Notification::make()->success()->title(__('Unallocated receiving enabled'))->send();
-                }),
-            Action::make('productInventory')->label(__('Product Inventory'))->modalSubmitAction(false)->slideOver()->modalWidth('5xl')
-                ->visible(fn (): bool => app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::BALANCES))
-                ->modalContent(fn () => view('components.product-inventory-summary', app(ProductInventorySummary::class)->forProduct(auth()->user(), $this->getOwnerRecord()))),
-            CreateAction::make()->using(fn (array $data): ProductVariant => ProductMutation::run(fn () => app(ProductVariantManager::class)->save(auth()->user(), $this->getOwnerRecord(), $data), $this->getMountedActionSchema()?->getStatePath())),
-        ])->recordActions([
-            MasterDetail::action(fn (): array => ProductInfolist::variantDetails()),
-            Action::make('barcodePreview')->label(__('Barcode preview'))->icon('heroicon-o-magnifying-glass-plus')
-                ->visible(fn (ProductVariant $record): bool => ! $record->isUnallocated())
-                ->authorize(fn (ProductVariant $record): bool => auth()->user()->can('view', $record) && auth()->user()->can('view', $this->getOwnerRecord()))
-                ->modalWidth('5xl')->modalSubmitAction(false)->modalContent(fn (ProductVariant $record) => view('components.variant-barcode', ['variant' => $record, 'compact' => false])),
-            Action::make('printBarcode')->label(__('Print barcode label'))->icon('heroicon-o-printer')
-                ->visible(fn (ProductVariant $record): bool => ! $record->isUnallocated())
-                ->authorize(fn (ProductVariant $record): bool => auth()->user()->can('view', $record) && auth()->user()->can('view', $this->getOwnerRecord()))
-                ->url(fn (ProductVariant $record): string => route('products.variants.barcode-label', $record))->openUrlInNewTab(),
-            Action::make('inventoryValuation')->label(__('Inventory Valuation'))->icon('heroicon-o-calculator')
-                ->visible($canViewValuation)
-                ->authorize(fn (ProductVariant $record): bool => (int) $record->product_id === (int) $this->getOwnerRecord()->id
-                    && $canViewValuation)
-                ->modalHeading(__('Inventory Valuation'))->slideOver()->modalWidth('5xl')->modalSubmitAction(false)->modalCancelActionLabel(__('Close'))
-                ->modalContent(fn (ProductVariant $record) => view('components.variant-inventory-valuation-modal', ['variantId' => $record->id, 'productId' => $this->getOwnerRecord()->id])),
-            EditAction::make()->mutateRecordDataUsing(function (array $data): array {
+        return $table->extraAttributes(['class' => 'fox-product-variants-table'])
+            ->heading(__('Variants & inventory identities'))->description(__('Unallocated pieces are separate inventory identities, not sellable size/color combinations.'))->emptyStateHeading(__('Add the first sellable variant'))->emptyStateDescription(__('Create a dimensionless variant for a simple product, or size/color variants for a variable product.'))->recordTitleAttribute('sku')->modifyQueryUsing(function (Builder $query): Builder {
                 if (! app(ProductsAccess::class)->referenceCost(auth()->user())) {
-                    unset($data['cost_price']);
+                    $query->select(['product_variants.id', 'product_variants.uuid', 'product_id', 'unallocated_product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'is_active', 'created_at', 'updated_at']);
                 }
 
-                return $data;
-            })
-                ->using(fn (ProductVariant $record, array $data): ProductVariant => ProductMutation::run(fn () => app(ProductVariantManager::class)->save(auth()->user(), $this->getOwnerRecord(), $data, $record), $this->getMountedActionSchema()?->getStatePath())),
-            DeleteAction::make()->using(fn (ProductVariant $record): bool => ProductMutation::run(fn () => app(ProductVariantManager::class)->delete(auth()->user(), $this->getOwnerRecord(), $record))),
-        ]);
+                return $query->with(['product.images', 'product.brand', 'images', 'size', 'color']);
+            })->columns([
+                TextColumn::make('sku')->formatStateUsing(fn ($state, $record) => view('components.product-line-identity', ['variant' => $record, 'title' => $state]))
+                    ->label(__('SKU'))->searchable()->width('12rem')->grow(false),
+                TextColumn::make('barcode')->label(__('Barcode'))->searchable()->placeholder(__('No barcode'))
+                    ->toggleable(isToggledHiddenByDefault: true)->width('12rem')->grow(false),
+                TextColumn::make('variant_summary')->label(__('Variant'))->state('variant')
+                    ->formatStateUsing(fn ($record) => view('components.variant-summary', ['variant' => $record]))
+                    ->width('10rem')->grow(false),
+                TextInputColumn::make('sale_price')->label(__('Effective selling price'))->width('8rem')->grow(false)
+                    ->state(function (ProductVariant $record) use ($isSalePriceEditable): mixed {
+                        $price = $this->pricingContext === null
+                            ? app(SellingPriceResolver::class)->resolve($record)
+                            : ($this->usesUnifiedPrice() ? $this->sharedSellingPrice() : $record->sale_price);
+
+                        return $isSalePriceEditable($record) || ! is_numeric($price)
+                            ? $price
+                            : MoneyFormatter::amount((string) $price);
+                    })
+                    ->type(fn (ProductVariant $record): string => $isSalePriceEditable($record) ? 'number' : 'text')
+                    ->step('0.0001')->rules(['required', 'numeric', 'min:0', 'decimal:0,4'])
+                    ->disabled(fn (ProductVariant $record): bool => ! $isSalePriceEditable($record))
+                    ->updateStateUsing(fn (ProductVariant $record, mixed $state): string => ProductMutation::run(fn () => app(ProductVariantManager::class)->save(auth()->user(), $this->getOwnerRecord(), ['sale_price' => $state], $record))->sale_price),
+                TextColumn::make('cost_price')->label(__('Reference cost'))
+                    ->visible(fn (): bool => app(ProductsAccess::class)->referenceCost(auth()->user()))
+                    ->formatStateUsing(fn ($state): string => MoneyFormatter::precise($state))->width('8rem')->grow(false),
+                IconColumn::make('is_active')->label(__('Active'))->boolean()->alignCenter()->width('4rem')->grow(false),
+                TextColumn::make('estimated_profitability')->label(__('Estimated profitability'))->toggleable(isToggledHiddenByDefault: true)->visible(fn (): bool => app(ProductsAccess::class)->referenceCost(auth()->user()))
+                    ->state('estimated')->formatStateUsing(fn (ProductVariant $record) => view('components.profitability-summary', ['profitability' => app(ProfitabilityCalculator::class)->preview(
+                        $this->usesUnifiedPrice() ? $this->sharedSellingPrice() : $record->sale_price, $record->cost_price,
+                    ), 'source' => __('Reference unit cost; before configured discounts and taxes')]))->width('10rem')->grow(false),
+            ])->filters([TernaryFilter::make('is_active')->label(__('Active'))])->headerActions([
+                Action::make('enableUnallocated')->label(__('Enable unallocated receiving'))->requiresConfirmation()
+                    ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.variants.create')
+                        && ! $this->getOwnerRecord()->variants()->whereNotNull('unallocated_product_id')->exists())
+                    ->action(function (): void {
+                        ProductMutation::run(fn () => app(UnallocatedVariantService::class)->ensure(auth()->user(), $this->getOwnerRecord()));
+                        Notification::make()->success()->title(__('Unallocated receiving enabled'))->send();
+                    }),
+                Action::make('productInventory')->label(__('Product Inventory'))->modalSubmitAction(false)->slideOver()->modalWidth('5xl')
+                    ->visible(fn (): bool => app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::BALANCES))
+                    ->modalContent(fn () => view('components.product-inventory-summary', app(ProductInventorySummary::class)->forProduct(auth()->user(), $this->getOwnerRecord()))),
+                CreateAction::make()
+                    ->modalSubmitActionLabel(__('Create variants'))
+                    ->schema([
+                        Section::make(__('Sellable variants'))->description(__('Choose a color, keep the sizes you need, and create every selected combination at once. SKU and barcode are generated automatically.'))->columns(2)->schema(ProductVariantFields::make(batchVariantCreation: true)),
+                    ])
+                    ->using(function (array $data): ProductVariant {
+                        $sizeIds = $data['size_id'] ?? [];
+                        unset($data['size_id']);
+
+                        return ProductMutation::run(fn (): ProductVariant => DB::transaction(function () use ($data, $sizeIds): ProductVariant {
+                            $createdVariant = null;
+                            foreach ($sizeIds === [] ? [null] : $sizeIds as $sizeId) {
+                                $createdVariant = app(ProductVariantManager::class)->save(auth()->user(), $this->getOwnerRecord(), [
+                                    ...$data,
+                                    'size_id' => $sizeId,
+                                ]);
+                            }
+
+                            return $createdVariant;
+                        }), $this->getMountedActionSchema()?->getStatePath());
+                    }),
+            ])->recordActions([
+                MasterDetail::action(fn (): array => ProductInfolist::variantDetails()),
+                ActionGroup::make([
+                    Action::make('inventoryValuation')->label(__('Inventory Valuation'))->icon('heroicon-o-calculator')
+                        ->visible($canViewValuation)
+                        ->authorize(fn (ProductVariant $record): bool => (int) $record->product_id === (int) $this->getOwnerRecord()->id
+                            && $canViewValuation)
+                        ->modalHeading(__('Inventory Valuation'))->slideOver()->modalWidth('5xl')->modalSubmitAction(false)->modalCancelActionLabel(__('Close'))
+                        ->modalContent(fn (ProductVariant $record) => view('components.variant-inventory-valuation-modal', ['variantId' => $record->id, 'productId' => $this->getOwnerRecord()->id])),
+                    EditAction::make()->mutateRecordDataUsing(function (array $data): array {
+                        if (! app(ProductsAccess::class)->referenceCost(auth()->user())) {
+                            unset($data['cost_price']);
+                        }
+
+                        return $data;
+                    })
+                        ->using(fn (ProductVariant $record, array $data): ProductVariant => ProductMutation::run(fn () => app(ProductVariantManager::class)->save(auth()->user(), $this->getOwnerRecord(), $data, $record), $this->getMountedActionSchema()?->getStatePath())),
+                    Action::make('barcodePreview')->label(__('Barcode preview'))->icon('heroicon-o-magnifying-glass-plus')
+                        ->visible(fn (ProductVariant $record): bool => ! $record->isUnallocated())
+                        ->authorize(fn (ProductVariant $record): bool => auth()->user()->can('view', $record) && auth()->user()->can('view', $this->getOwnerRecord()))
+                        ->modalWidth('5xl')->modalSubmitAction(false)->modalContent(fn (ProductVariant $record) => view('components.variant-barcode', ['variant' => $record, 'compact' => false])),
+                    Action::make('printBarcode')->label(__('Print barcode label'))->icon('heroicon-o-printer')
+                        ->visible(fn (ProductVariant $record): bool => ! $record->isUnallocated())
+                        ->authorize(fn (ProductVariant $record): bool => auth()->user()->can('view', $record) && auth()->user()->can('view', $this->getOwnerRecord()))
+                        ->url(fn (ProductVariant $record): string => route('products.variants.barcode-label', $record))->openUrlInNewTab(),
+                    DeleteAction::make()->using(fn (ProductVariant $record): bool => ProductMutation::run(fn () => app(ProductVariantManager::class)->delete(auth()->user(), $this->getOwnerRecord(), $record))),
+                ])->label(__('More actions'))->icon('heroicon-m-ellipsis-vertical')->iconButton()->color('gray')->size('sm')->tooltip(__('More actions')),
+            ]);
     }
 }

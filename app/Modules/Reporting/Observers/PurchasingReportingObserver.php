@@ -21,6 +21,14 @@ class PurchasingReportingObserver
         $this->changed($model);
     }
 
+    public function updated(Model $model): void
+    {
+        if ($model->getTable() === 'supplier_returns' && $model->getConnection() === DB::connection()
+            && Schema::hasTable('reporting_purchasing_partitions')) {
+            $this->request($model->getAttribute('location_id'), $model->getAttribute('return_date'));
+        }
+    }
+
     private function changed(Model $model): void
     {
         if ($model->getConnection() !== DB::connection() || ! Schema::hasTable('reporting_purchasing_partitions')) {

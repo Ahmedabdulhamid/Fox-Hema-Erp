@@ -2,6 +2,7 @@
 
 namespace App\Modules\AccessManagement\Filament\Resources\Users;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Filament\Resources\Users\Pages\CreateUser;
 use App\Modules\AccessManagement\Filament\Resources\Users\Pages\EditUser;
 use App\Modules\AccessManagement\Filament\Resources\Users\Pages\ListUsers;
@@ -216,7 +217,7 @@ class UserResource extends Resource
     {
         return $table->columns([TextColumn::make('name')->label(__('Name'))->searchable()->sortable(), TextColumn::make('email')->label(__('Email'))->searchable(), IconColumn::make('is_active')->label(__('Active'))->boolean(), TextColumn::make('locations.name')->label(__('Locations'))->badge(), TextColumn::make('roles.name')->badge()->label(__('Current roles')), TextColumn::make('last_login_at')->label(__('Last login'))->dateTime()->sortable()])
             ->filters([TrashedFilter::make(), TernaryFilter::make('is_active')->label(__('Active')), SelectFilter::make('locations')->label(__('Locations'))->relationship('locations', 'name', fn (Builder $query): Builder => app(LocationContext::class)->scopeLocationQuery($query, auth()->user(), 'users.view')), SelectFilter::make('roles')->label(__('Roles'))->relationship('roles', 'name')])
-            ->recordActions([ViewAction::make(), EditAction::make(), DeleteAction::make(), RestoreAction::make(), ForceDeleteAction::make()])
+            ->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), DeleteAction::make(), RestoreAction::make(), ForceDeleteAction::make()]))
             ->toolbarActions([
                 BulkActionGroup::make([
                     DeleteBulkAction::make()->authorizeIndividualRecords(),

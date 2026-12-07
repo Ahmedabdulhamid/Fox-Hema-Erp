@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesReturns\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
 use App\Modules\Sales\Filament\Resources\SalesReturns\SalesReturnResource;
 use App\Modules\Sales\Filament\SalesMutation;
@@ -44,6 +45,6 @@ class EditSalesReturn extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [ViewAction::make(), SalesReturnActions::cancel()];
+        return [ActionMenu::forHeader([ViewAction::make(), SalesReturnActions::cancel()])];
     }
 }

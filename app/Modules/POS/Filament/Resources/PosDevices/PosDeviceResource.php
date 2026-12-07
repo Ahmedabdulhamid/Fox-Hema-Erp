@@ -2,6 +2,7 @@
 
 namespace App\Modules\POS\Filament\Resources\PosDevices;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\POS\Filament\Resources\PosDevicePaymentMethods\PosDevicePaymentMethodResource;
@@ -175,7 +176,7 @@ class PosDeviceResource extends Resource
             TextColumn::make('sessions_count')->label(__('pos.fields.shift_count'))->numeric(),
         ])->filters([TernaryFilter::make('is_active')->label(__('pos.fields.active'))])
             ->recordAction(null)
-            ->recordActions([
+            ->recordActions(ActionMenu::forTable([
                 ViewAction::make(),
                 EditAction::make(),
                 Action::make('paymentMethods')
@@ -200,7 +201,7 @@ class PosDeviceResource extends Resource
                     ->requiresConfirmation()
                     ->action(fn (PosDevice $record) => app(PosDeviceManagement::class)
                         ->revoke(auth()->user(), $record)),
-            ])->toolbarActions([])->defaultSort('device_code');
+            ]))->toolbarActions([])->defaultSort('device_code');
     }
 
     public static function getPages(): array

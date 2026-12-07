@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Filament\Resources\CustomerRefunds;
 
+use App\Filament\ActionMenu;
 use App\Modules\Payments\Filament\Resources\CustomerPayments\CustomerPaymentResource;
 use App\Modules\Payments\Models\CustomerInvoiceAccount;
 use App\Modules\Payments\Models\PaymentRefund;
@@ -90,7 +91,7 @@ class CustomerRefundResource extends Resource
     {
         return $table->columns([TextColumn::make('refund_number')->label(__('payments.fields.refund_number'))->searchable(), TextColumn::make('payment.payment_number')->toggleable(isToggledHiddenByDefault: true)->label(__('payments.fields.payment_number'))->searchable(), TextColumn::make('payment.customer.name')->label(__('payments.fields.customer_id'))->searchable(),
             TextColumn::make('amount')->label(__('payments.fields.amount')), TextColumn::make('refund_date')->label(__('payments.fields.refund_date'))->date()->sortable(), TextColumn::make('external_reference')->toggleable(isToggledHiddenByDefault: true)->label(__('payments.fields.external_reference'))->searchable(), TextColumn::make('status')->label(__('payments.fields.status'))->badge()->formatStateUsing(fn (string $state): string => __('payments.status.'.$state))])
-            ->filters([SelectFilter::make('status')->label(__('payments.fields.status'))->options(['draft' => __('Draft'), 'posted' => __('Posted')])])->recordActions([MasterDetail::action(fn (Schema $schema): Schema => self::infolist($schema))->authorize('view'), ViewAction::make()])->defaultSort('id', 'desc');
+            ->filters([SelectFilter::make('status')->label(__('payments.fields.status'))->options(['draft' => __('Draft'), 'posted' => __('Posted')])])->recordActions(ActionMenu::forTable([MasterDetail::action(fn (Schema $schema): Schema => self::infolist($schema))->authorize('view'), ViewAction::make()]))->defaultSort('id', 'desc');
     }
 
     public static function getPages(): array

@@ -16,6 +16,7 @@ use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\PurchaseOrderItem;
 use App\Modules\Purchasing\Models\PurchaseReceipt;
 use App\Modules\Purchasing\Models\PurchaseReceiptItem;
+use App\Modules\Purchasing\Models\SupplierReturn;
 use App\Modules\Purchasing\Models\VendorBill;
 use App\Modules\Purchasing\Models\VendorBillItem;
 use App\Modules\Purchasing\Models\VendorPayment;
@@ -70,6 +71,7 @@ class ReportingServiceProvider extends ServiceProvider
         }
         foreach ([PurchaseOrder::class, PurchaseOrderItem::class,
             PurchaseReceipt::class, PurchaseReceiptItem::class,
+            SupplierReturn::class,
             VendorBill::class, VendorBillItem::class,
             VendorPayment::class, VendorPaymentAllocation::class] as $model) {
             $model::observe(PurchasingReportingObserver::class);

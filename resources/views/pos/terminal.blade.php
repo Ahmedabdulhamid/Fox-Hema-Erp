@@ -37,6 +37,7 @@
         data-pos-show-variants="{{ (int) $branding['pos']['show_variant_details'] }}"
         data-pos-boot-state="loading"
         data-pos-boot-failure="{{ __('pos.boot.failed') }}"
+        wire:ignore.self
         dir="{{ app()->isLocale('ar') ? 'rtl' : 'ltr' }}"
         lang="{{ app()->getLocale() }}"
         x-data
@@ -82,7 +83,12 @@
         <p class="fox-pos-stock-request-offline-notice" data-pos-stock-request-offline>
             {{ __('pos.stock_requests.offline_notice') }}
         </p>
-        @include('pos.terminal-navigation', ['navigationEnabled' => $this->offlineScope !== null, 'cashRefundAction' => $this->posCashRefundAction])
+        @include('pos.terminal-navigation', [
+            'navigationEnabled' => $this->offlineScope !== null,
+            'cashRefundAction' => $this->posCashRefundAction,
+            'cashInAction' => $this->cashInAction,
+            'cashOutAction' => $this->cashOutAction,
+        ])
         @if ($this->offlineScope !== null)
             <section
                 class="fox-pos-local-terminal"

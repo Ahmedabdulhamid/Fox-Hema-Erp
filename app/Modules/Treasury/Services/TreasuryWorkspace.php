@@ -161,6 +161,6 @@ class TreasuryWorkspace
     public function accountOptions(User $actor): array
     {
         return $this->accounts($actor)->where('is_active', true)->orderBy('code')->get(['id', 'code', 'name', 'currency'])
-            ->mapWithKeys(fn (TreasuryAccount $account): array => [$account->id => $account->code.' | '.$account->name.' | '.$account->currency])->all();
+            ->mapWithKeys(fn (TreasuryAccount $account): array => [$account->id => $account->display_name.' | '.$account->currency])->all();
     }
 }

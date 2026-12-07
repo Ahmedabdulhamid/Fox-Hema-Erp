@@ -28,7 +28,7 @@ class InventoryReadReport extends SalesReport
         $locations = $this->locations($actor, $from, $until, $locationId);
         Validator::make(compact('currency', 'page', 'movementPage', 'closingPage'), ['currency' => 'in:EGP', 'page' => 'integer|min:1', 'movementPage' => 'integer|min:1', 'closingPage' => 'integer|min:1'])->validate();
         $costs = app(InventoryReportingAccess::class)->costs($actor, $locationId);
-        $currentDeps = array_map(fn (int $id): string => InventoryReportingInvalidation::currentEpoch($id), $locations);
+        $currentDeps = array_merge(['catalog'], array_map(fn (int $id): string => InventoryReportingInvalidation::currentEpoch($id), $locations));
         $current = app(ReadModelCache::class)->remember('reporting_inventory', [$locations, 'current', $costs, $page], function () use ($locations, $costs, $page): array {
             $query = $this->current($locations, $costs);
             $totals = (clone $query)->selectRaw('COUNT(*) AS rows_count, COALESCE(SUM(balance.quantity_on_hand),0) AS on_hand,
@@ -52,7 +52,7 @@ class InventoryReadReport extends SalesReport
                 'stock' => $this->page((clone $stock)->orderBy('balance.location_id')->orderBy('balance.variant_id'), $page, 'stockPage'),
                 'low' => (clone $stock)->whereRaw(app(InventoryInsights::class)->lowStockCondition())->orderBy('balance.quantity_available')->orderBy('balance.variant_id')->limit(10)->get()->map(fn ($row): array => (array) $row)->all()];
         }, config('read_cache.report_ttl'), dependencies: $currentDeps);
-        $history = app(ReadModelCache::class)->remember('reporting_inventory', [$locations, 'history', $from, $until, $movementPage], function () use ($locations, $from, $until, $movementPage): array {
+        $history = app(ReadModelCache::class)->remember('reporting_inventory', ['product-name-v1', $locations, 'history', $from, $until, $movementPage], function () use ($locations, $from, $until, $movementPage): array {
             $query = DB::table('stock_movements as m')->join('product_variants as v', 'v.id', '=', 'm.variant_id')
                 ->join('products as p', 'p.id', '=', 'v.product_id')->join('locations as l', 'l.id', '=', 'm.location_id')
                 ->leftJoin('brands as brand', 'brand.id', '=', 'p.brand_id')
@@ -61,12 +61,12 @@ class InventoryReadReport extends SalesReport
                 ->whereIn('m.location_id', $locations)->where('m.created_at', '>=', $from.' 00:00:00')
                 ->where('m.created_at', '<', CarbonImmutable::parse($until)->addDay()->toDateString().' 00:00:00')
                 ->select('m.id', 'm.created_at', 'm.location_id', 'm.variant_id', 'm.type', 'm.quantity', 'm.reverses_movement_id',
-                    'v.sku', 'l.name as location', 'brand.name as brand_name', 'variant_color.name as color_name',
+                    'v.sku', 'p.name as product', 'l.name as location', 'brand.name as brand_name', 'variant_color.name as color_name',
                     'variant_color.hex_code as color_hex', 'variant_size.name as size_name');
 
             return $this->page($query->orderByDesc('m.id'), $movementPage, 'movementPage');
         }, config('read_cache.report_ttl'), dependencies: $currentDeps);
-        $closing = app(ReadModelCache::class)->remember('reporting_inventory', [$locations, 'closing', $until, $costs, $closingPage], function () use ($locations, $until, $costs, $closingPage): array {
+        $closing = app(ReadModelCache::class)->remember('reporting_inventory', ['product-name-v1', $locations, 'closing', $until, $costs, $closingPage], function () use ($locations, $until, $costs, $closingPage): array {
             $query = DB::table('reporting_inventory_daily as s')->whereIn('s.location_id', $locations)->where('s.report_date', $until);
             $totals = (clone $query)->selectRaw('SUM(CASE WHEN closing_quantity IS NULL THEN 1 ELSE 0 END) AS missing_quantity,
                 CASE WHEN COUNT(*) = 0 OR SUM(CASE WHEN closing_quantity IS NULL THEN 1 ELSE 0 END) > 0 THEN NULL ELSE SUM(closing_quantity) END AS quantity');
@@ -74,7 +74,7 @@ class InventoryReadReport extends SalesReport
                 $totals->selectRaw('SUM(CASE WHEN closing_value IS NULL THEN 1 ELSE 0 END) AS missing_cost,
                 CASE WHEN COUNT(*) = 0 OR SUM(CASE WHEN closing_value IS NULL THEN 1 ELSE 0 END) > 0 THEN NULL ELSE SUM(closing_value) END AS value');
             }
-            $columns = ['s.location_id', 's.variant_id', 's.closing_quantity', 'v.sku', 'l.name as location',
+            $columns = ['s.location_id', 's.variant_id', 's.closing_quantity', 'v.sku', 'p.name as product', 'l.name as location',
                 'brand.name as brand_name', 'variant_color.name as color_name', 'variant_color.hex_code as color_hex',
                 'variant_size.name as size_name'];
             if ($costs) {
@@ -88,7 +88,7 @@ class InventoryReadReport extends SalesReport
                 ->select($columns)->orderBy('s.location_id')->orderBy('s.variant_id');
 
             return ['totals' => (array) $totals->first(), 'rows' => $this->page($rows, $closingPage, 'closingPage')];
-        }, config('read_cache.report_ttl'), dependencies: array_map(fn (int $id): string => InventoryProjection::epoch($id, $until), $locations));
+        }, config('read_cache.report_ttl'), dependencies: array_merge(['catalog'], array_map(fn (int $id): string => InventoryProjection::epoch($id, $until), $locations)));
         $freshness = $this->freshness($actor, $from, $until, $locationId);
         $endFreshness = app(DailyProjectionState::class)->freshness('inventory', $locations, $until, $until);
         if ($endFreshness['projected_days'] !== count($locations) || $endFreshness['pending_days'] > 0) {

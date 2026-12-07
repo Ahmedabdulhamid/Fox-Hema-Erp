@@ -21,14 +21,14 @@ class ProfitabilityReadReport extends SalesReport
         Validator::make(compact('currency', 'group', 'page'), [
             'currency' => ['required', 'in:EGP'], 'group' => ['required', 'in:product,variant'], 'page' => ['integer', 'min:1'],
         ])->validate();
-        $dependencies = [];
+        $dependencies = ['catalog'];
         for ($date = CarbonImmutable::parse($from); $date->toDateString() <= $until; $date = $date->addDay()) {
             foreach ($locations as $id) {
                 $dependencies[] = ProfitabilityProjection::epoch($id, $date->toDateString());
             }
         }
 
-        return app(ReadModelCache::class)->remember('reporting_profitability', [$locations, $from, $until, $currency, $group, $page],
+        return app(ReadModelCache::class)->remember('reporting_profitability', ['product-name-v1', $locations, $from, $until, $currency, $group, $page],
             fn (): array => DB::transaction(function () use ($locations, $from, $until, $currency, $group, $page): array {
                 $base = DB::table('reporting_profitability_daily as s')->whereIn('s.location_id', $locations)
                     ->whereBetween('s.report_date', [$from, $until])->where('s.currency', $currency);
@@ -76,9 +76,9 @@ class ProfitabilityReadReport extends SalesReport
             ->leftJoin('colors as variant_color', 'variant_color.id', '=', 'v.color_id')
             ->leftJoin('sizes as variant_size', 'variant_size.id', '=', 'v.size_id');
 
-        return $this->aggregate($query)->selectRaw('v.id AS id, v.sku AS label, brand.name AS brand_name,
+        return $this->aggregate($query)->selectRaw('v.id AS id, v.sku AS label, p.name AS product_name, brand.name AS brand_name,
             variant_color.name AS color_name, variant_color.hex_code AS color_hex, variant_size.name AS size_name')
-            ->groupBy('v.id', 'v.sku', 'brand.name', 'variant_color.name', 'variant_color.hex_code', 'variant_size.name');
+            ->groupBy('v.id', 'v.sku', 'p.name', 'brand.name', 'variant_color.name', 'variant_color.hex_code', 'variant_size.name');
     }
 
     /** @param array<string, mixed> $row
@@ -93,7 +93,7 @@ class ProfitabilityReadReport extends SalesReport
         }
 
         return $result + ['missing' => $missing] + array_intersect_key($row, array_flip([
-            'id', 'label', 'brand_name', 'color_name', 'color_hex', 'size_name',
+            'id', 'label', 'product_name', 'brand_name', 'color_name', 'color_hex', 'size_name',
         ]));
     }
 }

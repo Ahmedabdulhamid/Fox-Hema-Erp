@@ -30,10 +30,8 @@ class VendorPaymentPolicy
 
     public function post(User $user, VendorPayment $payment): bool
     {
-        $methodType = $payment->paymentMethod?->type;
-
         return $payment->status === 'draft'
-            && ($payment->treasury_account_id !== null || ($methodType !== null && $methodType !== 'cash'))
+            && $payment->paymentMethod?->type !== null
             && $this->allows($user, PurchasingPermissions::PAYMENTS_POST, $payment->location_id);
     }
 

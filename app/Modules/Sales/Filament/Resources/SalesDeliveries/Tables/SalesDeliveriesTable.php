@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesDeliveries\Tables;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\Sales\Filament\SalesDeliveryActions;
 use App\Modules\Sales\Services\SalesAccess;
@@ -40,7 +41,7 @@ class SalesDeliveriesTable
                 return Location::where('type', 'branch')->where('is_active', true)
                     ->when(! $actor->isGlobalSuperAdmin(), fn ($query) => $query->whereKey(getPermissionsTeamId()))->pluck('name', 'id')->all();
             }),
-        ])->recordAction(null)->modifyQueryUsing(fn (Builder $query): Builder => $query->without(['items', 'postedBy', 'cancelledBy']))->recordActions([ViewAction::make(), EditAction::make(), SalesDeliveryActions::post(), SalesDeliveryActions::cancel()])
+        ])->recordAction(null)->modifyQueryUsing(fn (Builder $query): Builder => $query->without(['items', 'postedBy', 'cancelledBy']))->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), SalesDeliveryActions::post(), SalesDeliveryActions::cancel()]))
             ->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 }

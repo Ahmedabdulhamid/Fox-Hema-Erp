@@ -169,6 +169,11 @@ class InventoryReportingTest extends TestCase
         $this->assertSame('5.1234', $report['closing']['totals']['quantity']);
         $this->assertNull($report['closing']['totals']['value']);
         $this->assertArrayNotHasKey('reserved', $report['closing']['totals']);
+        $productName = $this->variant->product->name;
+        $this->assertSame($productName, $report['stock']['items'][0]['product']);
+        $this->assertSame($productName, $report['low'][0]['product']);
+        $this->assertSame($productName, $report['history']['items'][0]['product']);
+        $this->assertSame($productName, $report['closing']['rows']['items'][0]['product']);
         DB::table('stock_balances')->where('location_id', $this->branch->id)->update(['quantity_reserved' => '1', 'quantity_available' => '4.1234']);
         $this->assertSame('1.0000', $this->report()['totals']['reserved']);
         $this->assertSame(0, $this->report()['freshness']['pending_days']);

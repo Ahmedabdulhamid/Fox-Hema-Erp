@@ -208,12 +208,34 @@
     white-space: nowrap;
 }
 
+.reporting-product-variant {
+    display: inline-flex;
+    min-width: 0;
+    max-width: min(24rem, 44vw);
+    flex-direction: column;
+    align-items: flex-start;
+    gap: .2rem;
+}
+
+.reporting-product-variant__name {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--fox-ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .reporting-variant-attributes {
     display: inline-flex;
     max-width: 100%;
+    flex-wrap: wrap;
     align-items: center;
     gap: .35rem;
-    white-space: nowrap;
+    color: var(--fox-muted);
+    font-size: .78rem;
+    white-space: normal;
 }
 
 .reporting-variant-attributes__separator {

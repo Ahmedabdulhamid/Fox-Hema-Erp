@@ -2,6 +2,7 @@
 
 namespace App\Modules\AccessManagement\Filament\Resources\Locations;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Filament\Resources\Locations\Pages\CreateLocation;
 use App\Modules\AccessManagement\Filament\Resources\Locations\Pages\EditLocation;
 use App\Modules\AccessManagement\Filament\Resources\Locations\Pages\ListLocations;
@@ -76,7 +77,7 @@ class LocationResource extends Resource
         ])->filters([
             SelectFilter::make('type')->label(__('Type'))->options(['branch' => __('Branch'), 'warehouse' => __('Warehouse')]),
             TernaryFilter::make('is_active')->label(__('Active')),
-        ])->recordActions([EditAction::make(), DeleteAction::make()]);
+        ])->recordActions(ActionMenu::forTable([EditAction::make(), DeleteAction::make()]));
     }
 
     public static function getEloquentQuery(): Builder

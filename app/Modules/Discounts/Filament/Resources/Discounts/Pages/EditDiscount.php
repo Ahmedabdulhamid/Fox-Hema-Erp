@@ -2,6 +2,7 @@
 
 namespace App\Modules\Discounts\Filament\Resources\Discounts\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Discounts\Filament\Resources\Discounts\DiscountResource;
 use App\Modules\Discounts\Services\DiscountManager;
 use App\Modules\Products\Filament\ProductMutation;
@@ -21,6 +22,6 @@ class EditDiscount extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [ViewAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(DiscountManager::class)->delete(auth()->user(), $record)))];
+        return [ActionMenu::forHeader([ViewAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(DiscountManager::class)->delete(auth()->user(), $record)))])];
     }
 }

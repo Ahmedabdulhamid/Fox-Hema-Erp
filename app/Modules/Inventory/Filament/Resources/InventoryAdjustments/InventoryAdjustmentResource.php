@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Filament\Resources\InventoryAdjustments;
 
+use App\Filament\ActionMenu;
 use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Filament\InventoryFilters;
 use App\Modules\Inventory\Filament\Resources\InventoryAdjustments\Pages\ListInventoryAdjustments;
@@ -80,7 +81,7 @@ class InventoryAdjustmentResource extends Resource
                 'draft' => __('Draft'), 'posted' => __('Posted'), 'cancelled' => __('Cancelled'), 'reversed' => __('Reversed'),
             ]),
             ...InventoryFilters::catalog(InventoryPermissions::BALANCES, 'balances'),
-        ])->defaultSort('created_at', 'desc')->recordActions([
+        ])->defaultSort('created_at', 'desc')->recordActions(ActionMenu::forTable([
             Action::make('view')->label(__('View'))->color('gray')->modalSubmitAction(false)->schema([
                 Section::make()->columns(2)->schema([
                     TextEntry::make('display_reference')->label(__('Reference')),
@@ -126,7 +127,7 @@ class InventoryAdjustmentResource extends Resource
                     app(InventoryAdjustmentLifecycle::class)->reverse(auth()->user(), $record, $data['reason']);
                     Notification::make()->success()->title(__('Adjustment reversed'))->send();
                 }),
-        ])->toolbarActions([]);
+        ]))->toolbarActions([]);
     }
 
     private static function editSchema(): array

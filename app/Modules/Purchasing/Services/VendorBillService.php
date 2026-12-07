@@ -4,7 +4,6 @@ namespace App\Modules\Purchasing\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\AuditLogger;
-use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
@@ -52,7 +51,6 @@ class VendorBillService
             $header += app(PurchaseSettlementTerms::class)->validate($data, $totals['total_amount']);
             $bill = new VendorBill($header + $totals + ['status' => 'draft', 'created_by' => $actor->id]);
             $bill->uuid = (string) Str::uuid7();
-            app(DocumentNumberService::class)->allocate((int) $order->location_id, 'BILL', $bill->uuid);
             $bill->save();
             $this->saveLines($bill, $lines);
             $this->audit($actor, $bill, 'vendor_bill_draft_created');
@@ -177,8 +175,10 @@ class VendorBillService
             ->whereHas('vendorBillItem.vendorBill', fn ($query) => $query->where('status', 'posted'))
             ->selectRaw('purchase_receipt_item_id, SUM(matched_quantity) as billed_quantity')
             ->groupBy('purchase_receipt_item_id')->pluck('billed_quantity', 'purchase_receipt_item_id');
+        $returnedByReceiptItem = $lines->isEmpty() ? collect() : DB::table('supplier_return_items')->whereIn('purchase_receipt_item_id', $lines->modelKeys())
+            ->selectRaw('purchase_receipt_item_id, SUM(quantity) as returned_quantity')->groupBy('purchase_receipt_item_id')->pluck('returned_quantity', 'purchase_receipt_item_id');
         $remainingByReceiptItem = $lines->mapWithKeys(fn (PurchaseReceiptItem $line): array => [
-            $line->id => (string) BigDecimal::of($line->quantity)->minus($billedByReceiptItem->get($line->id, '0'))->toScale(4)]);
+            $line->id => (string) BigDecimal::of($line->quantity)->minus($billedByReceiptItem->get($line->id, '0'))->minus($returnedByReceiptItem->get($line->id, '0'))->toScale(4)]);
         $lines = $lines->filter(fn (PurchaseReceiptItem $line): bool => BigDecimal::of($remainingByReceiptItem[$line->id])->isPositive());
         $lines->load(['purchaseOrderItem:id,variant_id,quantity,discount_amount,tax_amount',
             'purchaseOrderItem.variant:id,product_id,unallocated_product_id,color_id,size_id',
@@ -221,7 +221,9 @@ class VendorBillService
             $billed = $billed->plus($match->matched_quantity);
         }
 
-        return (string) BigDecimal::of($line->quantity)->minus($billed)->toScale(4);
+        $returned = DB::table('supplier_return_items')->where('purchase_receipt_item_id', $line->id)->sum('quantity');
+
+        return (string) BigDecimal::of($line->quantity)->minus($billed)->minus($returned)->toScale(4);
     }
 
     public function receiptLines(PurchaseOrder $order): Collection
@@ -243,16 +245,14 @@ class VendorBillService
             $this->invalid('bill', 'purchasing.vendor_bills.validation.controlled_fields');
         }
         Validator::make($data, ['supplier_id' => ['required', 'integer'], 'purchase_order_id' => ['required', 'integer'],
-            'bill_number' => ['required', 'string', 'max:255'], 'bill_date' => ['required', 'date'],
+            'bill_number' => ['nullable', 'string', 'max:255'], 'bill_date' => ['required', 'date'],
             'due_date' => ['nullable', 'date', 'after_or_equal:bill_date'], 'notes' => ['nullable', 'string', 'max:16000']])->validate();
         if ((int) $data['purchase_order_id'] !== (int) $order->id || (int) $data['supplier_id'] !== (int) $order->supplier_id
             || ! in_array($order->status, ['confirmed', 'partially_received', 'received'], true)) {
             $this->invalid('purchase_order_id', 'purchasing.vendor_bills.validation.supplier_order_mismatch');
         }
-        $data['bill_number'] = trim($data['bill_number']);
-        if ($data['bill_number'] === '') {
-            $this->invalid('bill_number', 'purchasing.vendor_bills.validation.invoice_number_required');
-        }
+        $data['bill_number'] = trim((string) ($data['bill_number'] ?? ''));
+        $data['bill_number'] = $data['bill_number'] === '' ? null : $data['bill_number'];
 
         return Arr::only($data, ['supplier_id', 'purchase_order_id', 'bill_number', 'bill_date', 'due_date', 'notes']);
     }
@@ -336,9 +336,11 @@ class VendorBillService
             ->whereHas('vendorBillItem.vendorBill', fn ($query) => $query->where('status', 'posted'))
             ->selectRaw('purchase_receipt_item_id, SUM(matched_quantity) as billed_quantity')
             ->groupBy('purchase_receipt_item_id')->pluck('billed_quantity', 'purchase_receipt_item_id');
+        $returnedByReceipt = $aggregate === [] ? collect() : DB::table('supplier_return_items')->whereIn('purchase_receipt_item_id', array_keys($aggregate))
+            ->selectRaw('purchase_receipt_item_id, SUM(quantity) as returned_quantity')->groupBy('purchase_receipt_item_id')->pluck('returned_quantity', 'purchase_receipt_item_id');
         foreach ($aggregate as $receiptId => $quantity) {
             $remaining = BigDecimal::of($receipts[$receiptId]->quantity)
-                ->minus($billedByReceipt->get($receiptId, '0'))->toScale(4);
+                ->minus($billedByReceipt->get($receiptId, '0'))->minus($returnedByReceipt->get($receiptId, '0'))->toScale(4);
             if (BigDecimal::of($quantity)->isGreaterThan($remaining)) {
                 $this->invalid('items', 'purchasing.vendor_bills.validation.quantity_exceeds_receipt_remaining');
             }

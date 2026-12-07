@@ -169,6 +169,8 @@ class StockTransferReportingTest extends TestCase
         $this->assertEquals(1, $report['totals']['transfer']['partial_receipt_count']);
         $this->assertEquals(1, $report['totals']['receipt_line']['partial_count']);
         $this->assertEquals(1, $report['current']['awaiting']);
+        $this->assertSame($this->variant->product->name, $report['variants']['items'][0]['product_name']);
+        $this->assertSame($this->variant->product->name, $report['transit']['items'][0]['product_name']);
         $this->assertSame('#125577', $report['variants']['items'][0]['color_hex']);
         $projection = app(StockTransferProjection::class);
         $this->assertFalse($projection->project($this->source->id, '2026-11-01'));

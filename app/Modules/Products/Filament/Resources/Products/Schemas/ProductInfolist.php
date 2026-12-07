@@ -24,6 +24,29 @@ class ProductInfolist
 {
     public static function configure(Schema $schema): Schema
     {
+        $canViewReferenceCost = app(ProductsAccess::class)->referenceCost(auth()->user());
+        $variantTableColumns = [
+            TableColumn::make(__('SKU')),
+            TableColumn::make(__('Variant')),
+            TableColumn::make(__('Sale price')),
+        ];
+        $variantEntries = [
+            TextEntry::make('sku')->label(__('SKU'))->copyable(),
+            View::make('components.variant-summary')->viewData(fn ($record): array => ['variant' => $record]),
+            TextEntry::make('sale_price')->label(__('Sale price'))
+                ->state(fn (ProductVariant $record) => app(SellingPriceResolver::class)->resolve($record))
+                ->formatStateUsing(fn ($state): string => MoneyFormatter::precise($state)),
+        ];
+
+        if ($canViewReferenceCost) {
+            $variantTableColumns[] = TableColumn::make(__('Reference cost'));
+            $variantEntries[] = TextEntry::make('cost_price')->label(__('Reference cost'))
+                ->formatStateUsing(fn ($state): string => MoneyFormatter::precise($state));
+        }
+
+        $variantTableColumns[] = TableColumn::make(__('View Details'));
+        $variantEntries[] = MasterDetail::entry(fn (): array => self::variantDetails());
+
         return $schema->components([
             Grid::make(['default' => 1, 'lg' => 3])->columnSpanFull()->schema([
                 Section::make(__('Product images'))->icon('heroicon-o-photo')->columnSpan(['default' => 1, 'lg' => 1])->extraAttributes(['class' => 'fox-product-gallery'])->schema([
@@ -49,22 +72,16 @@ class ProductInfolist
                 ]),
             ]),
             Section::make(__('Variants & inventory identities'))->icon('heroicon-o-currency-dollar')->columnSpanFull()->schema([
-                RepeatableEntry::make('variant_summary')->hiddenLabel()->extraAttributes(['class' => 'fox-master-detail-table'])->table([
-                    TableColumn::make(__('SKU')), TableColumn::make(__('Variant')), TableColumn::make(__('Sale price')), TableColumn::make(__('View Details')),
-                ])->state(function (Product $record): Collection {
-                    $columns = ['id', 'product_id', 'sku', 'barcode', 'sale_price', 'size_id', 'color_id', 'unallocated_product_id'];
-                    if (app(ProductsAccess::class)->referenceCost(auth()->user())) {
-                        $columns[] = 'cost_price';
-                    }
+                RepeatableEntry::make('variant_summary')->hiddenLabel()->extraAttributes(['class' => 'fox-master-detail-table'])->table($variantTableColumns)
+                    ->state(function (Product $record) use ($canViewReferenceCost): Collection {
+                        $columns = ['id', 'product_id', 'sku', 'barcode', 'sale_price', 'size_id', 'color_id', 'unallocated_product_id'];
+                        if ($canViewReferenceCost) {
+                            $columns[] = 'cost_price';
+                        }
 
-                    return RequestDisplayData::remember('product.variant-summary:'.json_encode([$record->id, $columns], JSON_THROW_ON_ERROR),
-                        fn (): Collection => $record->variants()->with(['size', 'color'])->get($columns)->each(fn (ProductVariant $variant) => $variant->setRelation('product', $record)));
-                })->schema([
-                    TextEntry::make('sku')->label(__('SKU'))->copyable(),
-                    View::make('components.variant-summary')->viewData(fn ($record): array => ['variant' => $record]),
-                    TextEntry::make('sale_price')->label(__('Sale price'))->state(fn (ProductVariant $record) => app(SellingPriceResolver::class)->resolve($record))->formatStateUsing(fn ($state): string => MoneyFormatter::precise($state)),
-                    MasterDetail::entry(fn (): array => self::variantDetails()),
-                ]),
+                        return RequestDisplayData::remember('product.variant-summary:'.json_encode([$record->id, $columns], JSON_THROW_ON_ERROR),
+                            fn (): Collection => $record->variants()->with(['size', 'color'])->get($columns)->each(fn (ProductVariant $variant) => $variant->setRelation('product', $record)));
+                    })->schema($variantEntries),
             ]),
             Section::make(__('Product description'))->icon('heroicon-o-document-text')->columnSpanFull()->schema([
                 TextEntry::make('description')->hiddenLabel()->html()->placeholder(__('No description yet'))->columnSpanFull(),

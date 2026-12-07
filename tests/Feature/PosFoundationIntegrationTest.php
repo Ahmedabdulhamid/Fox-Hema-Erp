@@ -344,6 +344,40 @@ class PosFoundationIntegrationTest extends TestCase
         $this->assertSame('30.0000', $closed->expected_cash);
     }
 
+    public function test_cashier_posts_idempotent_cash_in_and_out_without_treasury_permissions(): void
+    {
+        $this->actor->revokePermissionTo(TreasuryPermissions::all());
+        $service = app(PosCashMovementService::class);
+        $cashInKey = (string) Str::uuid7();
+        $cashOutKey = (string) Str::uuid7();
+
+        $cashIn = $service->post($this->actor, (int) $this->shift->id, 'cash_in', '20', 'Opening float', $cashInKey);
+        $cashOut = $service->post($this->actor, (int) $this->shift->id, 'cash_out', '5', 'Petty cash', $cashOutKey);
+        $replayed = $service->post($this->actor, (int) $this->shift->id, 'cash_out', '5', 'Petty cash', $cashOutKey);
+
+        $this->assertSame($cashOut->id, $replayed->id);
+        $this->assertSame('cash_in', $cashIn->movement_type);
+        $this->assertDatabaseCount('pos_cash_movements', 2);
+        $this->assertDatabaseCount('treasury_operations', 2);
+        $this->assertSame('15.0000', (string) DB::table('treasury_entries')
+            ->where('account_id', $this->cash->id)
+            ->selectRaw("SUM(CASE WHEN direction = 'in' THEN amount ELSE -amount END) AS balance")
+            ->value('balance'));
+        $this->assertDatabaseCount('payments', 0);
+        $this->assertDatabaseCount('payment_refunds', 0);
+
+        $this->transaction->update(['sync_status' => 'completed']);
+        $closed = app(PosShiftService::class)->close(
+            $this->actor,
+            (int) $this->shift->id,
+            ['counted_cash' => '15', 'tender_counts' => []],
+            (string) Str::uuid7(),
+        );
+
+        $this->assertSame('15.0000', $closed->expected_cash);
+        $this->assertSame('0.0000', $closed->cash_difference);
+    }
+
     #[TestWith(['open'])]
     #[TestWith(['closing'])]
     public function test_treasury_vouchers_reconcile_with_open_drawers_and_wait_for_closing_shifts(string $status): void

@@ -78,7 +78,7 @@
                         <thead>
                             <tr>
                                 <th>{{ __('reporting.tables.location') }}</th>
-                                <th>{{ __('reporting.variant_fields.heading') }}</th>
+                                <th>{{ __('reporting.tables.product') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.on_hand') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.reserved') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.available') }}</th>
@@ -93,6 +93,7 @@
                                     <td>{{ $row['location'] }}</td>
                                     <td>
                                         @include('reporting::components.variant-attributes', [
+                                            'product' => $row['product'] ?? null,
                                             'brand' => $row['brand_name'] ?? null,
                                             'color' => $row['color_name'] ?? null,
                                             'hex' => $row['color_hex'] ?? null,
@@ -126,7 +127,6 @@
                                 <tr>
                                     <th>{{ __('reporting.tables.location') }}</th>
                                     <th>{{ __('reporting.tables.product') }}</th>
-                                    <th>{{ __('reporting.variant_fields.heading') }}</th>
                                     <th class="reporting-table__numeric">{{ __('reporting.tables.available') }}</th>
                                     <th class="reporting-table__numeric">{{ __('reporting.tables.reorder_threshold') }}</th>
                                 </tr>
@@ -135,9 +135,9 @@
                                 @forelse ($report['low'] as $row)
                                     <tr>
                                         <td>{{ $row['location'] }}</td>
-                                        <td>{{ $row['product'] }}</td>
                                         <td>
                                             @include('reporting::components.variant-attributes', [
+                                                'product' => $row['product'] ?? null,
                                                 'brand' => $row['brand_name'] ?? null,
                                                 'color' => $row['color_name'] ?? null,
                                                 'hex' => $row['color_hex'] ?? null,
@@ -148,7 +148,7 @@
                                         <td class="reporting-table__numeric" dir="ltr">{{ \App\Models\NumericFormatter::format($row['reorder_threshold'], 'quantity') }}</td>
                                     </tr>
                                 @empty
-                                    <tr><td class="reporting-table__empty" colspan="5">{{ __('reporting.empty.low_stock') }}</td></tr>
+                                    <tr><td class="reporting-table__empty" colspan="4">{{ __('reporting.empty.low_stock') }}</td></tr>
                                 @endforelse
                             </tbody>
                         </table>
@@ -225,7 +225,7 @@
                         <thead>
                             <tr>
                                 <th>{{ __('reporting.tables.location') }}</th>
-                                <th>{{ __('reporting.variant_fields.heading') }}</th>
+                                <th>{{ __('reporting.tables.product') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.closing_quantity') }}</th>
                                 @if ($report['costs'])
                                     <th class="reporting-table__numeric">{{ __('reporting.tables.carrying_value') }}</th>
@@ -238,6 +238,7 @@
                                     <td>{{ $row['location'] }}</td>
                                     <td>
                                         @include('reporting::components.variant-attributes', [
+                                            'product' => $row['product'] ?? null,
                                             'brand' => $row['brand_name'] ?? null,
                                             'color' => $row['color_name'] ?? null,
                                             'hex' => $row['color_hex'] ?? null,
@@ -265,7 +266,7 @@
                             <tr>
                                 <th>{{ __('reporting.tables.recorded_at') }}</th>
                                 <th>{{ __('reporting.tables.location') }}</th>
-                                <th>{{ __('reporting.variant_fields.heading') }}</th>
+                                <th>{{ __('reporting.tables.product') }}</th>
                                 <th>{{ __('reporting.tables.movement_type') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.signed_quantity') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.reverses_movement') }}</th>
@@ -278,6 +279,7 @@
                                     <td>{{ $row['location'] }}</td>
                                     <td>
                                         @include('reporting::components.variant-attributes', [
+                                            'product' => $row['product'] ?? null,
                                             'brand' => $row['brand_name'] ?? null,
                                             'color' => $row['color_name'] ?? null,
                                             'hex' => $row['color_hex'] ?? null,

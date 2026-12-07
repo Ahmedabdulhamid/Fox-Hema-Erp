@@ -2,6 +2,7 @@
 
 namespace App\Modules\Treasury\Filament\Resources\TreasuryOperations;
 
+use App\Filament\ActionMenu;
 use App\Modules\Products\Filament\MasterDetail;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
 use App\Modules\Treasury\Models\TreasuryOperation;
@@ -79,9 +80,9 @@ class TreasuryOperationResource extends Resource
             DatePicker::make('effective_date')->label(__('Transaction date'))->default(now()->toDateString())->maxDate(now())->required(),
             Select::make('source_type')->label(__('Movement purpose'))->options(['external_capital' => __('External capital'), 'external_expense' => __('External expense'), 'external_other' => __('Other external movement')])
                 ->required()->visible(in_array($kind, ['receipt', 'payment'], true))->dehydrated(in_array($kind, ['receipt', 'payment'], true)),
-            TextInput::make('source_reference')->label(__('Transaction reference'))->required()->maxLength(191)
+            TextInput::make('source_reference')->label(__('Transaction reference'))->nullable()->maxLength(191)
                 ->visible(in_array($kind, ['receipt', 'payment'], true))->dehydrated(in_array($kind, ['receipt', 'payment'], true))
-                ->helperText(__('Use the original external transaction reference. Supplier settlements belong in Supplier payments.')),
+                ->helperText(__('Optional external transaction reference. Supplier settlements belong in Supplier payments.')),
             Textarea::make('reason')->label(__('Reason'))->required()->maxLength(16000),
         ]);
     }
@@ -164,7 +165,7 @@ class TreasuryOperationResource extends Resource
             Filter::make('dates')->label(__('Transaction date'))->schema([DatePicker::make('from')->label(__('From')), DatePicker::make('until')->label(__('Until'))->afterOrEqual('from')])
                 ->query(fn (Builder $query, array $data) => $query->when($data['from'] ?? null, fn (Builder $query, $date) => $query->whereDate('effective_date', '>=', $date))
                     ->when($data['until'] ?? null, fn (Builder $query, $date) => $query->whereDate('effective_date', '<=', $date))),
-        ])->recordActions([MasterDetail::action(fn (Schema $schema): Schema => self::infolist($schema))->authorize('view'), ViewAction::make()])->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
+        ])->recordActions(ActionMenu::forTable([MasterDetail::action(fn (Schema $schema): Schema => self::infolist($schema))->authorize('view'), ViewAction::make()]))->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 
     public static function getPages(): array

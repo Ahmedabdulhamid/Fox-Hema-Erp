@@ -6,6 +6,14 @@
 .fox-master-detail-table table { width: 100%; table-layout: auto; }
 .fox-master-detail-table .fi-in-text-item { overflow: visible; text-overflow: clip; }
 .fox-detail-drawer .fi-in-text-item:has(.fox-numeric), .fox-master-detail-table .fox-numeric { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fox-product-variants-table { max-width: 100%; }
+.fox-product-variants-table .fi-ta-cell { padding-block: 0; }
+.fox-product-variants-table .fi-ta-cell :is(.fi-ta-text, .fi-ta-image, .fi-ta-icon, .fi-ta-toggle, .fi-ta-select, .fi-ta-text-input):not(.fi-inline) { padding-block: .35rem; }
+.fox-product-variants-table .fi-ta-actions-cell { padding-block: .35rem; }
+.fox-product-variants-table .fi-ta-actions { gap: .25rem; }
+.fox-product-variants-table .fox-product-identity { gap: .5rem; }
+.fox-product-variants-table .fox-product-identity img { width: 2.25rem; height: 2.25rem; }
+.fox-product-variants-table .fox-variant-summary { gap: .2rem; font-size: .75rem; }
 .fox-color-input { width: 3rem; height: 2.5rem; padding: .2rem; border: 1px solid var(--fox-border); border-radius: .5rem; background: var(--fox-surface); cursor: pointer; }
 .fox-color-input-empty::-webkit-color-swatch { background: var(--fox-canvas); border: 1px dashed var(--fox-border); }
 .fox-color-input-empty::-moz-color-swatch { background: var(--fox-canvas); border: 1px dashed var(--fox-border); }

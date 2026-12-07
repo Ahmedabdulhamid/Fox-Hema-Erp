@@ -15,6 +15,7 @@ use App\Modules\POS\Models\PosTransaction;
 use App\Modules\Products\Filament\Resources\Products\Pages\CreateProduct;
 use App\Modules\Products\Filament\Resources\Products\Pages\EditProduct;
 use App\Modules\Products\Filament\Resources\Products\RelationManagers\VariantsRelationManager;
+use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
@@ -184,6 +185,30 @@ class ProductPricingUxTest extends TestCase
         $manager->setTableActionData(['size_id' => Size::factory()->create()->id])->callMountedTableAction()->assertHasNoTableActionErrors();
         $created = $variant->product->variants()->whereKeyNot($variant->id)->sole();
         $this->assertSame('99.1234', $created->sale_price);
+    }
+
+    public function test_selecting_a_color_selects_all_active_sizes_and_creates_the_kept_variants_at_once(): void
+    {
+        Size::query()->update(['is_active' => false]);
+        $sizes = Size::factory()->count(3)->sequence(
+            ['name' => 'Small', 'sort_order' => 1],
+            ['name' => 'Medium', 'sort_order' => 2],
+            ['name' => 'Large', 'sort_order' => 3],
+        )->create(['is_active' => true]);
+        $color = Color::factory()->create(['is_active' => true]);
+        $product = Product::factory()->create(['has_fixed_selling_price' => true, 'sale_price' => '49.1234']);
+
+        $manager = $this->relation($product)->mountTableAction('create')->setTableActionData(['color_id' => $color->id]);
+        $manager->assertTableActionDataSet(['size_id' => $sizes->pluck('id')->all()]);
+        $manager->setTableActionData(['size_id' => $sizes->take(2)->pluck('id')->all()])->callMountedTableAction()->assertHasNoTableActionErrors();
+
+        $variants = $product->variants()->orderBy('size_id')->get();
+        $this->assertCount(2, $variants);
+        $this->assertEqualsCanonicalizing($sizes->take(2)->pluck('id')->all(), $variants->pluck('size_id')->all());
+        $this->assertTrue($variants->every(fn (ProductVariant $variant): bool => $variant->color_id === $color->id
+            && $variant->sale_price === '49.1234'
+            && filled($variant->sku)
+            && filled($variant->barcode)));
     }
 
     public function test_individual_variant_forms_and_inline_editing_accept_four_decimal_prices(): void

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Filament\Resources\CustomerPayments;
 
+use App\Filament\ActionMenu;
 use App\Filament\ReadModelCache;
 use App\Filament\RequestDisplayData;
 use App\Modules\Payments\Models\Customer;
@@ -115,7 +116,7 @@ class CustomerPaymentResource extends Resource
             }
             try {
                 app(TreasuryAccess::class)->operation(auth()->user(), TreasuryPermissions::CREATE, $account->location_id);
-                $options[$account->id] = $account->code.' | '.$account->name;
+                $options[$account->id] = $account->display_name;
             } catch (AuthorizationException|HttpException) {
                 continue;
             }
@@ -137,7 +138,7 @@ class CustomerPaymentResource extends Resource
                 try {
                     app(TreasuryAccess::class)->authorize(auth()->user(), TreasuryPermissions::VIEW, $account->location_id);
 
-                    return $account->code.' | '.$account->name;
+                    return $account->display_name;
                 } catch (AuthorizationException|HttpException) {
                     return __('Treasury viewing permission required');
                 }
@@ -155,11 +156,11 @@ class CustomerPaymentResource extends Resource
             SelectFilter::make('status')->label(__('payments.fields.status'))->options(['draft' => __('Draft'), 'posted' => __('Posted')]),
             SelectFilter::make('customer_id')->label(__('payments.fields.customer_id'))->options(fn () => static::customers())->searchable(),
             Filter::make('dates')->label(__('payments.fields.dates'))->schema([DatePicker::make('from')->label(__('payments.fields.from')), DatePicker::make('until')->label(__('payments.fields.until'))->afterOrEqual('from')])->query(fn (Builder $q, array $data) => $q->when($data['from'] ?? null, fn ($q, $d) => $q->whereDate('payment_date', '>=', $d))->when($data['until'] ?? null, fn ($q, $d) => $q->whereDate('payment_date', '<=', $d))),
-        ])->recordActions([MasterDetail::action(function (Schema $schema, Payment $record): Schema {
+        ])->recordActions(ActionMenu::forTable([MasterDetail::action(function (Schema $schema, Payment $record): Schema {
             $record->loadMissing(['allocations.invoice', 'refunds']);
 
             return self::infolist($schema);
-        })->authorize('view'), ViewAction::make()])->defaultSort('id', 'desc');
+        })->authorize('view'), ViewAction::make()]))->defaultSort('id', 'desc');
     }
 
     public static function getPages(): array

@@ -121,7 +121,6 @@
                         <thead>
                             <tr>
                                 <th>{{ __('reporting.tables.product') }}</th>
-                                <th>{{ __('reporting.variant_fields.heading') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.net_quantity') }}</th>
                                 <th class="reporting-table__numeric">{{ __('reporting.tables.net_revenue') }}</th>
                             </tr>
@@ -129,9 +128,9 @@
                         <tbody>
                             @forelse ($report['variants'] as $variant)
                                 <tr wire:key="sales-variant-{{ $variant['variant_id'] }}">
-                                    <td>{{ $variant['name'] }}</td>
                                     <td>
                                         @include('reporting::components.variant-attributes', [
+                                            'product' => $variant['name'] ?? null,
                                             'brand' => $variant['brand_name'] ?? null,
                                             'color' => $variant['color_name'] ?? null,
                                             'hex' => $variant['color_hex'] ?? null,
@@ -142,7 +141,7 @@
                                     <td class="reporting-table__numeric" dir="ltr">{{ \App\Models\MoneyFormatter::format($variant['net_revenue'], $report['currency']) }}</td>
                                 </tr>
                             @empty
-                                <tr><td class="reporting-table__empty" colspan="4">{{ __('reporting.empty.sales') }}</td></tr>
+                                <tr><td class="reporting-table__empty" colspan="3">{{ __('reporting.empty.sales') }}</td></tr>
                             @endforelse
                         </tbody>
                     </table>

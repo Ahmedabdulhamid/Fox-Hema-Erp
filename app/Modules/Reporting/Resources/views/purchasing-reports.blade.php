@@ -57,6 +57,7 @@
                     ['receipt_line', 'quantity', 'receipt_quantity', 'heroicon-o-cube', 'teal'],
                     ['receipt_line', 'amount', 'receipt_value', 'heroicon-o-truck', 'teal'],
                     ['bill', 'amount', 'bill_amount', 'heroicon-o-document-text', 'violet'],
+                    ['supplier_return', 'amount', 'supplier_return_amount', 'heroicon-o-arrow-uturn-left', 'amber'],
                     ['bill_line', 'quantity', 'bill_quantity', 'heroicon-o-document-text', 'blue'],
                     ['payment', 'amount', 'payment_amount', 'heroicon-o-banknotes', 'rose'],
                     ['recovery', 'amount', 'recovery_amount', 'heroicon-o-arrow-uturn-left', 'amber'],
@@ -70,6 +71,11 @@
                         'icon' => $icon, 'tone' => $tone,
                     ])
                 @endforeach
+                @include('reporting::components.kpi-card', [
+                    'label' => __('purchasing_reporting.net_purchase_amount'),
+                    'value' => $report['net_purchases'] === null ? __('reporting.values.unavailable') : \App\Models\MoneyFormatter::precise($report['net_purchases'], $currency),
+                    'icon' => 'heroicon-o-calculator', 'tone' => 'violet',
+                ])
             </section>
             @include('reporting::components.freshness', ['state' => $report['freshness'], 'unit' => __('purchasing_reporting.location_days')])
             <div class="reporting-chart">
@@ -112,13 +118,13 @@
                 <div class="reporting-table-wrap">
                     <table class="reporting-table">
                         <thead><tr>
-                            <th>{{ __('reporting.variant_fields.heading') }}</th>
+                            <th>{{ __('reporting.tables.product') }}</th>
                             @foreach (['supplier', 'location', 'event', 'quantity', 'amount', 'remaining'] as $field)<th>{{ __('purchasing_reporting.'.$field) }}</th>@endforeach
                         </tr></thead>
                         <tbody>
                             @forelse ($report['variants'] as $row)
                                 <tr>
-                                    <td>@include('reporting::components.variant-attributes', ['brand' => $row['brand_name'], 'color' => $row['color_name'], 'hex' => $row['color_hex'], 'size' => $row['size_name']])</td>
+                                    <td>@include('reporting::components.variant-attributes', ['product' => $row['product_name'] ?? null, 'brand' => $row['brand_name'], 'color' => $row['color_name'], 'hex' => $row['color_hex'], 'size' => $row['size_name']])</td>
                                     <td>{{ $row['supplier'] }}</td><td>{{ $row['location'] }}</td><td>{{ __('purchasing_reporting.events.'.$row['event']) }}</td>
                                     @foreach (['quantity', 'amount', 'remaining'] as $field)
                                         <td class="reporting-table__numeric" dir="ltr">{{ $field === 'remaining' && $row['event'] !== 'order_line' ? __('reporting.values.not_applicable') : ($row[$field] === null ? __('reporting.values.unavailable') : ($field === 'amount' ? \App\Models\MoneyFormatter::precise($row[$field], $currency) : \App\Models\NumericFormatter::format((string) $row[$field], 'quantity'))) }}</td>

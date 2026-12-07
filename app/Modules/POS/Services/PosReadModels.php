@@ -140,7 +140,8 @@ class PosReadModels
                 }
             })
             ->orderBy('name')
-            ->pluck('name', 'id')
+            ->get(['id', 'name', 'code'])
+            ->mapWithKeys(fn (TreasuryAccount $account): array => [$account->id => $account->display_name])
             ->all();
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Filament\Resources\PaymentAllocations;
 
+use App\Filament\ActionMenu;
 use App\Modules\Payments\Filament\CustomerSettlementActions;
 use App\Modules\Payments\Filament\Resources\CustomerPayments\CustomerPaymentResource;
 use App\Modules\Payments\Models\PaymentAllocation;
@@ -50,7 +51,7 @@ class PaymentAllocationResource extends Resource
     {
         return $table->columns([TextColumn::make('code')->label(__('payments.fields.code'))->searchable(), TextColumn::make('payment.payment_number')->label(__('payments.fields.payment_number'))->searchable(), TextColumn::make('payment.customer.name')->label(__('payments.fields.customer_id'))->searchable(),
             TextColumn::make('invoice.invoice_number')->label(__('payments.fields.sales_invoice_id'))->searchable(), TextColumn::make('amount')->label(__('payments.fields.amount')), TextColumn::make('allocated_at')->label(__('payments.fields.allocated_at'))->dateTime(), TextColumn::make('released_at')->toggleable(isToggledHiddenByDefault: true)->label(__('payments.fields.released_at'))->dateTime(), TextColumn::make('release_reason')->toggleable(isToggledHiddenByDefault: true)->label(__('payments.fields.release_reason'))->wrap()])
-            ->filters([Filter::make('active')->label(__('payments.fields.active'))->query(fn (Builder $q) => $q->whereNull('released_at'))])->recordActions([MasterDetail::action(fn (): array => [Section::make(__('Payment allocation'))->columns(['default' => 1, 'sm' => 2])->schema([
+            ->filters([Filter::make('active')->label(__('payments.fields.active'))->query(fn (Builder $q) => $q->whereNull('released_at'))])->recordActions(ActionMenu::forTable([MasterDetail::action(fn (): array => [Section::make(__('Payment allocation'))->columns(['default' => 1, 'sm' => 2])->schema([
                 TextEntry::make('code')->label(__('payments.fields.code')),
                 TextEntry::make('payment.payment_number')->label(__('payments.fields.payment_number')),
                 TextEntry::make('payment.customer.name')->label(__('payments.fields.customer_id')),
@@ -59,7 +60,7 @@ class PaymentAllocationResource extends Resource
                 TextEntry::make('allocated_at')->label(__('payments.fields.allocated_at'))->dateTime(),
                 TextEntry::make('released_at')->label(__('payments.fields.released_at'))->dateTime(),
                 TextEntry::make('release_reason')->label(__('payments.fields.release_reason'))->columnSpanFull(),
-            ])]), CustomerSettlementActions::release()])->defaultSort('id', 'desc');
+            ])]), CustomerSettlementActions::release()]))->defaultSort('id', 'desc');
     }
 
     public static function getPages(): array

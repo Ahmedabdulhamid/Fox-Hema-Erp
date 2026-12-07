@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Colors\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Filament\Resources\Colors\ColorResource;
 use App\Modules\Products\Services\ProductCatalogManager;
@@ -21,6 +22,6 @@ class EditColor extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [ViewAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record)))];
+        return [ActionMenu::forHeader([ViewAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record)))])];
     }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseReceipts\Tables;
 
+use App\Filament\ActionMenu;
 use App\Filament\ReadModelCache;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Tables\PurchaseOrdersTable;
@@ -51,7 +52,7 @@ class PurchaseReceiptsTable
                 ->query(fn (Builder $query, array $data) => $query->when($data['value'] ?? null,
                     fn ($query, $id) => $query->whereHas('purchaseOrder', fn ($query) => $query->where('supplier_id', $id)))),
             PurchaseOrdersTable::dates('received_at')->label(__('Received dates')),
-        ])->recordAction(null)->modifyQueryUsing(fn (Builder $query): Builder => $query->without('items'))->recordActions([ViewAction::make(), EditAction::make(), ...self::actions()])
+        ])->recordAction(null)->modifyQueryUsing(fn (Builder $query): Builder => $query->without('items'))->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), ...self::actions()]))
             ->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 

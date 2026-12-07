@@ -24,7 +24,7 @@ class VendorBillInfolist
             View::make('components.document-overview')->columnSpanFull(),
             Section::make(__('Supplier invoice'))->columns(3)->schema([
                 TextEntry::make('display_reference')->label(__('documents.erp_number')),
-                TextEntry::make('bill_number')->label(__('Supplier invoice number')),
+                TextEntry::make('bill_number')->label(__('Supplier invoice reference'))->placeholder(__('Not provided')),
                 TextEntry::make('supplier.name')->label(__('Supplier')),
                 TextEntry::make('purchaseOrder.order_number')->label(__('Purchase Order')),
                 TextEntry::make('purchaseOrder.location.name')->label(__('Location')),

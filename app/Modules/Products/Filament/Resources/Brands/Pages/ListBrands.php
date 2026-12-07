@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Brands\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\Resources\Brands\BrandResource;
 use Filament\Actions\CreateAction;
@@ -13,9 +14,9 @@ class ListBrands extends ListRecords
 
     protected function getHeaderActions(): array
     {
-        return [
+        return [ActionMenu::forHeader([
             CreateAction::make(),
             ...MasterDataActions::headerActions('brands'),
-        ];
+        ])];
     }
 }

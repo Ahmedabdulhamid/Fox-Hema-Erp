@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\VendorPayments\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
@@ -13,6 +14,6 @@ class ListVendorPayments extends ListRecords
 
     protected function getHeaderActions(): array
     {
-        return [CreateAction::make(), Action::make('advances')->label(__('Supplier advances'))->url(VendorPaymentResource::getUrl('advances'))];
+        return [ActionMenu::forHeader([CreateAction::make(), Action::make('advances')->label(__('Supplier advances'))->url(VendorPaymentResource::getUrl('advances'))])];
     }
 }

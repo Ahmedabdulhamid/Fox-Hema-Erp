@@ -2,6 +2,7 @@
 
 namespace App\Modules\Taxes\Filament\Resources\Taxes\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Taxes\Filament\Resources\Taxes\TaxResource;
 use App\Modules\Taxes\Services\TaxManager;
@@ -21,6 +22,6 @@ class EditTax extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [ViewAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(TaxManager::class)->delete(auth()->user(), $record)))];
+        return [ActionMenu::forHeader([ViewAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(TaxManager::class)->delete(auth()->user(), $record)))])];
     }
 }

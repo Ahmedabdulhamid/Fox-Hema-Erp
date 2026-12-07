@@ -18,6 +18,15 @@
     @if (isset($cashRefundAction))
         <span data-pos-online-only>{{ $cashRefundAction }}</span>
     @endif
+    @if (isset($cashInAction, $cashOutAction))
+        <details class="fox-pos-cash-movements" data-pos-online-only>
+            <summary>@svg('heroicon-o-banknotes')<span>{{ __('pos.actions.cash_movements') }}</span>@svg('heroicon-o-chevron-down')</summary>
+            <div class="fox-pos-cash-movements-menu">
+                <div class="fox-pos-cash-movement-option is-cash-in">{{ $cashInAction }}</div>
+                <div class="fox-pos-cash-movement-option is-cash-out">{{ $cashOutAction }}</div>
+            </div>
+        </details>
+    @endif
     <button type="button" data-pos-nav="more" class="fox-pos-mobile-more" aria-haspopup="dialog" aria-controls="pos-mobile-more" aria-expanded="false" x-on:click.stop="const menu = document.getElementById('pos-mobile-more'); if (menu && !menu.open) { menu.showModal(); $el.setAttribute('aria-expanded', 'true'); }">@svg('heroicon-o-ellipsis-horizontal')<span>{{ __('pos.workspace.more') }}</span></button>
     @if ($activeDestination === 'stock-explorer')
         <a href="{{ $salesUrl }}#history" data-pos-nav="history">@svg('heroicon-o-clock')<span>{{ __('pos.workspace.history') }}</span></a>

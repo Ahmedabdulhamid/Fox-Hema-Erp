@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\Suppliers\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Purchasing\Filament\Resources\Suppliers\SupplierResource;
 use App\Modules\Purchasing\Filament\Resources\Suppliers\Tables\SuppliersTable;
@@ -21,9 +22,9 @@ class EditSupplier extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [
+        return [ActionMenu::forHeader([
             ViewAction::make(),
             ...SuppliersTable::statusActions(),
-        ];
+        ])];
     }
 }

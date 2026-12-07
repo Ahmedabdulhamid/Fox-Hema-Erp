@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesDeliveries\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
 use App\Modules\Sales\Filament\Resources\SalesDeliveries\SalesDeliveryResource;
 use App\Modules\Sales\Filament\SalesDeliveryActions;
@@ -44,6 +45,6 @@ class EditSalesDelivery extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [ViewAction::make(), SalesDeliveryActions::cancel()];
+        return [ActionMenu::forHeader([ViewAction::make(), SalesDeliveryActions::cancel()])];
     }
 }

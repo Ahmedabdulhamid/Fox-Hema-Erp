@@ -31,7 +31,7 @@ class SalesReport
     {
         $locations = $this->locations($actor, $from, $until, $locationId);
         Validator::make(['currency' => $currency], ['currency' => ['required', 'regex:/^[A-Z]{3}$/D']])->validate();
-        $dependencies = [];
+        $dependencies = ['catalog'];
         for ($date = CarbonImmutable::parse($from); $date->toDateString() <= $until; $date = $date->addDay()) {
             foreach ($locations as $id) {
                 $dependencies[] = SalesProjection::epoch($id, $date->toDateString());
@@ -41,7 +41,7 @@ class SalesReport
             $dependencies[] = CashReportingInvalidation::currentEpoch('pos', $id);
         }
 
-        return app(ReadModelCache::class)->remember('reporting_sales', [$locations, $from, $until, $currency],
+        return app(ReadModelCache::class)->remember('reporting_sales', ['product-name-v1', $locations, $from, $until, $currency],
             function () use ($locations, $from, $until, $currency): array {
                 $daily = $this->query('reporting_sales_daily', $locations, $from, $until, $currency);
                 $totals = (array) (clone $daily)->selectRaw('COALESCE(SUM(invoice_count), 0) AS invoice_count, COALESCE(SUM(credit_count), 0) AS credit_count,

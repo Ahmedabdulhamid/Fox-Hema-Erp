@@ -769,6 +769,46 @@ class ProductsManagementTest extends TestCase
         Storage::disk('public')->assertMissing($old);
     }
 
+    public function test_color_image_is_shared_with_every_existing_and_new_size(): void
+    {
+        Storage::fake('public');
+        $actor = $this->admin();
+        $product = Product::factory()->create();
+        $color = Color::factory()->create();
+        $sizes = Size::factory()->count(3)->create();
+        $variants = $sizes->take(2)->map(fn (Size $size): ProductVariant => ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $color->id,
+            'size_id' => $size->id,
+        ]));
+
+        Livewire::test(ImagesRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->callAction(TestAction::make('create')->table(), [
+                'upload' => $this->upload(),
+                'color_id' => $color->id,
+                'alt_text' => 'Blue product',
+                'is_primary' => true,
+            ])->assertHasNoFormErrors();
+        $image = $product->images()->firstOrFail();
+
+        $this->assertCount(2, $product->images()->where('path', $image->path)->get());
+        $this->assertEqualsCanonicalizing($variants->pluck('id')->all(), $product->images()->pluck('product_variant_id')->all());
+
+        $newVariant = app(ProductVariantManager::class)->save($actor, $product, [
+            'color_id' => $color->id,
+            'size_id' => $sizes->last()->id,
+        ]);
+
+        $this->assertDatabaseHas('product_images', [
+            'product_id' => $product->id,
+            'product_variant_id' => $newVariant->id,
+            'path' => $image->path,
+            'alt_text' => 'Blue product',
+            'is_primary' => true,
+        ]);
+        $this->assertCount(1, Storage::disk('public')->allFiles('products/'.$product->id));
+    }
+
     public function test_filament_assignment_actions_and_dependency_deactivation(): void
     {
         $this->admin();

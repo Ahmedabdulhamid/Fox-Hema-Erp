@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesInvoices\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
 use App\Modules\Sales\Filament\Resources\SalesInvoices\SalesInvoiceResource;
 use App\Modules\Sales\Filament\SalesInvoiceActions;
@@ -46,6 +47,6 @@ class EditSalesInvoice extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [ViewAction::make(), SalesInvoiceActions::cancel()];
+        return [ActionMenu::forHeader([ViewAction::make(), SalesInvoiceActions::cancel()])];
     }
 }

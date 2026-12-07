@@ -2,6 +2,7 @@
 
 namespace App\Modules\AccessManagement\Filament\Resources\Modules;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Models\Module;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
@@ -86,7 +87,7 @@ class ModuleResource extends Resource
             IconColumn::make('is_active')->boolean()->label(__('Enabled')),
             TextColumn::make('sort_order')->label(__('Sort order'))->sortable(),
             TextColumn::make('permissions_count')->counts('permissions')->label(__('Permissions')),
-        ])->defaultSort('sort_order')->recordActions([ViewAction::make(), EditAction::make()]);
+        ])->defaultSort('sort_order')->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make()]));
     }
 
     public static function getPages(): array

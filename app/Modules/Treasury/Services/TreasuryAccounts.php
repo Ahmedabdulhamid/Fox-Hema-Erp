@@ -52,6 +52,9 @@ class TreasuryAccounts
                 'currency' => ['required', Rule::in(['EGP'])], 'is_active' => ['required', 'boolean'],
                 'bank_name' => ['nullable', 'string', 'max:120'], 'account_identifier' => ['nullable', 'string', 'max:120'],
             ])->validate();
+            if (array_key_exists('name', $data)) {
+                $values['name'] = trim($values['name']);
+            }
             $locationId = $values['location_id'] === null ? null : (int) $values['location_id'];
             $values['location_id'] = $locationId;
             if (($values['ownership'] === 'central') !== ($locationId === null)
@@ -73,6 +76,20 @@ class TreasuryAccounts
                 if (! $location->is_active || ($values['type'] === 'branch_cashbox' && $location->type !== 'branch')) {
                     throw ValidationException::withMessages(['location_id' => __('treasury.validation.active_branch_required')]);
                 }
+            }
+            $sameScopeName = TreasuryAccount::query()
+                ->where('ownership', $values['ownership'])
+                ->whereRaw('LOWER(TRIM(name)) = ?', [mb_strtolower(trim($values['name']))]);
+            if ($locationId === null) {
+                $sameScopeName->whereNull('location_id');
+            } else {
+                $sameScopeName->where('location_id', $locationId);
+            }
+            if ($account !== null) {
+                $sameScopeName->where('id', '!=', $account->id);
+            }
+            if ($sameScopeName->exists()) {
+                throw ValidationException::withMessages(['name' => __('treasury.validation.duplicate_account_name')]);
             }
             if ($account === null) {
                 $account = TreasuryAccount::create($values + ['created_by' => $actor->id, 'updated_by' => $actor->id]);

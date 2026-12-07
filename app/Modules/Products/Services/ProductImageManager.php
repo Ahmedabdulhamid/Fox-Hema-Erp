@@ -8,6 +8,7 @@ use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductImage;
+use App\Modules\Products\Models\ProductVariant;
 use App\Support\SharedPrivateStorage;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
@@ -24,6 +25,66 @@ use Throwable;
 class ProductImageManager
 {
     private const CLEANUP_DELAY_HOURS = 24;
+
+    public function saveForColor(User $actor, Product $product, array $data): ProductImage
+    {
+        app(ProductsAccess::class)->authorize($actor, 'products.view');
+        app(ProductsAccess::class)->authorize($actor, 'products.images.create');
+        $colorId = $data['color_id'] ?? null;
+        unset($data['color_id']);
+
+        if (blank($colorId)) {
+            return $this->save($actor, $product, $data);
+        }
+
+        $variants = $product->variants()->whereNull('unallocated_product_id')->where('color_id', $colorId)->orderBy('id')->get();
+        if ($variants->isEmpty()) {
+            throw ValidationException::withMessages(['color_id' => __('The selected color is not available for this product.')]);
+        }
+
+        return DB::transaction(function () use ($actor, $product, $data, $variants): ProductImage {
+            $image = $this->save($actor, $product, [...$data, 'product_variant_id' => $variants->first()->id]);
+            foreach ($variants->skip(1) as $variant) {
+                $this->copyImageToVariant($image, $variant->id);
+            }
+
+            return $image;
+        });
+    }
+
+    public function copyColorImagesToVariant(Product $product, ProductVariant $variant): void
+    {
+        if ($variant->color_id === null) {
+            return;
+        }
+
+        $images = $product->images()->whereHas('variant', fn ($query) => $query
+            ->where('color_id', $variant->color_id)
+            ->whereKeyNot($variant->id))
+            ->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')->get()->unique(fn (ProductImage $image): string => $image->disk.'|'.$image->path);
+
+        $hasPrimary = false;
+        foreach ($images as $image) {
+            $copy = $image->replicate(['uuid']);
+            $copy->product_variant_id = $variant->id;
+            $copy->is_primary = $image->is_primary && ! $hasPrimary;
+            $copy->save();
+            $hasPrimary = $hasPrimary || $copy->is_primary;
+        }
+    }
+
+    private function copyImageToVariant(ProductImage $image, int $variantId): ProductImage
+    {
+        if ($image->is_primary) {
+            ProductImage::query()->where('product_variant_id', $variantId)->update(['is_primary' => false]);
+        }
+
+        $copy = $image->replicate(['uuid']);
+        $copy->product_variant_id = $variantId;
+        $copy->save();
+
+        return $copy;
+    }
 
     public function save(User $actor, Product $product, array $data, ?ProductImage $image = null): ProductImage
     {

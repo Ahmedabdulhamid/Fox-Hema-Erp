@@ -48,6 +48,7 @@ use App\Modules\Purchasing\Models\PurchaseReceipt;
 use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Models\VendorBill;
 use App\Modules\Purchasing\Models\VendorPayment;
+use App\Modules\Purchasing\Observers\VendorBillObserver;
 use App\Modules\Purchasing\Observers\VendorPaymentObserver;
 use App\Modules\Purchasing\Policies\PurchaseOrderPolicy;
 use App\Modules\Purchasing\Policies\PurchaseReceiptPolicy;
@@ -141,6 +142,7 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(PaymentMethod::class, PaymentMethodPolicy::class);
         TreasuryAccount::observe(TreasuryAccountObserver::class);
         TreasuryOperation::observe(TreasuryOperationObserver::class);
+        VendorBill::observe(VendorBillObserver::class);
         VendorPayment::observe(VendorPaymentObserver::class);
         Livewire::component('variant-inventory-valuation', VariantInventoryValuationPanel::class);
         $this->loadMigrationsFrom(app(ModuleDiscovery::class)->migrationPaths());

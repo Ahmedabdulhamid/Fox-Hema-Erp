@@ -29,6 +29,11 @@ class TreasuryAccount extends Model
         return ['is_active' => 'boolean'];
     }
 
+    public function getDisplayNameAttribute(): string
+    {
+        return $this->name.' ('.$this->code.')';
+    }
+
     public function save(array $options = []): bool
     {
         if ($this->exists && ($this->isDirty('code') || ! TreasuryAccounts::isWriting((int) $this->id))) {

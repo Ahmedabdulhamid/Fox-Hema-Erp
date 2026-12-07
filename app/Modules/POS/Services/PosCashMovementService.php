@@ -314,18 +314,18 @@ class PosCashMovementService
                 'occurred_at' => now(),
             ]);
             $treasury = app(TreasuryService::class);
-            $operation = $treasury->createDraft($actor, [
-                'type' => $direction === 'in' ? 'cash_deposit' : 'cash_withdrawal',
-                'account_id' => (int) $account->id,
-                'amount' => $amount,
-                'currency' => 'EGP',
-                'effective_date' => now()->toDateString(),
-                'source_type' => 'external_other',
-                'source_reference' => 'pos-cash-movement:'.$movement->uuid,
-                'reason' => 'POS '.$movementType.': '.$reason,
-            ], $idempotencyKey);
             self::$posting[(int) $movement->id] = true;
             try {
+                $operation = $treasury->createDraft($actor, [
+                    'type' => $direction === 'in' ? 'cash_deposit' : 'cash_withdrawal',
+                    'account_id' => (int) $account->id,
+                    'amount' => $amount,
+                    'currency' => 'EGP',
+                    'effective_date' => now()->toDateString(),
+                    'source_type' => 'external_other',
+                    'source_reference' => 'pos-cash-movement:'.$movement->uuid,
+                    'reason' => 'POS '.$movementType.': '.$reason,
+                ], $idempotencyKey);
                 $operation = $treasury->post($actor, $operation);
             } finally {
                 unset(self::$posting[(int) $movement->id]);

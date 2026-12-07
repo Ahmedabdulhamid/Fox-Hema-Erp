@@ -54,6 +54,7 @@ return [
         'conflicting_retry' => 'Conflicting retry or modified draft evidence.',
         'account_fields_unsupported' => 'Unsupported fields; account identity and ownership cannot be changed.',
         'account_ownership_invalid' => 'Select explicit central ownership or an active operational location; bank details belong only to bank accounts.',
+        'duplicate_account_name' => 'A Treasury account with this name already exists in this scope.',
         'active_branch_required' => 'Branch cashboxes require an active branch.',
         'posted_payment_evidence_changed' => 'Posted payment evidence changed.',
         'controlled_operation_required' => 'Use controlled Treasury draft, posting, or reversal services.',

@@ -21,8 +21,11 @@ class DocumentNumberService
         'TR' => ['TA', 'treasury_accounts', 'code'],
         'CR' => ['TCR', 'treasury_operations', 'code'],
         'CP' => ['TCP', 'treasury_operations', 'code'],
+        'REC' => ['TCR', 'treasury_operations', 'code'],
+        'PAY' => ['TCP', 'treasury_operations', 'code'],
         'TRF' => ['TTRF', 'treasury_operations', 'code'],
         'SP' => ['TSP', 'vendor_payments', 'payment_number'],
+        'BILL' => ['BILL', 'vendor_bills', 'bill_number'],
         'OB' => ['TOB', 'treasury_operations', 'code'],
         'REV' => ['TREV', 'treasury_operations', 'code'],
     ];
@@ -45,7 +48,7 @@ class DocumentNumberService
     public const SOURCES = [
         'SO' => ['sales_orders', 'order_number'], 'SD' => ['sales_deliveries', 'delivery_number'],
         'INV' => ['sales_invoices', 'invoice_number'], 'SR' => ['sales_returns', 'return_number'],
-        'PO' => ['purchase_orders', 'order_number'], 'GRN' => ['purchase_receipts', 'receipt_number'],
+        'PO' => ['purchase_orders', 'order_number'], 'GRN' => ['purchase_receipts', 'receipt_number'], 'SRT' => ['supplier_returns', 'return_number'],
         'BILL' => ['vendor_bills', 'bill_number'], 'TRF' => ['stock_transfers', 'transfer_number'],
         'SM' => ['stock_movements', 'uuid'], 'ADJ' => ['inventory_adjustment_drafts', 'uuid'], 'SA' => ['inventory_size_allocations', 'reference'],
         'QC' => ['quarantine_receipts', 'uuid'],
@@ -232,7 +235,9 @@ class DocumentNumberService
             throw ValidationException::withMessages(['number' => __('documents.sequence_exhausted')]);
         }
 
-        return $prefix.'-'.str_pad((string) $sequence, 6, '0', STR_PAD_LEFT);
+        $width = in_array($prefix, ['BILL', 'REC', 'PAY'], true) ? 2 : 6;
+
+        return $prefix.'-'.str_pad((string) $sequence, $width, '0', STR_PAD_LEFT);
     }
 
     /** Indexed collision checks protect manually supplied legacy references; never MAX(number). */

@@ -238,7 +238,7 @@ class TreasuryFoundationTest extends TestCase
     {
         foreach ([
             ['currency' => 'USD'], ['effective_date' => 'bad'], ['effective_date' => now()->addDay()->format('Y-m-d')],
-            ['reason' => '  '], ['source_type' => 'payment'], ['source_reference' => ''],
+            ['reason' => '  '], ['source_type' => 'payment'],
             ['type' => 'payment_receipt'], ['payment_id' => 1], ['status' => 'posted'], ['posted_by' => $this->actor->id],
         ] as $change) {
             $this->invalid(fn () => $this->draft($change));

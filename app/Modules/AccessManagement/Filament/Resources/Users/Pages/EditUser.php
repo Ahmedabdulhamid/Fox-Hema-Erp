@@ -2,6 +2,7 @@
 
 namespace App\Modules\AccessManagement\Filament\Resources\Users\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Filament\Resources\Users\UserResource;
 use App\Modules\AccessManagement\Models\Role;
 use App\Modules\AccessManagement\Services\AuditLogger;
@@ -66,6 +67,6 @@ class EditUser extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [Action::make('revokeSessions')->label(__('Revoke all sessions'))->requiresConfirmation()->visible(fn () => auth()->user()->can('revokeSessions', $this->record))->action(fn () => app(SessionManager::class)->revokeAll($this->record)), DeleteAction::make(), RestoreAction::make(), ForceDeleteAction::make()];
+        return [ActionMenu::forHeader([Action::make('revokeSessions')->label(__('Revoke all sessions'))->requiresConfirmation()->visible(fn () => auth()->user()->can('revokeSessions', $this->record))->action(fn () => app(SessionManager::class)->revokeAll($this->record)), DeleteAction::make(), RestoreAction::make(), ForceDeleteAction::make()])];
     }
 }

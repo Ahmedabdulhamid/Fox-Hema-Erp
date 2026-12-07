@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesInvoices\Tables;
 
+use App\Filament\ActionMenu;
 use App\Models\MoneyFormatter;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\Sales\Filament\SalesInvoiceActions;
@@ -41,8 +42,8 @@ class SalesInvoicesTable
                 ->when($data['from'] ?? null, fn ($query, $date) => $query->whereDate('invoice_date', '>=', $date))
                 ->when($data['until'] ?? null, fn ($query, $date) => $query->whereDate('invoice_date', '<=', $date))),
         ])->recordAction(null)->modifyQueryUsing(fn (Builder $query): Builder => $query->without('items'))
-            ->recordActions([ViewAction::make(), EditAction::make(), SalesInvoiceActions::post(), SalesInvoiceActions::cancel(),
-                SalesInvoiceActions::download('ar'), SalesInvoiceActions::download('en')])
+            ->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), SalesInvoiceActions::post(), SalesInvoiceActions::cancel(),
+                SalesInvoiceActions::download('ar'), SalesInvoiceActions::download('en')]))
             ->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 }

@@ -60,6 +60,7 @@ class ProductVariantManager
                     }
                 }
             }
+            $wasRecentlyCreated = ! $variant->exists;
             $variant->fill($data);
             $others = $product->variants()->whereNull('unallocated_product_id')->when($variant->exists, fn ($query) => $query->whereKeyNot($variant->id));
             $duplicate = (clone $others)->where('size_id', $variant->size_id)->where('color_id', $variant->color_id)->exists();
@@ -75,6 +76,9 @@ class ProductVariantManager
                 $this->invalid('is_active', 'An active product must retain an active variant.');
             }
             $variant->save();
+            if ($wasRecentlyCreated) {
+                app(ProductImageManager::class)->copyColorImagesToVariant($product, $variant);
+            }
             app(ProductCommercialEligibility::class)->refresh($product);
 
             return $variant;

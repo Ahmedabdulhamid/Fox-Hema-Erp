@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Products\Tables;
 
+use App\Filament\ActionMenu;
 use App\Models\MoneyFormatter;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Filament\Resources\Products\ProductResource;
@@ -61,9 +62,9 @@ class ProductsTable
                 SelectFilter::make('status')->label(__('Status'))->options(['draft' => __('Draft'), 'active' => __('Active'), 'archived' => __('Archived')]),
                 SelectFilter::make('brand')->label(__('Brand'))->relationship('brand', 'name')->searchable()->preload(),
                 SelectFilter::make('category')->label(__('Category'))->relationship('category', 'name')->searchable()->preload(),
-                Filter::make('missing_variants')->label(__('Missing variants'))->query(fn (Builder $query): Builder => $query->doesntHave('variants'))])->defaultSort('name')->recordAction(null)->recordActions([
+                Filter::make('missing_variants')->label(__('Missing variants'))->query(fn (Builder $query): Builder => $query->doesntHave('variants'))])->defaultSort('name')->recordAction(null)->recordActions(ActionMenu::forTable([
                     ViewAction::make(), EditAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record))),
-                ])->headerActions([
+                ]))->headerActions([
                     ActionGroup::make([
                         Action::make('importExcel')->label(__('product_import.title'))->icon('heroicon-o-arrow-up-tray')
                             ->visible(fn (): bool => app(ProductImportAccess::class)->allows(auth()->user()))

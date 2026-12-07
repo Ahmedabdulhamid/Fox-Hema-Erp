@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\VendorBills\Tables;
 
+use App\Filament\ActionMenu;
 use App\Models\MoneyFormatter;
 use App\Modules\AccessManagement\Services\DocumentPresentation;
 use App\Modules\Purchasing\Filament\BillMutation;
@@ -28,7 +29,7 @@ class VendorBillsTable
         return $table->columns([
             TextColumn::make('display_reference')->label(__('documents.erp_number'))
                 ->searchable(query: fn ($query, string $search) => DocumentPresentation::searchNumber($query, $search)),
-            TextColumn::make('bill_number')->label(__('Supplier invoice number'))->searchable()->sortable(),
+            TextColumn::make('bill_number')->label(__('Supplier invoice reference'))->searchable()->sortable()->placeholder(__('Not provided')),
             TextColumn::make('supplier.name')->label(__('Supplier'))->searchable()->sortable(),
             TextColumn::make('purchaseOrder.order_number')->label(__('Purchase Order'))->searchable()->sortable(),
             TextColumn::make('bill_date')->label(__('Bill date'))->date()->sortable(), TextColumn::make('due_date')->label(__('Due date'))->date()->sortable(),
@@ -37,7 +38,7 @@ class VendorBillsTable
             TextColumn::make('created_at')->label(__('Created date'))->dateTime()->sortable(),
         ])->filters([SelectFilter::make('status')->label(__('Status'))->options(['draft' => __('Draft'), 'posted' => __('Posted'), 'cancelled' => __('Cancelled')])])
             ->modifyQueryUsing(fn (Builder $query): Builder => $query->without('items'))
-            ->recordAction(null)->recordActions([ViewAction::make(), EditAction::make(), ...self::actions(), VendorBillActions::download('ar'), VendorBillActions::download('en')])->toolbarActions([])->defaultSort('id', 'desc');
+            ->recordAction(null)->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), ...self::actions(), VendorBillActions::download('ar'), VendorBillActions::download('en')]))->toolbarActions([])->defaultSort('id', 'desc');
     }
 
     public static function actions(): array

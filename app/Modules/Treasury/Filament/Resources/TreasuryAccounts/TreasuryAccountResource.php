@@ -2,6 +2,7 @@
 
 namespace App\Modules\Treasury\Filament\Resources\TreasuryAccounts;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\Treasury\Models\TreasuryAccount;
 use App\Modules\Treasury\Services\TreasuryPermissions;
@@ -117,7 +118,7 @@ class TreasuryAccountResource extends Resource
             TextColumn::make('ledger_balance')->label(__('Available balance'))->placeholder(__('Restricted')),
             TextColumn::make('is_active')->label(__('Active'))->formatStateUsing(fn (bool $state): string => $state ? __('Yes') : __('No')),
         ])->filters([SelectFilter::make('type')->label(__('Account type'))->options(self::types()), TernaryFilter::make('is_active')->label(__('Active'))])
-            ->recordAction(null)->recordActions([ViewAction::make(), EditAction::make()])->toolbarActions([])->defaultSort('code')->paginationPageOptions([25, 50, 100]);
+            ->recordAction(null)->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make()]))->toolbarActions([])->defaultSort('code')->paginationPageOptions([25, 50, 100]);
     }
 
     public static function getPages(): array

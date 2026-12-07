@@ -38,8 +38,7 @@ class ViewVendorPayment extends ViewRecord
         return [
             ...SettlementActions::payment($this->record, fn (): array => $this->getPaymentDisplayAmounts()),
             Action::make('post')->label(__('Post vendor payment'))->authorize('post')->visible(fn (): bool => $this->record->status === 'draft'
-                && ($this->record->treasury_account_id !== null
-                    || ($this->record->paymentMethod?->type !== null && $this->record->paymentMethod->type !== 'cash')))
+                && $this->record->paymentMethod?->type !== null)
                 ->requiresConfirmation()->modalDescription(fn (): string => $this->record->treasury_account_id === null
                     ? __('vendor_payments.external_post_confirmation')
                     : __('Disburse the saved payment amount from the selected Treasury account?').' '.MoneyFormatter::format($this->record->amount))

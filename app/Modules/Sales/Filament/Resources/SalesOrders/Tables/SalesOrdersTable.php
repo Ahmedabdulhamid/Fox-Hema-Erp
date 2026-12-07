@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesOrders\Tables;
 
+use App\Filament\ActionMenu;
 use App\Modules\Sales\Filament\SalesOrderActions;
 use App\Modules\Sales\Services\SalesAccess;
 use Filament\Actions\EditAction;
@@ -42,7 +43,7 @@ class SalesOrdersTable
                 ->when($data['from'] ?? null, fn (Builder $query, $date): Builder => $query->whereDate('ordered_at', '>=', $date))
                 ->when($data['until'] ?? null, fn (Builder $query, $date): Builder => $query->whereDate('ordered_at', '<=', $date))),
         ])->modifyQueryUsing(fn (Builder $query): Builder => $query->without('items')->withRowActionFacts())
-            ->recordAction(null)->recordActions([ViewAction::make(), EditAction::make(), ...SalesOrderActions::make()])->toolbarActions([])
+            ->recordAction(null)->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), ...SalesOrderActions::make()]))->toolbarActions([])
             ->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 }

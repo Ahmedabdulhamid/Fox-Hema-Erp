@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Categories\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\Resources\Categories\CategoryResource;
 use Filament\Actions\CreateAction;
@@ -13,9 +14,9 @@ class ListCategories extends ListRecords
 
     protected function getHeaderActions(): array
     {
-        return [
+        return [ActionMenu::forHeader([
             CreateAction::make(),
             ...MasterDataActions::headerActions('categories'),
-        ];
+        ])];
     }
 }

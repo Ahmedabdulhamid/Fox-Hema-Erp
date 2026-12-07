@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Filament\Resources\SizeAllocations;
 
+use App\Filament\ActionMenu;
 use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Filament\InventoryFilters;
@@ -273,7 +274,7 @@ class SizeAllocationResource extends Resource
         ])->filters([
             ...InventoryFilters::catalog(InventoryPermissions::ALLOCATIONS_VIEW, 'allocations', 'product_id', color: true),
             SelectFilter::make('status')->label(__('Document status'))->options(['draft' => __('Draft'), 'posted' => __('Posted'), 'cancelled' => __('Cancelled')]),
-        ])->recordActions([ViewAction::make(), EditAction::make()])->defaultSort('id', 'desc');
+        ])->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make()]))->defaultSort('id', 'desc');
     }
 
     public static function getPages(): array

@@ -91,6 +91,11 @@ class PurchaseReceiptItem extends Model
         return $this->hasMany(VendorBillReceiptMatch::class, 'purchase_receipt_item_id');
     }
 
+    public function supplierReturnItems(): HasMany
+    {
+        return $this->hasMany(SupplierReturnItem::class);
+    }
+
     public function purchaseOrder(): BelongsTo
     {
         return $this->belongsTo(PurchaseOrder::class, 'purchase_order_id');

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesInvoices\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
@@ -21,7 +22,7 @@ class ListSalesInvoices extends ListRecords
 
     protected function getHeaderActions(): array
     {
-        return [
+        return [ActionMenu::forHeader([
             CreateAction::make(),
             Action::make('configureInvoiceSequence')
                 ->label(__('invoices.configure_sequence'))
@@ -45,6 +46,6 @@ class ListSalesInvoices extends ListRecords
                     );
                     Notification::make()->title(__('invoices.sequence_configured'))->success()->send();
                 }),
-        ];
+        ])];
     }
 }

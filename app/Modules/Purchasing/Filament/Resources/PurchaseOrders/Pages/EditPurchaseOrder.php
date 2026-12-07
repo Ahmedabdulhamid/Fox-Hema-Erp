@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
@@ -56,7 +57,7 @@ class EditPurchaseOrder extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('save'), ViewAction::make()->label(__('Back'))->icon('heroicon-o-arrow-uturn-left')->color('gray')];
+        return [ActionMenu::forHeader([Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('save'), ViewAction::make()->label(__('Back'))->icon('heroicon-o-arrow-uturn-left')->color('gray')])];
     }
 
     protected function getFormActions(): array

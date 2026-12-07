@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Filament\Resources\StockBalances;
 
+use App\Filament\ActionMenu;
 use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Filament\InventoryFilters;
 use App\Modules\Inventory\Filament\InventoryListRecords;
@@ -73,7 +74,7 @@ class StockBalanceResource extends Resource
         ])->filters([
             ...InventoryFilters::catalog(InventoryPermissions::BALANCES, 'balances'),
         ])->defaultSort('updated_at', 'desc')->paginationPageOptions([25, 50, 100])
-            ->recordUrl(null)->recordActions([
+            ->recordUrl(null)->recordActions(ActionMenu::forTable([
                 Action::make('productInventory')->label(__('View Details'))->button()->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])->modalSubmitAction(false)->slideOver()->modalWidth('5xl')
                     ->mountUsing(function (StockBalance $record, InventoryListRecords $livewire): void {
                         $livewire->inventoryDrawerLocation = (int) $record->location_id;
@@ -87,7 +88,7 @@ class StockBalanceResource extends Resource
                         && app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::ALLOCATIONS_VIEW, (int) $record->location_id)
                         && app(InventoryAccess::class)->allows(auth()->user(), InventoryPermissions::ALLOCATIONS_MANAGE, (int) $record->location_id))
                     ->url(fn (StockBalance $record): string => SizeAllocationResource::getUrl('create', ['product' => $record->variant->product_id, 'location' => $record->location_id])),
-            ])->toolbarActions([]);
+            ]))->toolbarActions([]);
     }
 
     public static function getPages(): array

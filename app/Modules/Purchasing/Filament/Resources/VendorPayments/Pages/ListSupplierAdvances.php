@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\VendorPayments\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
@@ -26,7 +27,7 @@ class ListSupplierAdvances extends ListVendorPayments
 
     protected function getHeaderActions(): array
     {
-        return [CreateAction::make()->label(__('Create supplier advance')),
-            Action::make('payments')->label(__('Supplier payments'))->url(VendorPaymentResource::getUrl())];
+        return [ActionMenu::forHeader([CreateAction::make()->label(__('Create supplier advance')),
+            Action::make('payments')->label(__('Supplier payments'))->url(VendorPaymentResource::getUrl())])];
     }
 }

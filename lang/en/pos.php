@@ -360,6 +360,7 @@ return [
         'close_shift' => 'Close shift',
         'approve_closing' => 'Approve discrepancy and close',
         'cash_movement' => 'Record cash movement',
+        'cash_movements' => 'Cash Movements',
         'clear_cart' => 'Clear cart',
         'decrease_quantity' => 'Decrease quantity',
         'increase_quantity' => 'Increase quantity',

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesCreditNotes;
 
+use App\Filament\ActionMenu;
 use App\Filament\RequestDisplayData;
 use App\Modules\Payments\Filament\CustomerSettlementActions;
 use App\Modules\Payments\Models\PaymentRefund;
@@ -149,7 +150,7 @@ class SalesCreditNoteResource extends Resource
             TextColumn::make('total_amount')->label(__('credits.total'))->alignEnd()->weight('bold'),
         ])->filters([SelectFilter::make('status')->options(['draft' => __('invoices.draft'), 'posted' => __('invoices.posted')])])
             ->modifyQueryUsing(fn (Builder $query): Builder => $query->without('items'))
-            ->recordActions([ViewAction::make(), EditAction::make(), SalesCreditNoteActions::post(), SalesCreditNoteActions::download('ar'), SalesCreditNoteActions::download('en')])
+            ->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), SalesCreditNoteActions::post(), SalesCreditNoteActions::download('ar'), SalesCreditNoteActions::download('en')]))
             ->defaultSort('id', 'desc')->toolbarActions([]);
     }
 

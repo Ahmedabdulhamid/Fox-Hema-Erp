@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesReturns\Tables;
 
+use App\Filament\ActionMenu;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
 use App\Modules\Sales\Filament\SalesReturnActions;
@@ -45,7 +46,7 @@ class SalesReturnsTable
                         fn (): array => [(int) $record->has_credit_notes, (int) $record->has_credited_items]);
                 }
             }
-        }))->recordAction(null)->recordActions([ViewAction::make(), EditAction::make(), SalesReturnActions::approve(), SalesReturnActions::post(), SalesReturnActions::cancel()])
+        }))->recordAction(null)->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), SalesReturnActions::approve(), SalesReturnActions::post(), SalesReturnActions::cancel()]))
             ->toolbarActions([])->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 }

@@ -170,6 +170,8 @@ class ProfitabilityReportingTest extends TestCase
         $this->assertSame('20.0000', $report['totals']['cost']);
         $this->assertSame('160.0000', $report['totals']['profit']);
         $this->assertSame('88.89', $report['totals']['margin']);
+        $this->assertSame($this->variant->product->name, $report['breakdown'][0]['product_name']);
+        $this->assertSame($this->variant->product->name, $report['top'][0]['product_name']);
         $this->assertSame($report['totals']['profit'], $this->report(group: 'product')['breakdown'][0]['profit']);
         $this->assertSame(1, DB::table('reporting_profitability_daily')->where('location_id', $this->branch->id)->count());
         $this->assertDatabaseMissing('sales_invoices', ['sales_order_id' => DB::table('sales_deliveries')->where('location_id', $this->branch->id)->value('sales_order_id')]);

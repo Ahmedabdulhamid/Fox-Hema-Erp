@@ -2,6 +2,7 @@
 
 namespace App\Modules\Sales\Filament\Resources\SalesOrders\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Sales\Filament\ReportsSalesValidationErrors;
 use App\Modules\Sales\Filament\Resources\SalesOrders\SalesOrderResource;
 use App\Modules\Sales\Filament\SalesMutation;
@@ -46,8 +47,8 @@ class CreateSalesOrder extends CreateRecord
 
     protected function getHeaderActions(): array
     {
-        return [Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('create'),
-            Action::make('back')->label(__('Cancel'))->color('gray')->icon('heroicon-o-x-mark')->url(SalesOrderResource::getUrl('index'))];
+        return [ActionMenu::forHeader([Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('create'),
+            Action::make('back')->label(__('Cancel'))->color('gray')->icon('heroicon-o-x-mark')->url(SalesOrderResource::getUrl('index'))])];
     }
 
     protected function getFormActions(): array

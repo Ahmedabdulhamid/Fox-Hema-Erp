@@ -16,9 +16,12 @@ use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
+use App\Modules\Purchasing\Filament\Resources\SupplierReturns\SupplierReturnResource;
+use App\Modules\Purchasing\Filament\Resources\Suppliers\SupplierResource;
 use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\PurchaseReceipt;
 use App\Modules\Purchasing\Models\Supplier;
+use App\Modules\Purchasing\Models\SupplierReturn;
 use App\Modules\Purchasing\Models\VendorBill;
 use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
@@ -26,6 +29,8 @@ use App\Modules\Purchasing\Services\PurchaseOrderService;
 use App\Modules\Purchasing\Services\PurchaseReceiptService;
 use App\Modules\Purchasing\Services\PurchasingPermissions;
 use App\Modules\Purchasing\Services\SupplierFinancialBalances;
+use App\Modules\Purchasing\Services\SupplierFinancialOverview;
+use App\Modules\Purchasing\Services\SupplierReturnService;
 use App\Modules\Purchasing\Services\VendorBillService;
 use App\Modules\Purchasing\Services\VendorPaymentAllocationService;
 use App\Modules\Purchasing\Services\VendorPaymentService;
@@ -37,6 +42,7 @@ use App\Modules\Reporting\Services\PurchasingReadReport;
 use App\Modules\Reporting\Services\PurchasingReportingAccess;
 use App\Modules\Reporting\Services\PurchasingReportingEvidence;
 use App\Modules\Treasury\Models\TreasuryAccount;
+use App\Modules\Treasury\Models\TreasuryOperation;
 use App\Modules\Treasury\Services\TreasuryService;
 use Carbon\CarbonImmutable;
 use Filament\Facades\Filament;
@@ -162,6 +168,15 @@ class PurchasingReportingTest extends TestCase
         ], (string) Str::uuid7()));
     }
 
+    private function postReturn(PurchaseReceipt $receipt, string $quantity): SupplierReturn
+    {
+        return app(SupplierReturnService::class)->post($this->actor, $receipt, [
+            'idempotency_key' => (string) Str::uuid7(),
+            'reason' => 'Focused supplier return verification',
+            'items' => [['purchase_receipt_item_id' => $receipt->items()->value('id'), 'quantity' => $quantity]],
+        ]);
+    }
+
     private function project(string $date = '2026-11-01'): void
     {
         $projection = app(PurchasingProjection::class);
@@ -188,6 +203,7 @@ class PurchasingReportingTest extends TestCase
         $this->assertEquals(10, $report['totals']['bill']['amount']);
         $this->assertEquals(6, $report['totals']['order_line']['remaining']);
         $this->assertEquals(1, $report['totals']['receipt']['partial_count']);
+        $this->assertSame($this->variant->product->name, $report['variants'][0]['product_name']);
         $this->assertSame($this->variant->product->brand->name, $report['variants'][0]['brand_name']);
         $this->assertSame('#125577', $report['variants'][0]['color_hex']);
         $this->assertFalse(app(PurchasingProjection::class)->project($this->location->id, '2026-11-01'));
@@ -211,6 +227,79 @@ class PurchasingReportingTest extends TestCase
         $this->assertEquals(2, $report['balances'][0]['advances']);
         $authoritative = app(SupplierFinancialBalances::class)->supplier($this->actor, $this->supplier->id);
         $this->assertSame($authoritative['net_supplier_balance'], $report['balances'][0]['net_balance']);
+    }
+
+    public function test_supplier_returns_link_and_reduce_liabilities_credits_and_net_purchases_once(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-11-01 12:00:00'));
+        $unpaidOrder = $this->order();
+        $unpaidReceipt = $this->receipt($unpaidOrder, '2');
+        $unpaidBill = $this->bill($unpaidOrder, $unpaidReceipt, '2');
+
+        $partialOrder = $this->order();
+        $partialReceipt = $this->receipt($partialOrder, '2');
+        $partialBill = $this->bill($partialOrder, $partialReceipt, '2');
+        $partialPayment = $this->payment('5');
+        app(VendorPaymentAllocationService::class)->allocate($this->actor, $partialPayment, $partialBill, '5', (string) Str::uuid7());
+
+        $paidOrder = $this->order();
+        $paidReceipt = $this->receipt($paidOrder, '2');
+        $paidBill = $this->bill($paidOrder, $paidReceipt, '2');
+        $paidPayment = $this->payment('10');
+        app(VendorPaymentAllocationService::class)->allocate($this->actor, $paidPayment, $paidBill, '10', (string) Str::uuid7());
+
+        $treasuryOperationsBeforeReturns = TreasuryOperation::count();
+        $unpaidReturn = $this->postReturn($unpaidReceipt, '1');
+        $partialReturn = $this->postReturn($partialReceipt, '2');
+        $paidReturn = $this->postReturn($paidReceipt, '2');
+
+        $balances = app(SupplierFinancialBalances::class);
+        $this->assertSame(['paid' => '0.0000', 'outstanding' => '5.0000'], $balances->bill($this->actor, $unpaidBill));
+        $this->assertSame(['paid' => '5.0000', 'outstanding' => '0.0000'], $balances->bill($this->actor, $partialBill));
+        $this->assertSame(['paid' => '10.0000', 'outstanding' => '0.0000'], $balances->bill($this->actor, $paidBill));
+        $this->assertSame([
+            'gross_open_invoices' => '5.0000',
+            'unallocated_advances' => '15.0000',
+            'net_supplier_balance' => '-10.0000',
+        ], $balances->supplier($this->actor, $this->supplier->id));
+        $this->assertSame('10.0000', $unpaidBill->fresh()->total_amount);
+        $this->assertSame('10.0000', $partialBill->fresh()->total_amount);
+        $this->assertSame('10.0000', $paidBill->fresh()->total_amount);
+        $this->assertSame('posted', $partialPayment->fresh()->status);
+        $this->assertSame('5.0000', $partialPayment->fresh()->amount);
+        $this->assertSame('posted', $paidPayment->fresh()->status);
+        $this->assertSame('10.0000', $paidPayment->fresh()->amount);
+        $this->assertSame($treasuryOperationsBeforeReturns, TreasuryOperation::count());
+
+        $stockBalance = DB::table('stock_balances')->where('variant_id', $this->variant->id)->where('location_id', $this->location->id)->first();
+        $costState = DB::table('inventory_cost_states')->where('variant_id', $this->variant->id)->where('location_id', $this->location->id)->first();
+        $this->assertSame('1.0000', $stockBalance->quantity_on_hand);
+        $this->assertSame('1.0000', $costState->on_hand_qty);
+        $this->assertSame('5.0000', $costState->total_value);
+
+        $finance = app(SupplierFinancialOverview::class)->report($this->actor, $this->supplier->id, $this->location->id, '2026-11-01');
+        $this->assertSame('25.0000', $finance['totals']['supplier_returns']);
+        $returnEntries = $finance['statement']->getCollection()->where('entry_type', 'supplier_return')->keyBy('reference');
+        $this->assertCount(3, $returnEntries);
+        foreach ([$unpaidReturn, $partialReturn, $paidReturn] as $return) {
+            $entry = $returnEntries->get($return->return_number);
+            $this->assertSame($return->uuid, $entry->supplier_return_uuid);
+            $this->assertSame($return->return_date->format('Y-m-d'), $entry->document_date);
+            $this->assertSame($return->total_amount, $entry->activity_amount);
+        }
+
+        $this->project();
+        $report = $this->report();
+        $this->assertEquals(30, $report['totals']['bill']['amount']);
+        $this->assertEquals(25, $report['totals']['supplier_return']['amount']);
+        $this->assertEquals(5, $report['totals']['supplier_return_line']['quantity']);
+        $this->assertSame('5.0000', $report['net_purchases']);
+        $this->assertSame('-10.0000', $report['balances'][0]['net_balance']);
+
+        $response = $this->get(SupplierResource::getUrl('finance', ['record' => $this->supplier]));
+        $response->assertOk()->assertSee($unpaidReturn->return_number);
+        $response->assertSee(SupplierReturnResource::getUrl('view', ['record' => $unpaidReturn]), false);
+        $this->assertDatabaseCount('supplier_returns', 3);
     }
 
     public function test_full_receipt_batch_and_cancelled_draft_orders_do_not_inflate_outstanding_quantities(): void

@@ -54,6 +54,7 @@ return [
         'conflicting_retry' => 'تعارضت إعادة المحاولة أو تغيرت أدلة المسودة.',
         'account_fields_unsupported' => 'توجد حقول غير مدعومة؛ لا يمكن تغيير هوية الحساب وملكيته.',
         'account_ownership_invalid' => 'حدد ملكية مركزية صريحة أو موقعًا تشغيليًا نشطًا؛ تفاصيل البنك مخصصة لحسابات البنوك فقط.',
+        'duplicate_account_name' => 'يوجد حساب خزينة بهذا الاسم بالفعل ضمن هذا النطاق.',
         'active_branch_required' => 'تتطلب صناديق الفرع فرعًا نشطًا.',
         'posted_payment_evidence_changed' => 'تغيرت أدلة الدفعة المرحلة.',
         'controlled_operation_required' => 'استخدم إجراءات إنشاء مسودة الخزينة وترحيلها أو عكسها.',

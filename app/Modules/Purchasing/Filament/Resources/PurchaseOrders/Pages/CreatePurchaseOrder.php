@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages;
 
+use App\Filament\ActionMenu;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Modules\Purchasing\Services\PurchaseOrderService;
@@ -38,8 +39,8 @@ class CreatePurchaseOrder extends CreateRecord
 
     protected function getHeaderActions(): array
     {
-        return [Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('create'),
-            Action::make('back')->label(__('Cancel'))->color('gray')->icon('heroicon-o-x-mark')->url(PurchaseOrderResource::getUrl('index'))];
+        return [ActionMenu::forHeader([Action::make('saveDraft')->label(__('Save draft'))->icon('heroicon-o-document-arrow-down')->action('create'),
+            Action::make('back')->label(__('Cancel'))->color('gray')->icon('heroicon-o-x-mark')->url(PurchaseOrderResource::getUrl('index'))])];
     }
 
     protected function getRedirectUrl(): string

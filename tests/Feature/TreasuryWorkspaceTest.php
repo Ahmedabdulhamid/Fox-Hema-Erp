@@ -230,6 +230,13 @@ class TreasuryWorkspaceTest extends TestCase
         Livewire::test(ViewTreasuryOperation::class, ['record' => $other->uuid])->callAction('cancel', ['operation_key' => (string) Str::uuid7(), 'reason' => 'Unused draft'])->assertHasNoActionErrors();
         $this->assertNotNull($other->fresh()->cancelled_at);
         $this->assertSame('79.9999', $this->treasury->balance($this->actor, $this->cash));
+        Livewire::withQueryParams(['kind' => 'receipt'])->test(CreateTreasuryOperation::class)->fillForm([
+            'account_id' => $this->cash->id, 'amount' => '5', 'effective_date' => now()->toDateString(),
+            'source_type' => 'external_other', 'reason' => 'Receipt without an external reference',
+        ])->call('create')->assertHasNoFormErrors();
+        $receipt = TreasuryOperation::where('type', 'cash_deposit')->whereNull('source_reference')->firstOrFail();
+        $this->assertSame('REC-01', $receipt->code);
+        $this->assertSame('79.9999', $this->treasury->balance($this->actor, $this->cash));
     }
 
     public function test_insufficient_balance_rolls_back_the_voucher_entries(): void
@@ -260,7 +267,7 @@ class TreasuryWorkspaceTest extends TestCase
         $data = ['type' => 'cash_deposit', 'account_id' => $this->cash->id, 'amount' => '1',
             'effective_date' => now()->toDateString(), 'reason' => 'Numbered receipt', 'source_type' => 'external_other', 'source_reference' => 'NUMBERING-1'];
         $first = $this->treasury->createDraft($this->actor, $data, $key);
-        $this->assertSame('CR-000001', $first->code);
+        $this->assertSame('REC-01', $first->code);
         $this->assertSame($first->code, $this->treasury->createDraft($this->actor, $data, $key)->code);
         $this->assertSame(1, DB::table('document_numbers')->where('document_uuid', $first->uuid)->count());
         $reserved = null;
@@ -294,7 +301,7 @@ class TreasuryWorkspaceTest extends TestCase
         $this->assertSame($payment->id, $service->createDraft($this->actor, $data, $key)->id);
         $service->post($this->actor, $payment);
         $service->post($this->actor, $payment);
-        $this->assertSame('CP-000001', $payment->fresh()->treasuryOperation->code);
+        $this->assertSame('PAY-01', $payment->fresh()->treasuryOperation->code);
         $this->assertSame('98.9999', $this->treasury->balance($this->actor, $this->cash));
         $this->assertDatabaseCount('treasury_entries', 2);
     }

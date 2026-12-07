@@ -360,6 +360,7 @@ return [
         'close_shift' => 'إغلاق الوردية',
         'approve_closing' => 'اعتماد الفرق والإغلاق',
         'cash_movement' => 'تسجيل حركة نقدية',
+        'cash_movements' => 'الحركات النقدية',
         'clear_cart' => 'تفريغ السلة',
         'decrease_quantity' => 'تقليل الكمية',
         'increase_quantity' => 'زيادة الكمية',

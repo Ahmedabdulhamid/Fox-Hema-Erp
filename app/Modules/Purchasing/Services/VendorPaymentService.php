@@ -64,9 +64,6 @@ class VendorPaymentService
             $data['amount'] = $this->money->normalize($data['amount'] ?? null, $data['currency']);
             $this->access->operation($actor, PurchasingPermissions::PAYMENTS_CREATE, $data['location_id']);
             $method = $this->methods->resolve($data['payment_method_id'], $data['external_reference']);
-            if ($data['treasury_account_id'] === null && $method->type === 'cash') {
-                $this->invalid('treasury_account_id', __('vendor_payments.cash_source_required'));
-            }
             if ($data['treasury_account_id'] !== null) {
                 app(VendorPaymentTreasury::class)->validateSource($actor, $data['treasury_account_id'], $data['payment_method_id'], $data['external_reference']);
             }
@@ -99,7 +96,7 @@ class VendorPaymentService
             if ($payment->status === 'posted' && $payment->voided_at === null) {
                 if ($payment->treasury_account_id === null) {
                     $method = $this->methods->resolve((int) $payment->payment_method_id, $payment->external_reference, allowInactive: true);
-                    if ($method->type === 'cash' || $method->code !== $payment->method || $payment->treasuryOperation()->exists()) {
+                    if ($method->code !== $payment->method || $payment->treasuryOperation()->exists()) {
                         $this->invalid('payment', 'External settlement evidence is inconsistent.');
                     }
 
@@ -129,9 +126,6 @@ class VendorPaymentService
             $method = $this->methods->resolve((int) $payment->payment_method_id, $payment->external_reference);
             if ($method->code !== $payment->method) {
                 $this->invalid('method', 'Payment method evidence changed.');
-            }
-            if ($payment->treasury_account_id === null && $method->type === 'cash') {
-                $this->invalid('treasury_account_id', __('vendor_payments.cash_source_required'));
             }
             if ($payment->treasury_account_id !== null) {
                 app(VendorPaymentTreasury::class)->validateSource($actor, (int) $payment->treasury_account_id, (int) $payment->payment_method_id, $payment->external_reference, posting: true);

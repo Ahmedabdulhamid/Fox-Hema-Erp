@@ -11,8 +11,8 @@ class TreasuryOperationObserver
     public static function prefix(string $type): string
     {
         return match ($type) {
-            'cash_deposit', 'bank_deposit', 'payment_receipt' => 'CR',
-            'cash_withdrawal', 'bank_withdrawal', 'payment_disbursement' => 'CP',
+            'cash_deposit', 'bank_deposit', 'payment_receipt' => 'REC',
+            'cash_withdrawal', 'bank_withdrawal', 'payment_disbursement' => 'PAY',
             'transfer' => 'TRF', 'opening_balance' => 'OB', 'reversal' => 'REV',
             default => throw ValidationException::withMessages(['type' => __('treasury.validation.unsupported_document_type')]),
         };

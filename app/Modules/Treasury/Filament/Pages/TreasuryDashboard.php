@@ -2,6 +2,7 @@
 
 namespace App\Modules\Treasury\Filament\Pages;
 
+use App\Filament\ActionMenu;
 use App\Filament\ReadModelCache;
 use App\Modules\Purchasing\Filament\Resources\VendorPayments\VendorPaymentResource;
 use App\Modules\Treasury\Filament\Resources\TreasuryAccounts\TreasuryAccountResource;
@@ -52,10 +53,10 @@ class TreasuryDashboard extends Page
 
     protected function getHeaderActions(): array
     {
-        return [
+        return [ActionMenu::forHeader([
             Action::make('accounts')->label(__('Treasury accounts'))->url(TreasuryAccountResource::getUrl()),
             Action::make('supplierPayments')->label(__('Supplier payments'))->visible(fn (): bool => VendorPaymentResource::canViewAny())->url(VendorPaymentResource::getUrl()),
             Action::make('history')->label(__('Treasury payment history'))->url(TreasuryHistory::getUrl()),
-        ];
+        ])];
     }
 }

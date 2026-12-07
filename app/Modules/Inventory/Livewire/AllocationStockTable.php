@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Livewire;
 
+use App\Filament\ActionMenu;
 use App\Models\QuantityFormatter;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Inventory\Filament\InventoryFilters;
@@ -110,7 +111,7 @@ class AllocationStockTable extends Component implements HasActions, HasSchemas, 
                 $this->receiptFilter('receipt', __('Purchase Receipt')),
             ])
             ->persistFiltersInSession()->persistSearchInSession()
-            ->recordActions([
+            ->recordActions(ActionMenu::forTable([
                 Action::make('allocateSizes')->label(__('Allocate'))->icon('heroicon-o-squares-plus')
                     ->visible(fn (ProductVariant $record): bool => $this->canAllocate($record))
                     ->url(fn (ProductVariant $record): string => SizeAllocationResource::getUrl('create', ['product' => $record->product_id, 'location' => $record->allocation_location_id])),
@@ -173,7 +174,7 @@ class AllocationStockTable extends Component implements HasActions, HasSchemas, 
                             'canAllocate' => $this->canAllocate($record),
                         ]);
                     }),
-            ])->recordUrl(null)->defaultSort(fn (Builder $query): Builder => $query->orderByRaw("CASE WHEN allocation_state = 'review' THEN 0 WHEN allocation_state = 'unallocated' THEN 1 WHEN allocation_state = 'partial' THEN 2 ELSE 3 END")->orderByDesc('remaining_quantity')->orderBy('id')->orderBy('allocation_location_id'))
+            ]))->recordUrl(null)->defaultSort(fn (Builder $query): Builder => $query->orderByRaw("CASE WHEN allocation_state = 'review' THEN 0 WHEN allocation_state = 'unallocated' THEN 1 WHEN allocation_state = 'partial' THEN 2 ELSE 3 END")->orderByDesc('remaining_quantity')->orderBy('id')->orderBy('allocation_location_id'))
             ->paginationPageOptions([10, 25, 50, 100])->defaultPaginationPageOption(25)
             ->emptyStateIcon('heroicon-o-check-badge')->emptyStateHeading(__('No allocation pools match this view'))
             ->emptyStateDescription(__('No pending pools may mean everything is allocated. Switch to All or Fully Allocated, or check your filters.'));

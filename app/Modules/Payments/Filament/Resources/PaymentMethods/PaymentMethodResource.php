@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Filament\Resources\PaymentMethods;
 
+use App\Filament\ActionMenu;
 use App\Models\MoneyFormatter;
 use App\Modules\Payments\Filament\PaymentMethodMutation;
 use App\Modules\Payments\Models\PaymentMethod;
@@ -167,11 +168,11 @@ class PaymentMethodResource extends Resource
             SelectFilter::make('type')->label(__('payment_methods.fields.type'))->options(static::types()),
             TernaryFilter::make('is_active')->label(__('payment_methods.fields.is_active'))
                 ->placeholder(__('payment_methods.status.all'))->trueLabel(__('payment_methods.status.active'))->falseLabel(__('payment_methods.status.inactive')),
-        ])->recordActions([
+        ])->recordActions(ActionMenu::forTable([
             ViewAction::make()->label(__('payment_methods.actions.view')),
             EditAction::make()->label(__('payment_methods.actions.edit')),
             static::statusAction(true), static::statusAction(false),
-        ])->toolbarActions([])->defaultSort('sort_order');
+        ]))->toolbarActions([])->defaultSort('sort_order');
     }
 
     public static function getPages(): array

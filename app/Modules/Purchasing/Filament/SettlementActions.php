@@ -110,11 +110,15 @@ class SettlementActions
                         AND vendor_payments.voided_at IS NULL
                 ), 0)', ['posted'])
                 ->when($billId !== null, fn ($query) => $query->whereKey($billId))
-                ->when(filled($search), fn ($query) => $query->where('bill_number', 'like', '%'.$search.'%'))
+                ->when(filled($search), fn ($query) => $query->where(fn ($query) => $query->where('bill_number', 'like', '%'.$search.'%')
+                    ->orWhereHas('documentNumber', fn ($query) => $query->where('number', 'like', '%'.$search.'%'))))
                 ->orderByDesc('id')->limit(50);
 
             return RequestDisplayData::remember('supplier.bill-selector:'.json_encode([$query->toSql(), $query->getBindings()], JSON_THROW_ON_ERROR),
-                fn (): array => app(ReadModelCache::class)->options('purchasing', $query, 'bill_number'));
+                fn (): array => app(ReadModelCache::class)->remember('purchasing', ['bill-selector-display-v1', $query->toSql(), $query->getBindings()],
+                    fn (): array => $query->get()->mapWithKeys(fn (VendorBill $bill): array => [
+                        $bill->id => collect([$bill->display_reference, $bill->bill_number])->filter(fn ($reference): bool => filled($reference))->unique()->implode(' | '),
+                    ])->all(), config('read_cache.report_ttl'), $query->getConnection()));
         };
         $allocationOptions = function (?string $search = null, mixed $allocationId = null) use ($payment): array {
             app(VendorPaymentAccess::class)->operation(auth()->user(), PurchasingPermissions::PAYMENTS_REVERSE, (int) $payment->location_id);
@@ -128,15 +132,20 @@ class SettlementActions
                 ->where('bills.status', 'posted')
                 ->where('orders.location_id', $payment->location_id)
                 ->where('orders.supplier_id', $payment->supplier_id)
+                ->leftJoin('document_numbers as bill_document_number', fn ($join) => $join->on('bill_document_number.document_uuid', '=', 'bills.uuid')
+                    ->where('bill_document_number.document_type', 'BILL'))
                 ->when($allocationId !== null, fn ($query) => $query->where('vendor_payment_allocations.id', $allocationId))
-                ->when(filled($search), fn ($query) => $query->where('bills.bill_number', 'like', '%'.$search.'%'))
+                ->when(filled($search), fn ($query) => $query->where(fn ($query) => $query->where('bills.bill_number', 'like', '%'.$search.'%')
+                    ->orWhere('bill_document_number.number', 'like', '%'.$search.'%')))
                 ->orderByDesc('vendor_payment_allocations.id')->limit(50);
 
             return RequestDisplayData::remember('supplier.allocation-selector:'.json_encode([$query->toSql(), $query->getBindings()], JSON_THROW_ON_ERROR),
-                fn (): array => app(ReadModelCache::class)->remember('purchasing', ['allocation-selector', $query->toSql(), $query->getBindings()], fn (): array => $query->get(['vendor_payment_allocations.id', 'vendor_payment_allocations.amount', 'bills.bill_number'])
-                    ->mapWithKeys(fn (VendorPaymentAllocation $allocation): array => [
-                        $allocation->id => $allocation->bill_number.' | '.MoneyFormatter::format($allocation->amount),
-                    ])->all(), config('read_cache.report_ttl'), $query->getConnection()));
+                fn (): array => app(ReadModelCache::class)->remember('purchasing', ['allocation-selector-v2', $query->toSql(), $query->getBindings()],
+                    fn (): array => $query->get(['vendor_payment_allocations.id', 'vendor_payment_allocations.amount', 'bills.bill_number',
+                        'bill_document_number.number as erp_number'])->mapWithKeys(fn (VendorPaymentAllocation $allocation): array => [
+                            $allocation->id => collect([$allocation->erp_number, $allocation->bill_number])->filter(fn ($reference): bool => filled($reference))->unique()->implode(' | ')
+                                .' | '.MoneyFormatter::format($allocation->amount),
+                        ])->all(), config('read_cache.report_ttl'), $query->getConnection()));
         };
 
         return [Action::make('allocateBills')->label(__('Allocate to bills'))->modal()

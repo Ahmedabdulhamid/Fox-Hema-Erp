@@ -156,17 +156,17 @@ class VendorTreasurySettlementTest extends TestCase
         $this->assertSame('40.0000', $this->treasury->balance($this->actor, $central));
     }
 
-    public function test_cash_vendor_payment_requires_a_treasury_source_account(): void
+    public function test_cash_vendor_payment_can_post_as_an_external_settlement_without_treasury_effect(): void
     {
-        try {
-            $this->draft(['treasury_account_id' => null]);
-            $this->fail('A cash vendor payment without a Treasury source was accepted.');
-        } catch (ValidationException $exception) {
-            $this->assertArrayHasKey('treasury_account_id', $exception->errors());
-        }
+        $draft = $this->draft(['treasury_account_id' => null]);
+        $posted = $this->payments->post($this->actor, $draft);
 
+        $this->assertSame('posted', $posted->status);
+        $this->assertNull($posted->treasury_account_id);
+        $this->assertSame('100.0000', app(SupplierFinancialBalances::class)->payment($this->actor, $posted)['unallocated']);
         $this->assertSame('100.0001', $this->treasury->balance($this->actor, $this->cash));
         $this->assertDatabaseCount('treasury_operations', 1);
+        $this->assertDatabaseCount('treasury_entries', 1);
     }
 
     public function test_non_cash_vendor_payment_posts_as_external_settlement_without_treasury_effect(): void
@@ -343,7 +343,6 @@ class VendorTreasurySettlementTest extends TestCase
 
     public function test_missing_inactive_and_unsupported_sources_fail_closed(): void
     {
-        $this->invalid(fn () => $this->draft(['treasury_account_id' => null]));
         $this->invalid(fn () => $this->draft(['treasury_account_id' => 999999]));
         $inactive = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'is_active' => false]);
         $this->invalid(fn () => $this->draft(['treasury_account_id' => $inactive->id]));
@@ -550,8 +549,18 @@ class VendorTreasurySettlementTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(CreateVendorPayment::class)
             ->assertFormFieldExists('payment_method_id', fn (Select $field): bool => array_key_exists($wallet->id, $field->getOptions()))
+            ->assertFormSet(['payment_source' => 'treasury'])
+            ->assertFormFieldIsHidden('treasury_account_id')
+            ->set('data.payment_method_id', $this->method->id)
+            ->assertFormFieldIsVisible('treasury_account_id')
+            ->set('data.treasury_account_id', $this->cash->id)
+            ->set('data.payment_source', 'external')
+            ->assertFormSet(['treasury_account_id' => null])
+            ->assertFormFieldIsHidden('treasury_account_id')
             ->set('data.payment_method_id', $wallet->id)
-            ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => ! $field->isRequired());
+            ->assertFormFieldIsHidden('treasury_account_id')
+            ->set('data.payment_source', 'treasury')
+            ->assertFormFieldIsVisible('treasury_account_id');
         $provider = TreasuryAccount::factory()->create([
             'type' => 'provider_settlement',
             'ownership' => 'location',
@@ -582,8 +591,7 @@ class VendorTreasurySettlementTest extends TestCase
             ->set('data.treasury_account_id', $central->id)->set('data.external_reference', 'OLD-REFERENCE')
             ->set('data.payment_method_id', $transfer->id)->assertFormSet(['treasury_account_id' => $bank->id, 'external_reference' => null])
             ->assertFormFieldExists('external_reference', fn (TextInput $field): bool => $field->isRequired())
-            ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => ! $field->isRequired())
-            ->set('data.treasury_account_id', null)->assertFormSet(['treasury_account_id' => null])
+            ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => $field->isRequired())
             ->assertFormFieldExists('treasury_account_id', fn (Select $field): bool => array_keys($field->getOptions()) === [$bank->id]);
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Products\Filament\Resources\Colors\Tables;
 
+use App\Filament\ActionMenu;
 use App\Modules\MasterData\Filament\MasterDataActions;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Services\ProductCatalogManager;
@@ -22,9 +23,9 @@ class ColorsTable
             IconColumn::make('is_active')->label(__('Active'))->boolean(),
             TextColumn::make('sort_order')->label(__('Sort order'))->sortable(),
             TextColumn::make('variants_count')->label(__('Variants'))->counts('variants'),
-            TextColumn::make('hex_code')->label(__('Color'))->default(__('No color'))->formatStateUsing(fn ($state, $record) => view('components.inventory-color', ['color' => $record]))])->filters([TernaryFilter::make('is_active')->label(__('Active'))])->defaultSort('sort_order')->recordActions([
+            TextColumn::make('hex_code')->label(__('Color'))->default(__('No color'))->formatStateUsing(fn ($state, $record) => view('components.inventory-color', ['color' => $record]))])->filters([TernaryFilter::make('is_active')->label(__('Active'))])->defaultSort('sort_order')->recordActions(ActionMenu::forTable([
                 ViewAction::make(), EditAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record))),
-            ])
+            ]))
             ->toolbarActions(MasterDataActions::bulkActions('colors'));
     }
 }

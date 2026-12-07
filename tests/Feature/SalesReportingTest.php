@@ -154,6 +154,7 @@ class SalesReportingTest extends TestCase
         $this->assertSame(1, $report['totals']['credit_count']);
         $this->assertSame('0.8000', $report['variants'][0]['net_quantity']);
         $this->assertSame('8.0000', $report['variants'][0]['net_revenue']);
+        $this->assertSame($this->variant->product->name, $report['variants'][0]['name']);
         $this->assertSame('8.0000', $report['daily'][0]['net_revenue']);
     }
 

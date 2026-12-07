@@ -40,7 +40,7 @@ class SupplierFinancialOverview
         }
         $scope = $this->access->scope(Location::query(), $actor, 'locations.id');
         $supplier = $this->resolveSupplier($supplierId, $supplierRecord);
-        $data = app(ReadModelCache::class)->remember('purchasing', ['supplier-finance', $actor->id, $supplierId,
+        $data = app(ReadModelCache::class)->remember('purchasing', ['supplier-finance-v3', $actor->id, $supplierId,
             $locationId, $cutoff, $from, $page, $scope->toSql(), $scope->getBindings()], function () use ($actor, $supplierId, $locationId, $cutoff, $from, $page, $supplier): array {
                 $finance = $this->report($actor, $supplierId, $locationId, $cutoff, $from, $page, $supplier);
                 $finance['statement_total'] = $finance['statement']->total();
@@ -94,6 +94,9 @@ class SupplierFinancialOverview
             $payments = DB::table('vendor_payments as p')->where('p.supplier_id', $supplierId)
                 ->whereIn('p.location_id', array_keys($locations))->when($locationId !== null, fn ($query) => $query->where('p.location_id', $locationId))
                 ->whereIn('p.status', ['posted', 'void'])->where(fn ($query) => $query->where('p.posted_at', '<=', $end)->orWhereNull('p.posted_at'));
+            $returns = DB::table('supplier_returns as r')->where('r.supplier_id', $supplierId)
+                ->whereIn('r.location_id', array_keys($locations))->when($locationId !== null, fn ($query) => $query->where('r.location_id', $locationId))
+                ->where('r.created_at', '<=', $end);
             $this->assertEvidence($supplierId, $bills, $payments);
             $activePayments = (clone $payments)->where(fn ($query) => $query->whereNull('p.voided_at')->orWhere('p.voided_at', '>', $end));
             $allocations = DB::table('vendor_payment_allocations as a')
@@ -104,11 +107,18 @@ class SupplierFinancialOverview
                 ->where(fn ($query) => $query->whereNull('a.released_at')->orWhere('a.released_at', '>', $end));
             $byBill = (clone $allocations)->selectRaw('a.vendor_bill_id, SUM(a.amount) as paid')->groupBy('a.vendor_bill_id');
             $byPayment = (clone $allocations)->selectRaw('a.vendor_payment_id, SUM(a.amount) as allocated')->groupBy('a.vendor_payment_id');
+            $credits = DB::table('supplier_return_bill_credits')->where('created_at', '<=', $end)
+                ->selectRaw('vendor_bill_id, SUM(amount) as credited')->groupBy('vendor_bill_id');
             $billAmounts = (clone $bills)->leftJoinSub($byBill, 'settled', 'settled.vendor_bill_id', '=', 'b.id')
-                ->select('b.*', 'o.location_id')->selectRaw('COALESCE(settled.paid, 0.0000) as paid, b.total_amount - COALESCE(settled.paid, 0.0000) as outstanding');
+                ->leftJoinSub($credits, 'credits', 'credits.vendor_bill_id', '=', 'b.id')
+                ->leftJoin('document_numbers as bill_document_number', fn ($join) => $join->on('bill_document_number.document_uuid', '=', 'b.uuid')
+                    ->where('bill_document_number.document_type', 'BILL'))
+                ->select('b.*', 'o.location_id')
+                ->selectRaw('COALESCE(settled.paid, 0.0000) as paid, COALESCE(credits.credited, 0.0000) as credited, GREATEST(b.total_amount - COALESCE(settled.paid, 0.0000) - COALESCE(credits.credited, 0.0000), 0) as outstanding');
+            $billAmounts->addSelect('bill_document_number.number as erp_number');
             $paymentAmounts = (clone $activePayments)->leftJoinSub($byPayment, 'used', 'used.vendor_payment_id', '=', 'p.id')
                 ->select('p.*')->selectRaw('COALESCE(used.allocated, 0.0000) as allocated, p.amount - COALESCE(used.allocated, 0.0000) as unallocated');
-            $billTotals = DB::query()->fromSub($billAmounts, 'b')->selectRaw('COALESCE(SUM(total_amount), 0.0000) as billed, COALESCE(SUM(paid), 0.0000) as allocated, COALESCE(SUM(outstanding), 0.0000) as gross_open_invoices, COALESCE(SUM(CASE WHEN due_date < ? THEN outstanding ELSE 0 END), 0.0000) as overdue, MIN(outstanding) as minimum', [$cutoff])->first();
+            $billTotals = DB::query()->fromSub($billAmounts, 'b')->selectRaw('COALESCE(SUM(total_amount), 0.0000) as billed, COALESCE(SUM(paid), 0.0000) as allocated, COALESCE(SUM(outstanding), 0.0000) as gross_open_invoices, COALESCE(SUM(CASE WHEN due_date < ? THEN outstanding ELSE 0 END), 0.0000) as overdue, COALESCE(SUM(GREATEST(paid + credited - total_amount, 0)), 0.0000) as excess_credits, MIN(outstanding) as minimum', [$cutoff])->first();
             $paymentTotals = DB::query()->fromSub($paymentAmounts, 'p')->selectRaw('COALESCE(SUM(amount), 0.0000) as payments, COALESCE(SUM(unallocated), 0.0000) as unallocated_advances, MIN(unallocated) as minimum')->first();
             if (($billTotals->minimum !== null && BigDecimal::of($billTotals->minimum)->isNegative()) || ($paymentTotals->minimum !== null && BigDecimal::of($paymentTotals->minimum)->isNegative())) {
                 $this->unreconciled();
@@ -121,8 +131,10 @@ class SupplierFinancialOverview
             foreach (['payments', 'unallocated_advances'] as $key) {
                 $totals[$key] = $this->decimal($paymentTotals->{$key});
             }
+            $totals['supplier_returns'] = $this->decimal((clone $returns)->sum('r.total_amount'));
+            $totals['unallocated_advances'] = $this->decimal(BigDecimal::of($totals['unallocated_advances'])->plus($billTotals->excess_credits));
             $totals['net_supplier_balance'] = $this->decimal(BigDecimal::of($totals['gross_open_invoices'])->minus($totals['unallocated_advances']));
-            $events = $this->events($bills, $payments, $end);
+            $events = $this->events($bills, $payments, $returns, $end);
             $running = DB::query()->fromSub($events, 'events')->select('events.*')
                 ->selectRaw('SUM(movement) OVER (ORDER BY recognized_at, event_order, event_id ROWS UNBOUNDED PRECEDING) as running_balance');
             $statement = DB::query()->fromSub($running, 'statement')
@@ -149,20 +161,23 @@ class SupplierFinancialOverview
     }
 
     /** Financial movements plus zero-value allocation audit activity. */
-    private function events(Builder $bills, Builder $payments, string $end): Builder
+    private function events(Builder $bills, Builder $payments, Builder $returns, string $end): Builder
     {
-        $events = (clone $bills)->selectRaw("b.id as event_id, 1 as event_order, b.posted_at as recognized_at, b.bill_date as document_date, 'bill' as entry_type, b.bill_number as reference, b.uuid as bill_uuid, NULL as payment_uuid, o.location_id, b.total_amount as movement, b.total_amount as activity_amount");
-        $events->unionAll((clone $payments)->selectRaw("p.id, 2, p.posted_at, p.payment_date, 'payment', p.payment_number, NULL, p.uuid, p.location_id, -p.amount, p.amount"));
+        $events = (clone $bills)->leftJoin('document_numbers as bill_document_number', fn ($join) => $join->on('bill_document_number.document_uuid', '=', 'b.uuid')
+            ->where('bill_document_number.document_type', 'BILL'))
+            ->selectRaw("b.id as event_id, 1 as event_order, b.posted_at as recognized_at, b.bill_date as document_date, 'bill' as entry_type, COALESCE(NULLIF(b.bill_number, ''), bill_document_number.number) as reference, b.uuid as bill_uuid, NULL as payment_uuid, o.location_id, b.total_amount as movement, b.total_amount as activity_amount, NULL as supplier_return_uuid");
+        $events->unionAll((clone $payments)->selectRaw("p.id, 2, p.posted_at, p.payment_date, 'payment', p.payment_number, NULL, p.uuid, p.location_id, -p.amount, p.amount, NULL"));
+        $events->unionAll((clone $returns)->selectRaw("r.id, 2, r.created_at, r.return_date, 'supplier_return', r.return_number, NULL, NULL, r.location_id, -r.credit_amount, r.total_amount, r.uuid"));
         $events->unionAll((clone $payments)->where('p.status', 'void')->where('p.voided_at', '<=', $end)
             ->whereNotNull('p.reversal_key')->whereNotNull('p.reversal_fingerprint')
-            ->selectRaw("p.id, 5, p.voided_at, DATE(p.voided_at), CASE WHEN p.recovery_reference IS NULL THEN 'reversal' ELSE 'recovery' END, p.payment_number, NULL, p.uuid, p.location_id, p.amount, p.amount"));
+            ->selectRaw("p.id, 5, p.voided_at, DATE(p.voided_at), CASE WHEN p.recovery_reference IS NULL THEN 'reversal' ELSE 'recovery' END, p.payment_number, NULL, p.uuid, p.location_id, p.amount, p.amount, NULL"));
         $activity = DB::table('vendor_payment_allocations as a')
             ->joinSub((clone $payments)->select('p.id', 'p.uuid', 'p.payment_number', 'p.location_id'), 'p', 'p.id', '=', 'a.vendor_payment_id')
             ->joinSub((clone $bills)->select('b.id', 'b.uuid'), 'b', 'b.id', '=', 'a.vendor_bill_id');
         $events->unionAll((clone $activity)->whereRaw('COALESCE(a.allocated_at, a.created_at) <= ?', [$end])
-            ->selectRaw("a.id, 3, COALESCE(a.allocated_at, a.created_at), DATE(COALESCE(a.allocated_at, a.created_at)), 'allocation', p.payment_number, b.uuid, p.uuid, p.location_id, CAST(0 AS DECIMAL(20,4)), a.amount"));
+            ->selectRaw("a.id, 3, COALESCE(a.allocated_at, a.created_at), DATE(COALESCE(a.allocated_at, a.created_at)), 'allocation', p.payment_number, b.uuid, p.uuid, p.location_id, CAST(0 AS DECIMAL(20,4)), a.amount, NULL"));
         $events->unionAll((clone $activity)->where('a.released_at', '<=', $end)
-            ->selectRaw("a.id, 4, a.released_at, DATE(a.released_at), 'release', p.payment_number, b.uuid, p.uuid, p.location_id, CAST(0 AS DECIMAL(20,4)), a.amount"));
+            ->selectRaw("a.id, 4, a.released_at, DATE(a.released_at), 'release', p.payment_number, b.uuid, p.uuid, p.location_id, CAST(0 AS DECIMAL(20,4)), a.amount, NULL"));
 
         return $events;
     }

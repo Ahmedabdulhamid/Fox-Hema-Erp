@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use BackedEnum;
+use Filament\Actions\ActionGroup;
 use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Model;
@@ -11,6 +12,29 @@ use UnitEnum;
 
 abstract class PremiumViewRecord extends ViewRecord
 {
+    protected ?ActionGroup $groupedHeaderActions = null;
+
+    public function getCachedHeaderActions(): array
+    {
+        $actions = parent::getCachedHeaderActions();
+
+        if (count($actions) <= 1) {
+            return $actions;
+        }
+
+        $this->groupedHeaderActions ??= ActionGroup::make($actions)
+            ->label(__('More actions'))
+            ->button()
+            ->icon('heroicon-m-ellipsis-vertical')
+            ->color('gray')
+            ->size('sm')
+            ->tooltip(__('More actions'))
+            ->dropdownPlacement('bottom-end')
+            ->livewire($this);
+
+        return [$this->groupedHeaderActions];
+    }
+
     public function getHeading(): string|Htmlable|null
     {
         return view('filament.components.record-heading', [

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Taxes\Filament\Resources\Taxes\Tables;
 
+use App\Filament\ActionMenu;
 use App\Models\NumericFormatter;
 use App\Modules\Discounts\Filament\Resources\Discounts\Schemas\DiscountInfolist;
 use App\Modules\Discounts\Services\DiscountManager;
@@ -73,11 +74,11 @@ class TaxesTable
                     ->where(fn (Builder $query) => $query->whereNull($start)->when($tax, fn (Builder $query) => $query->orWhereDate($start, '<=', $now), fn (Builder $query) => $query->orWhere($start, '<=', $now)))
                     ->where(fn (Builder $query) => $query->whereNull($end)->when($tax, fn (Builder $query) => $query->orWhereDate($end, '>=', $now), fn (Builder $query) => $query->orWhere($end, '>=', $now)));
             }),
-        ])->defaultSort('name')->recordActions([
+        ])->defaultSort('name')->recordActions(ActionMenu::forTable([
             MasterDetail::action(fn (Schema $schema): Schema => $tax ? TaxInfolist::configure($schema) : DiscountInfolist::configure($schema))->authorize('view'),
             ViewAction::make(), EditAction::make(),
             DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app($manager)->delete(auth()->user(), $record))),
-        ])
+        ]))
             ->toolbarActions(MasterDataActions::bulkActions(static::$kind));
     }
 }

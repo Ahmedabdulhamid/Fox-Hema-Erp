@@ -2,6 +2,7 @@
 
 namespace App\Modules\StockTransfer\Filament\Resources\StockTransfers;
 
+use App\Filament\ActionMenu;
 use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Models\StockBalance;
@@ -289,7 +290,7 @@ class StockTransferResource extends Resource
                 'cancelled' => __('Cancelled'),
             ]),
         ])->defaultSort('created_at', 'desc')->paginationPageOptions([25, 50, 100])->recordUrl(null)
-            ->recordActions([
+            ->recordActions(ActionMenu::forTable([
                 Action::make('details')->label(__('View details'))->icon(Heroicon::OutlinedEye)->slideOver()->modalWidth('5xl')->modalSubmitAction(false)
                     ->modalContent(fn (StockTransfer $record) => static::details($record)),
                 EditAction::make()->visible(fn (StockTransfer $record): bool => static::canEdit($record)),
@@ -313,7 +314,7 @@ class StockTransferResource extends Resource
                     ->visible(fn (StockTransfer $record): bool => in_array($record->status, ['draft', 'approved'], true)
                         && $canForBoth($record, StockTransferPermissions::CANCEL))
                     ->action(fn (StockTransfer $record) => app(StockTransferService::class)->cancel(auth()->user(), $record)),
-            ])->toolbarActions([]);
+            ]))->toolbarActions([]);
     }
 
     public static function getPages(): array

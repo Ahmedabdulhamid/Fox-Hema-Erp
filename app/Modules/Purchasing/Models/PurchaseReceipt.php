@@ -111,6 +111,11 @@ class PurchaseReceipt extends Model
         return $this->hasMany(PurchaseReceiptItem::class, 'purchase_receipt_id');
     }
 
+    public function supplierReturns(): HasMany
+    {
+        return $this->hasMany(SupplierReturn::class);
+    }
+
     public function postedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'posted_by');

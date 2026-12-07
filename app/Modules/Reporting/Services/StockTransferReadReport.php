@@ -31,7 +31,7 @@ class StockTransferReadReport extends SalesReport
                 $dependencies[] = DailyProjectionState::epoch('stock_transfer', $id, $date);
             }
         }
-        $data = app(ReadModelCache::class)->remember('reporting_stock_transfer', [$sources, $destinations, $from, $until, $variantId, $page],
+        $data = app(ReadModelCache::class)->remember('reporting_stock_transfer', ['product-name-v1', $sources, $destinations, $from, $until, $variantId, $page],
             function () use ($sources, $destinations, $from, $until, $variantId, $page, $dates): array {
                 $base = DB::table('reporting_stock_transfer_daily as d')->whereIn('d.location_id', $sources)->whereIn('d.to_location_id', $destinations)
                     ->whereBetween('d.report_date', [$from, $until]);
@@ -78,8 +78,8 @@ class StockTransferReadReport extends SalesReport
                     ->groupBy('d.location_id', 'd.to_location_id')
                     ->orderByDesc('dispatched')->orderBy('d.location_id')->orderBy('d.to_location_id');
                 $variants = $this->variantJoins($this->aggregate((clone $lineBase)->whereIn('d.event', ['request_line', 'dispatch_line', 'receipt_line'])))
-                    ->addSelect('d.variant_id', 'd.event', 'brand.name as brand_name', 'c.name as color_name', 'c.hex_code as color_hex', 'z.name as size_name')
-                    ->groupBy('d.variant_id', 'd.event', 'brand.name', 'c.name', 'c.hex_code', 'z.name')
+                    ->addSelect('d.variant_id', 'd.event', 'p.name as product_name', 'brand.name as brand_name', 'c.name as color_name', 'c.hex_code as color_hex', 'z.name as size_name')
+                    ->groupBy('d.variant_id', 'd.event', 'p.name', 'brand.name', 'c.name', 'c.hex_code', 'z.name')
                     ->orderByDesc('quantity')->orderBy('d.variant_id')->orderBy('d.event');
                 $transit = DB::table('reporting_stock_transfer_transit as d')->whereIn('d.location_id', $sources)->whereIn('d.to_location_id', $destinations)
                     ->when($variantId !== null, fn ($q) => $q->where('d.variant_id', $variantId));
@@ -92,7 +92,7 @@ class StockTransferReadReport extends SalesReport
                 }
                 $transitRows = $this->variantJoins((clone $transit)->where(fn ($q) => $q->where('d.remaining', '<>', 0)->orWhere('d.missing', '>', 0)->orWhere('d.damaged', '>', 0)))
                     ->join('stock_transfers as t', 't.id', '=', 'd.transfer_id')->join('stock_transfer_shipments as s', 's.id', '=', 'd.shipment_id')
-                    ->select('d.*', 't.transfer_number', 's.shipment_number', 'brand.name as brand_name', 'c.name as color_name', 'c.hex_code as color_hex', 'z.name as size_name')
+                    ->select('d.*', 't.transfer_number', 's.shipment_number', 'p.name as product_name', 'brand.name as brand_name', 'c.name as color_name', 'c.hex_code as color_hex', 'z.name as size_name')
                     ->orderBy('d.dispatched_at')->orderBy('d.shipment_item_id');
                 $exceptions = DB::table('stock_transfers as t')->whereIn('t.from_location_id', $sources)->whereIn('t.to_location_id', $destinations)
                     ->whereNotIn('t.status', ['received', 'closed', 'cancelled'])

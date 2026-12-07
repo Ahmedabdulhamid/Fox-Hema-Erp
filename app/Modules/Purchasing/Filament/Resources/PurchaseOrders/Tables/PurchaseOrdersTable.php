@@ -2,6 +2,7 @@
 
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Tables;
 
+use App\Filament\ActionMenu;
 use App\Filament\ReadModelCache;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
 use App\Modules\Purchasing\Filament\PurchaseOrderExcelActions;
@@ -59,7 +60,7 @@ class PurchaseOrdersTable
                         fn (): array => [(int) $record->has_active_receipts, (int) $record->has_posted_receipt_items, (int) $record->has_vendor_bills]);
                 }
             }
-        }))->recordAction(null)->recordActions([ViewAction::make(), EditAction::make(), ...self::lifecycleActions()])
+        }))->recordAction(null)->recordActions(ActionMenu::forTable([ViewAction::make(), EditAction::make(), ...self::lifecycleActions()]))
             ->toolbarActions(PurchaseOrderExcelActions::bulkActions())->defaultSort('id', 'desc')->paginationPageOptions([25, 50, 100]);
     }
 

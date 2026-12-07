@@ -120,7 +120,7 @@
                         <table class="reporting-table">
                             <thead>
                                 <tr>
-                                    <th>{{ $section === 'top' || $group === 'variant' ? __('reporting.variant_fields.heading') : __('reporting.tables.product') }}</th>
+                                    <th>{{ __('reporting.tables.product') }}</th>
                                     <th class="reporting-table__numeric">{{ __('reporting.tables.revenue') }}</th>
                                     <th class="reporting-table__numeric">{{ __('reporting.tables.cogs') }}</th>
                                     <th class="reporting-table__numeric">{{ __('reporting.tables.gross_profit') }}</th>
@@ -134,6 +134,7 @@
                                         <td>
                                             @if ($section === 'top' || $group === 'variant')
                                                 @include('reporting::components.variant-attributes', [
+                                                    'product' => $row['product_name'] ?? null,
                                                     'brand' => $row['brand_name'] ?? null,
                                                     'color' => $row['color_name'] ?? null,
                                                     'hex' => $row['color_hex'] ?? null,

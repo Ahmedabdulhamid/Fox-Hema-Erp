@@ -130,6 +130,24 @@ class VendorBillManagementTest extends TestCase
         $this->get('/purchasing/vendor-bills/'.$bill->id.'/pdf/en')->assertNotFound();
     }
 
+    public function test_external_supplier_invoice_reference_is_optional_and_internal_number_is_generated(): void
+    {
+        $receipt = $this->receive($this->order(), '50');
+        $data = $this->data($receipt);
+        unset($data['bill_number']);
+
+        $bill = $this->bills->create($this->actor, $data);
+
+        $this->assertNull($bill->bill_number);
+        $this->assertSame('BILL-01', $bill->display_reference);
+        $this->assertDatabaseHas('document_numbers', [
+            'document_type' => 'BILL',
+            'document_uuid' => $bill->uuid,
+            'number' => 'BILL-01',
+            'location_id' => null,
+        ]);
+    }
+
     public function test_purchase_invoice_pdf_respects_view_permission_location_and_module_status(): void
     {
         $bill = $this->postBill($this->bills->create($this->actor, $this->data($this->receive($this->order(), '50'))));
