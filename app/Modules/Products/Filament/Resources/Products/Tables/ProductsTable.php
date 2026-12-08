@@ -4,18 +4,17 @@ namespace App\Modules\Products\Filament\Resources\Products\Tables;
 
 use App\Filament\ActionMenu;
 use App\Models\MoneyFormatter;
-use App\Modules\Products\Filament\ProductMutation;
+use App\Models\QuantityFormatter;
+use App\Modules\Products\Filament\ProductLifecycleActions;
 use App\Modules\Products\Filament\Resources\Products\ProductResource;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductExport as ExportRecord;
-use App\Modules\Products\Services\ProductCatalogManager;
 use App\Modules\Products\Services\ProductExport;
 use App\Modules\Products\Services\ProductImportAccess;
 use App\Modules\Products\Services\ProductsAccess;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkAction;
-use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Notifications\Notification;
@@ -27,7 +26,7 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class ProductsTable
@@ -36,6 +35,7 @@ class ProductsTable
     {
         return $table->modifyQueryUsing(function (Builder $query): Builder {
             $query->with(['images' => fn ($images) => $images->whereNull('product_variant_id')->orderByDesc('is_primary')->orderBy('sort_order')])->withMin('variants', 'sale_price')->withMax('variants', 'sale_price');
+            $query->addSelect(['stock_quantity' => DB::table('stock_balances')->join('product_variants', 'product_variants.id', '=', 'stock_balances.variant_id')->selectRaw('COALESCE(SUM(stock_balances.quantity_on_hand), 0)')->whereColumn('product_variants.product_id', 'products.id')]);
             if (app(ProductsAccess::class)->referenceCost(auth()->user())) {
                 $query->withMin('variants', 'cost_price');
             }
@@ -58,12 +58,13 @@ class ProductsTable
             TextColumn::make('status')->label(__('Status'))->formatStateUsing(fn ($state): string => __(ucfirst($state->value)))->badge()->color(fn ($state): string => match ($state->value) {
                 'active' => 'success', 'draft' => 'warning', default => 'gray'
             }),
+            TextColumn::make('stock_quantity')->label(__('product_lifecycle.stock_label'))->formatStateUsing(fn ($state): string => QuantityFormatter::format((string) ($state ?? 0)))->sortable(),
             TextColumn::make('variants_count')->label(__('Variants'))->counts('variants')])->filters([TernaryFilter::make('is_active')->label(__('Active')),
                 SelectFilter::make('status')->label(__('Status'))->options(['draft' => __('Draft'), 'active' => __('Active'), 'archived' => __('Archived')]),
                 SelectFilter::make('brand')->label(__('Brand'))->relationship('brand', 'name')->searchable()->preload(),
                 SelectFilter::make('category')->label(__('Category'))->relationship('category', 'name')->searchable()->preload(),
                 Filter::make('missing_variants')->label(__('Missing variants'))->query(fn (Builder $query): Builder => $query->doesntHave('variants'))])->defaultSort('name')->recordAction(null)->recordActions(ActionMenu::forTable([
-                    ViewAction::make(), EditAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record))),
+                    ViewAction::make(), EditAction::make(), ...ProductLifecycleActions::productActions(),
                 ]))->headerActions([
                     ActionGroup::make([
                         Action::make('importExcel')->label(__('product_import.title'))->icon('heroicon-o-arrow-up-tray')
@@ -78,6 +79,7 @@ class ProductsTable
                             ->modalSubmitAction(false)->modalCancelActionLabel(__('Close')),
                     ])->label(__('Excel'))->icon('heroicon-o-table-cells')->button()->color('gray'),
                 ])->toolbarActions([
+                    ...ProductLifecycleActions::productBulkActions(),
                     BulkAction::make('exportSelected')->label(__('product_export.selected'))->icon('heroicon-o-arrow-down-tray')
                         ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.view'))
                         ->fetchSelectedRecords(false)

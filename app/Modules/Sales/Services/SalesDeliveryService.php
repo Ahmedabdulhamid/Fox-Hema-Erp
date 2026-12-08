@@ -23,7 +23,7 @@ use Illuminate\Validation\ValidationException;
 class SalesDeliveryService
 {
     public function __construct(private readonly SalesAccess $access, private readonly SalesFulfillmentService $fulfillment,
-        private readonly PurchaseOrderCalculator $calculator) {}
+        private readonly SalesReservationService $reservations, private readonly PurchaseOrderCalculator $calculator) {}
 
     public function create(User $actor, array $data, string $submissionId, ?PosContext $posContext = null): SalesDelivery
     {
@@ -162,10 +162,18 @@ class SalesDeliveryService
             return [];
         }
         $quantities = $this->fulfillment->quantities($order);
+        $reservations = $order->reservations()->orderBy('variant_id')->get()->keyBy('variant_id');
 
         return $order->items()->when($only !== null, fn ($q) => $q->whereIn('id', $only))->with(['variant.product', 'variant.size', 'variant.color'])->orderBy('id')->get()
-            ->filter(fn ($item): bool => $item->variant !== null && ! $item->variant->isUnallocated() && $item->variant->is_active
-                && $item->variant->product?->is_active && $item->variant->product->status->value === 'active')
+            ->filter(function ($item) use ($reservations): bool {
+                $variant = $item->variant;
+                $product = $variant?->product;
+                $isCurrentlySaleable = $variant?->is_active && $product?->is_active && $product->status->value === 'active';
+                $hasActiveReservation = $variant !== null
+                    && BigDecimal::of($reservations->get($variant->id)?->activeQuantity() ?? '0')->isPositive();
+
+                return $variant !== null && ! $variant->isUnallocated() && ($isCurrentlySaleable || $hasActiveReservation);
+            })
             ->mapWithKeys(fn ($item): array => [$item->id => $quantities[$item->id] + ['label' => $item->variant->displayName().' | '.$item->variant->sku.' | #'.$item->id]])->all();
     }
 
@@ -188,6 +196,7 @@ class SalesDeliveryService
         $orderItems = $order->items()->orderBy('id')->get()->keyBy('id');
         $variants = ProductVariant::whereKey($orderItems->pluck('variant_id'))->orderBy('id')->sharedLock()->get()->keyBy('id');
         $products = Product::whereKey($variants->pluck('product_id'))->orderBy('id')->sharedLock()->get()->keyBy('id');
+        $reservations = $this->reservations->verifyFulfillment($order)[0]->keyBy('variant_id');
         $lines = [];
         foreach ($data['items'] as $index => $line) {
             if (array_diff(array_keys($line), ['id', 'sales_order_item_id', 'quantity']) !== []) {
@@ -196,10 +205,14 @@ class SalesDeliveryService
             $item = $orderItems->get($line['sales_order_item_id']);
             $variant = $item === null ? null : $variants->get($item->variant_id);
             $variant?->setRelation('product', $products->get($variant->product_id));
-            if ($variant === null || $variant->isUnallocated() || ! $variant->is_active || ! $variant->product?->is_active || $variant->product->status->value !== 'active') {
-                $this->invalid('Choose an active saleable order item belonging to this order.');
-            }
             $quantity = $this->calculator->decimal($line['quantity'] ?? null, 'items.'.$index.'.quantity', 18, 4);
+            $isCurrentlySaleable = $variant?->is_active && $variant->product?->is_active && $variant->product->status->value === 'active';
+            $reservation = $variant === null ? null : $reservations->get($variant->id);
+            $reservationCoversQuantity = $reservation !== null
+                && BigDecimal::of($reservation->activeQuantity())->isGreaterThanOrEqualTo($quantity);
+            if ($variant === null || $variant->isUnallocated() || (! $isCurrentlySaleable && ! $reservationCoversQuantity)) {
+                $this->invalid('Choose an active saleable or reserved order item belonging to this order.');
+            }
             if (! BigDecimal::of($quantity)->isPositive() || BigDecimal::of($quantity)->isGreaterThan($quantities[$item->id]['remaining'])) {
                 throw ValidationException::withMessages(['items.'.$index.'.quantity' => __('Delivery quantity must be positive and cannot exceed the remaining order quantity.')]);
             }

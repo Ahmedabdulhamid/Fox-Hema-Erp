@@ -35,8 +35,9 @@ class PosOfflineSaleSyncService
             ->where('opened_by', $actor->id)
             ->first();
         abort_if($preSession === null, 403);
+        app(PosAccess::class)->authorize($actor, PosPermissions::CHECKOUT, (int) $preSession->location_id);
 
-        Validator::make($envelope, [
+        $rules = [
             'acknowledgement_only' => ['sometimes', 'boolean'],
             'client_occurred_at' => ['sometimes', 'date'],
             'client_transaction_id' => ['required', 'uuid', 'lowercase'],
@@ -61,6 +62,9 @@ class PosOfflineSaleSyncService
             'sale.tenders.*.amount' => ['required', 'numeric', 'gt:0'],
             'sale.tenders.*.external_reference' => ['nullable', 'string', 'max:191'],
             'sale.cash_received' => ['nullable', 'numeric', 'gte:0'],
+        ];
+        if (array_key_exists('quote', $envelope)) {
+            $rules += [
             'quote' => ['required', 'array:items,subtotal,discount_amount,tax_amount,total_amount'],
             'quote.items' => ['required', 'array', 'list', 'min:1', 'max:200'],
             'quote.items.*' => ['required', 'array:variant_id,quantity,discount_id,unit_price,subtotal,discount_amount,tax_amount,line_total'],
@@ -76,7 +80,9 @@ class PosOfflineSaleSyncService
             'quote.discount_amount' => ['required', 'numeric', 'gte:0'],
             'quote.tax_amount' => ['required', 'numeric', 'gte:0'],
             'quote.total_amount' => ['required', 'numeric', 'gte:0'],
-        ])->validate();
+            ];
+        }
+        Validator::make($envelope, $rules)->validate();
 
         $scope = $envelope['scope'];
         abort_unless((int) $scope['device_id'] === (int) $device->id
@@ -108,7 +114,7 @@ class PosOfflineSaleSyncService
             }
             abort_if($envelope['acknowledgement_only'] ?? false, 409, 'No verified terminal cancellation exists; the saved evidence must be reviewed.');
             $transaction = app(PosCheckoutService::class)->checkout(
-                $actor, (int) $session->id, $envelope['client_transaction_id'], $envelope['sale'], $envelope['quote'], $envelope['outbox_id'], $envelope['client_occurred_at'] ?? null,
+                $actor, (int) $session->id, $envelope['client_transaction_id'], $envelope['sale'], $envelope['quote'] ?? null, $envelope['outbox_id'], $envelope['client_occurred_at'] ?? null,
             );
             abort_unless((int) $transaction->pos_session_id === (int) $session->id, 403);
 

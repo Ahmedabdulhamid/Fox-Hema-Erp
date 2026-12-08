@@ -69,7 +69,7 @@ class SettlementActions
                     'amount' => app(SupplierFinancialBalances::class)->billForDisplay(auth()->user(), $bill)['outstanding'],
                     'operation_key' => (string) Str::uuid7(), 'allocation_key' => (string) Str::uuid7()])
                 ->schema(function (Schema $schema): Schema {
-                    $paymentForm = VendorPaymentResource::form($schema);
+                    $paymentForm = VendorPaymentResource::form($schema, allowArchivedSuppliers: true);
 
                     return $paymentForm->columns(['default' => 1, 'md' => 2])->components([
                         ...$paymentForm->getComponents(),

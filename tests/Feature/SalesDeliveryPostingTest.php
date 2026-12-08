@@ -26,6 +26,7 @@ use App\Modules\Products\Models\Category;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Products\Services\UnallocatedVariantService;
 use App\Modules\Purchasing\Models\PurchaseReceipt;
 use App\Modules\Purchasing\Models\Supplier;
@@ -173,6 +174,30 @@ class SalesDeliveryPostingTest extends TestCase
         return collect(['sales_orders', 'sales_deliveries', 'sales_delivery_items', 'sales_stock_reservations', 'sales_reservation_consumptions',
             'stock_balances', 'stock_movements', 'inventory_cost_entries', 'inventory_cost_states', 'fifo_layers', 'fifo_layer_consumptions'])
             ->mapWithKeys(fn ($table): array => [$table => DB::table($table)->orderBy('id')->get()->toJson()])->all();
+    }
+
+    public function test_preexisting_reserved_delivery_can_be_updated_and_posted_after_variant_archival(): void
+    {
+        $order = $this->order(['5']);
+        $orderItem = $order->items()->sole();
+        $delivery = $this->delivery($order, ['2']);
+
+        app(ProductLifecycleManager::class)->archiveVariant($this->actor, $this->variant);
+
+        $this->assertArrayHasKey($orderItem->id, $this->drafts->lineDetails($this->actor, $order->id));
+        $delivery = $this->drafts->update($this->actor, $delivery, [
+            'items' => $delivery->items()->get()->map(fn ($item): array => [
+                'id' => $item->id, 'sales_order_item_id' => $item->sales_order_item_id, 'quantity' => $item->quantity,
+            ])->all(),
+        ], $this->drafts->revision($delivery));
+
+        $posted = $this->postDelivery($delivery);
+
+        $this->assertSame('posted', $posted->status);
+        $this->assertFalse($this->variant->fresh()->is_active);
+        $this->assertSame('8.0000', $this->balance()->fresh()->quantity_on_hand);
+        $this->assertSame('3.0000', $this->balance()->fresh()->quantity_reserved);
+        $this->assertSame('5.0000', $this->balance()->fresh()->quantity_available);
     }
 
     private function reject(callable $operation, string $exception = ValidationException::class): void

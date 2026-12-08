@@ -3,10 +3,15 @@
 namespace App\Modules\Products\Filament\Resources\Products\Schemas;
 
 use App\Modules\InventoryCosting\Services\ProfitabilityCalculator;
+use App\Modules\Products\Filament\ProductMutation;
+use App\Modules\Products\Filament\Resources\Colors\Schemas\ColorForm;
+use App\Modules\Products\Filament\Resources\Sizes\Schemas\SizeForm;
 use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
+use App\Modules\Products\Services\ProductCatalogManager;
 use App\Modules\Products\Services\ProductsAccess;
+use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
@@ -20,8 +25,16 @@ class ProductVariantFields
     public static function make(bool $duringProductCreation = false, bool $batchVariantCreation = false): array
     {
         $access = app(ProductsAccess::class);
-        $size = Select::make('size_id')->label($batchVariantCreation ? __('Sizes') : __('Size'))->searchable()->preload();
-        $color = Select::make('color_id')->label(__('Color'))->searchable()->preload()->allowHtml()->getOptionLabelFromRecordUsing(fn (Color $record): string => view('components.inventory-color', ['color' => $record])->render());
+        $size = self::withInlineCreation(
+            Select::make('size_id')->label($batchVariantCreation ? __('Sizes') : __('Size'))->searchable()->preload(),
+            Size::class,
+            SizeForm::components(),
+        );
+        $color = self::withInlineCreation(
+            Select::make('color_id')->label(__('Color'))->searchable()->preload()->allowHtml()->getOptionLabelFromRecordUsing(fn (Color $record): string => view('components.inventory-color', ['color' => $record])->render()),
+            Color::class,
+            ColorForm::components(),
+        );
         if ($duringProductCreation || $batchVariantCreation) {
             $size->options(fn (): array => Size::where('is_active', true)->orderBy('sort_order')->pluck('name', 'id')->all());
             $color->options(fn (): array => Color::where('is_active', true)->orderBy('sort_order')->get(['id', 'name', 'hex_code'])->mapWithKeys(fn (Color $record): array => [$record->id => view('components.inventory-color', ['color' => $record])->render()])->all());
@@ -48,7 +61,8 @@ class ProductVariantFields
             ->view('components.variant-selling-price', fn ($livewire, Get $get): array => ['unified' => $fixed($livewire, $get), 'sharedPrice' => $shared($livewire, $get)])
             ->disabled(fn ($livewire, Get $get): bool => ! $access->allows(auth()->user(), 'products.update_prices') || $fixed($livewire, $get))
             ->dehydrated(fn ($livewire, Get $get): bool => $access->allows(auth()->user(), 'products.update_prices') && ! $fixed($livewire, $get));
-        $fields[] = Toggle::make('is_active')->label(__('Active'))->default(true);
+        $fields[] = Toggle::make('is_active')->label(__('Active'))->default(true)
+            ->disabled(fn (?ProductVariant $record): bool => $record?->exists ?? false);
         if ($access->referenceCost(auth()->user())) {
             $fields[] = TextInput::make('cost_price')->label(__('Reference cost (not accounting valuation)'))->numeric()->minValue(0)->step('0.0001')->live(onBlur: true)->disabled(! $access->allows(auth()->user(), 'products.update_reference_cost'))->dehydrated($access->allows(auth()->user(), 'products.update_reference_cost'));
             $fields[] = View::make('components.profitability-summary')->columnSpanFull()
@@ -58,5 +72,22 @@ class ProductVariantFields
         }
 
         return $fields;
+    }
+
+    private static function withInlineCreation(Select $select, string $model, array $schema): Select
+    {
+        return $select
+            ->createOptionForm($schema)
+            ->createOptionAction(fn (Action $action): Action => $action->authorize(
+                fn (): bool => auth()->user()?->can('create', $model) ?? false,
+            ))
+            ->createOptionUsing(function (array $data) use ($model): int {
+                $record = ProductMutation::run(
+                    fn () => app(ProductCatalogManager::class)->save(auth()->user(), $model, $data),
+                    'data',
+                );
+
+                return $record->getKey();
+            });
     }
 }

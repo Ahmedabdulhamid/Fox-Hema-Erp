@@ -3,12 +3,12 @@
 namespace App\Modules\Products\Filament\Resources\Products\Pages;
 
 use App\Filament\ActionMenu;
+use App\Modules\Products\Filament\ProductLifecycleActions;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Filament\Resources\Products\ProductResource;
 use App\Modules\Products\Filament\Resources\Products\RelationManagers\VariantsRelationManager;
 use App\Modules\Products\Services\ProductAssignmentManager;
 use App\Modules\Products\Services\ProductCatalogManager;
-use Filament\Actions\DeleteAction;
 use Filament\Actions\ViewAction;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Database\Eloquent\Model;
@@ -57,6 +57,6 @@ class EditProduct extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [ActionMenu::forHeader([...$this->assignmentActions(), ViewAction::make(), DeleteAction::make()->using(fn (Model $record): bool => ProductMutation::run(fn () => app(ProductCatalogManager::class)->delete(auth()->user(), $record)))])];
+        return [ActionMenu::forHeader([...$this->assignmentActions(), ViewAction::make(), ...ProductLifecycleActions::productActions()])];
     }
 }

@@ -25,6 +25,7 @@ use App\Modules\Products\Services\SellingPriceResolver;
 use App\Modules\Sales\Services\SalesOrderService;
 use DOMDocument;
 use DOMXPath;
+use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Filament\Schemas\Components\Tabs\Tab;
 use Illuminate\Support\Str;
@@ -209,6 +210,31 @@ class ProductPricingUxTest extends TestCase
             && $variant->sale_price === '49.1234'
             && filled($variant->sku)
             && filled($variant->barcode)));
+    }
+
+    public function test_variant_form_creates_and_selects_inline_color_and_size_without_losing_unsaved_data(): void
+    {
+        $product = Product::factory()->create(['has_fixed_selling_price' => false]);
+
+        foreach ([
+            'color_id' => [Color::class, ['name' => 'Inline Navy', 'sort_order' => 4, 'hex_code' => '#123456', 'is_active' => true]],
+            'size_id' => [Size::class, ['name' => 'Inline XL', 'sort_order' => 5, 'is_active' => true]],
+        ] as $field => [$model, $data]) {
+            $manager = $this->relation($product)
+                ->mountTableAction('create')
+                ->setTableActionData(['sale_price' => '27.4321', 'is_active' => true]);
+
+            $manager
+                ->callAction(TestAction::make('createOption')->schemaComponent($field), data: $data)
+                ->assertHasNoFormErrors();
+
+            $record = $model::query()->where('name', $data['name'])->sole();
+            $manager->assertTableActionDataSet([
+                $field => $field === 'size_id' ? [$record->getKey()] : $record->getKey(),
+                'sale_price' => '27.4321',
+                'is_active' => true,
+            ]);
+        }
     }
 
     public function test_individual_variant_forms_and_inline_editing_accept_four_decimal_prices(): void

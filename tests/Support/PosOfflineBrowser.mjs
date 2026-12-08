@@ -1023,10 +1023,11 @@ test('offline sale is stored across shell reload and synchronized once on reconn
     }
 });
 
-test('offline identity changes deny stale scopes without deleting the owners pending records', { timeout: 90000 }, async () => {
-    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+test('a missing stale outbox is replaced automatically when no unresolved local evidence exists', { timeout: 90000 }, async () => {
+    const scope = { branch_id: 2, device_id: 1, session_id: 1, cashier_id: 1 };
     const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
-    let serverForgotOutbox = false;
+    const outboxRequests = [];
+    let staleOutboxId;
     const server = createServer((request, response) => {
         if (request.url === '/pos-offline.js') {
             response.writeHead(200, { 'Content-Type': 'text/javascript' }); response.end(source);
@@ -1036,13 +1037,85 @@ test('offline identity changes deny stale scopes without deleting the owners pen
             let body = '';
             request.on('data', (chunk) => { body += chunk; });
             request.on('end', () => {
-                if (serverForgotOutbox && JSON.parse(body).action === 'verify') {
+                const envelope = JSON.parse(body);
+                outboxRequests.push({ action: envelope.action, outbox_id: envelope.outbox_id });
+                if (envelope.action === 'verify' && envelope.outbox_id === staleOutboxId) {
                     response.writeHead(409, { 'Content-Type': 'application/json' });
                     response.end(JSON.stringify({ message: 'Registered outbox absent from this server generation' }));
                     return;
                 }
                 response.writeHead(200, { 'Content-Type': 'application/json' });
-                response.end(JSON.stringify({ outbox_id: JSON.parse(body).outbox_id, status: outboxStatus(JSON.parse(body).action) }));
+                response.end(JSON.stringify({ outbox_id: envelope.outbox_id, status: outboxStatus(envelope.action) }));
+            });
+        } else {
+            response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(terminalPage(scope, false));
+        }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-empty-stale-outbox-'));
+    let browser;
+    try {
+        browser = await launchBrowser(profile);
+        const terminalUrl = `http://127.0.0.1:${server.address().port}/terminal`;
+        await browser.navigate(terminalUrl);
+        await browser.wait('globalThis.testReady === true', 'initial catalog');
+        staleOutboxId = outboxRequests[0].outbox_id;
+        await browser.evaluate(`new Promise((resolve) => {
+            const r = indexedDB.open('fox-hema-pos'); r.onsuccess = () => {
+                const tx = r.result.transaction('offline_catalog_v1', 'readwrite');
+                const store = tx.objectStore('offline_catalog_v1'); const q = store.getAll();
+                q.onsuccess = () => store.put({ ...q.result[0], captured_at: '2026-11-22T00:00:00.000Z',
+                    offline_outbox: { ...q.result[0].offline_outbox, verified_at: '2026-11-22T00:00:00.000Z' } });
+                tx.oncomplete = () => { r.result.close(); resolve(); };
+            };
+        })`);
+        await browser.navigate(terminalUrl);
+        await browser.wait('globalThis.testReady === true', 'recovered catalog initialized');
+        await browser.wait(`document.querySelector('[data-local-status]').textContent.includes('Offline access was refreshed safely')`, 'safe stale outbox recovery');
+        const recovered = await browser.evaluate(`new Promise((resolve) => {
+            const r = indexedDB.open('fox-hema-pos'); r.onsuccess = () => {
+                const tx = r.result.transaction(['offline_catalog_v1', 'offline_sales_v1', 'offline_returns_v1'], 'readonly');
+                const catalog = tx.objectStore('offline_catalog_v1').getAll();
+                const sales = tx.objectStore('offline_sales_v1').count(); const returns = tx.objectStore('offline_returns_v1').count();
+                tx.oncomplete = () => { resolve({ catalog: catalog.result[0], sales: sales.result, returns: returns.result }); r.result.close(); };
+            };
+        })`);
+        assert.deepEqual(outboxRequests.map(({ action }) => action), ['register', 'verify', 'register']);
+        assert.notEqual(recovered.catalog.offline_outbox.id, staleOutboxId);
+        assert.equal(recovered.catalog.offline_outbox.registered, true);
+        assert.ok(recovered.catalog.offline_outbox.recovered_at);
+        assert.deepEqual([recovered.sales, recovered.returns], [0, 0]);
+        assert.ok(await browser.evaluate(`document.querySelector('[data-pos-terminal]').textContent.includes('Test shirt')`));
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await removeBrowserProfile(profile);
+    }
+});
+
+test('offline identity changes deny stale scopes without deleting the owners pending records', { timeout: 90000 }, async () => {
+    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    let serverForgotOutbox = false;
+    const outboxActions = [];
+    const server = createServer((request, response) => {
+        if (request.url === '/pos-offline.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' }); response.end(source);
+        } else if (request.url?.startsWith('/images/')) {
+            response.writeHead(200, { 'Content-Type': 'image/png' }); response.end(pixelImage);
+        } else if (request.method === 'POST') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                outboxActions.push(envelope.action);
+                if (serverForgotOutbox && envelope.action === 'verify') {
+                    response.writeHead(409, { 'Content-Type': 'application/json' });
+                    response.end(JSON.stringify({ message: 'Registered outbox absent from this server generation' }));
+                    return;
+                }
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ outbox_id: envelope.outbox_id, status: outboxStatus(envelope.action) }));
             });
         } else {
             response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(terminalPage(scope, false));
@@ -1095,13 +1168,23 @@ test('offline identity changes deny stale scopes without deleting the owners pen
         await browser.navigate(`http://127.0.0.1:${server.address().port}/terminal`);
         await browser.wait('globalThis.testReady === true', 'missing server outbox fails closed');
         assert.equal(await browser.evaluate(`document.querySelector('[data-pos-terminal]').textContent.includes('Test shirt')`), false);
-        assert.ok(await browser.evaluate(`document.querySelector('[data-pos-terminal]').textContent.includes('no verified membership')`));
+        assert.ok(await browser.evaluate(`document.querySelector('[data-pos-terminal]').textContent.includes('need review in Synchronization')`));
+        assert.deepEqual(outboxActions, ['register', 'verify']);
         assert.equal(await browser.evaluate(`new Promise((resolve) => {
             const r = indexedDB.open('fox-hema-pos'); r.onsuccess = () => {
                 const q = r.result.transaction('offline_sales_v1', 'readonly').objectStore('offline_sales_v1').getAll();
                 q.onsuccess = () => { resolve(q.result.length === 1 && q.result[0].status === 'queued'); r.result.close(); };
             };
         })`), true, 'Database replacement must preserve historical transactions without adopting them');
+        assert.equal(await browser.evaluate(`new Promise((resolve) => {
+            const r = indexedDB.open('fox-hema-pos'); r.onsuccess = () => {
+                const q = r.result.transaction('offline_catalog_v1', 'readonly').objectStore('offline_catalog_v1').getAll();
+                q.onsuccess = () => resolve(q.result[0].offline_outbox.recovery_blocked === true);
+            };
+        })`), true, 'The stale outbox must stay attached to unresolved evidence');
+        await browser.evaluate(`document.querySelector('[data-local-refresh]').click()`);
+        await browser.wait(`document.querySelector('[data-local-status]').textContent.includes('need review in Synchronization')`, 'local recovery remains blocked');
+        assert.deepEqual(outboxActions, ['register', 'verify'], 'Blocked recovery must not repeat failed verification requests');
     } finally {
         if (browser) await browser.close();
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

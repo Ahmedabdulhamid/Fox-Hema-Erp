@@ -11,7 +11,14 @@ use Ramsey\Uuid\Uuid;
 
 final readonly class PosContext
 {
-    private function __construct(public int $transactionId, public int $sessionId, public int $deviceId, public int $locationId, public int $cashierId, public string $clientTransactionId) {}
+    private function __construct(
+        public int $transactionId,
+        public int $sessionId,
+        public int $deviceId,
+        public int $locationId,
+        public int $cashierId,
+        public string $clientTransactionId,
+    ) {}
 
     public static function fromTransaction(User $actor, PosTransaction $transaction): self
     {
@@ -23,7 +30,14 @@ final readonly class PosContext
         self::requireTransaction();
         ModuleRegistryLock::acquire();
         $transaction = PosTransaction::whereKey($transaction->getKey())->lockForUpdate()->firstOrFail();
-        $context = new self((int) $transaction->id, (int) $transaction->pos_session_id, (int) $transaction->pos_device_id, (int) $transaction->location_id, (int) $transaction->cashier_id, $transaction->client_transaction_id);
+        $context = new self(
+            (int) $transaction->id,
+            (int) $transaction->pos_session_id,
+            (int) $transaction->pos_device_id,
+            (int) $transaction->location_id,
+            (int) $transaction->cashier_id,
+            $transaction->client_transaction_id,
+        );
         $context->validate($actor, $historical);
 
         return $context;

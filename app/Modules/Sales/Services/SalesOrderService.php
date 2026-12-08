@@ -107,11 +107,12 @@ class SalesOrderService
             if (! hash_equals($this->revision($order), $revision)) {
                 $this->invalid('revision', 'This sales order changed. Reload before continuing.');
             }
-            [$header, $lines] = $this->prepare($actor, $data);
+            $existing = $order->items()->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $allowedArchivedLines = $existing->mapWithKeys(fn (SalesOrderItem $item): array => [(int) $item->id => (int) $item->variant_id])->all();
+            [$header, $lines] = $this->prepare($actor, $data, allowedArchivedLines: $allowedArchivedLines);
             if ($header['location_id'] !== (int) $order->location_id) {
                 $this->invalid('location_id', 'The branch of an existing sales order cannot be changed.');
             }
-            $existing = $order->items()->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             $kept = [];
             foreach ($lines as $index => $line) {
                 $id = $data['items'][$index]['id'] ?? null;
@@ -151,7 +152,8 @@ class SalesOrderService
             'discount_id' => $item->commercial_snapshot['discount']['id'] ?? null,
             'order_discount_amount' => $item->commercial_snapshot['order_discount_amount'] ?? '0.0000']
             + Arr::only($item->toArray(), ['id', 'variant_id', 'description', 'quantity', 'unit_price', 'discount_amount', 'tax_amount', 'notes']))->all();
-        [, $lines] = $this->prepare($actor, $data, $posContext);
+        $allowedArchivedLines = $items->mapWithKeys(fn (SalesOrderItem $item): array => [(int) $item->id => (int) $item->variant_id])->all();
+        [, $lines] = $this->prepare($actor, $data, $posContext, $allowedArchivedLines);
         foreach (array_values($lines) as $index => $line) {
             if (SalesPricingSnapshot::normalize($items[$index]->commercial_snapshot) !== SalesPricingSnapshot::normalize($line['commercial_snapshot'])) {
                 $this->invalid('record', 'Configured pricing changed or evidence is missing. Save the draft before confirmation.');
@@ -196,7 +198,7 @@ class SalesOrderService
         $this->access->authorize($actor, $permission, $locationId);
     }
 
-    private function prepare(User $actor, array $data, ?PosContext $posContext = null): array
+    private function prepare(User $actor, array $data, ?PosContext $posContext = null, array $allowedArchivedLines = []): array
     {
         foreach (['status', 'fulfillment_status', 'order_number', 'created_by', 'confirmed_by', 'confirmed_at',
             'uuid', 'channel', 'external_order_id', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount',
@@ -235,11 +237,17 @@ class SalesOrderService
         foreach ($data['items'] as $index => $line) {
             $variant = $variants->get($line['variant_id']);
             $product = $variant === null ? null : $products->get($variant->product_id);
-            if ($variant === null || $variant->isUnallocated() || ! $variant->is_active || $product === null
-                || ! $product->is_active || $product->status->value !== 'active' || (int) $line['product_id'] !== (int) $product->id) {
+            if ($variant !== null && $product !== null) {
+                $variant->setRelation('product', $product);
+            }
+            $matchesExistingLine = isset($allowedArchivedLines[(int) ($line['id'] ?? 0)])
+                && $allowedArchivedLines[(int) $line['id']] === (int) $line['variant_id'];
+            $isCurrentlySaleable = $variant?->is_active && $product?->is_active && $product?->status->value === 'active';
+            if ($variant === null || $variant->isUnallocated()
+                || (! $isCurrentlySaleable && ! $matchesExistingLine)
+                || $product === null || (int) $line['product_id'] !== (int) $product->id) {
                 $this->invalid('items.'.$index.'.variant_id', 'Choose an active saleable variant belonging to the selected product.');
             }
-            $variant->setRelation('product', $product);
             if (! array_key_exists('unit_price', $line)) {
                 $line['unit_price'] = app(SellingPriceResolver::class)->resolve($variant);
             }

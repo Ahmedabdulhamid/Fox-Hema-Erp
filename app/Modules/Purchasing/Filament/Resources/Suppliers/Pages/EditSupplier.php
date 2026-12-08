@@ -5,7 +5,7 @@ namespace App\Modules\Purchasing\Filament\Resources\Suppliers\Pages;
 use App\Filament\ActionMenu;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Purchasing\Filament\Resources\Suppliers\SupplierResource;
-use App\Modules\Purchasing\Filament\Resources\Suppliers\Tables\SuppliersTable;
+use App\Modules\Purchasing\Filament\SupplierLifecycleActions;
 use App\Modules\Purchasing\Services\SupplierService;
 use Filament\Actions\ViewAction;
 use Filament\Resources\Pages\EditRecord;
@@ -24,7 +24,7 @@ class EditSupplier extends EditRecord
     {
         return [ActionMenu::forHeader([
             ViewAction::make(),
-            ...SuppliersTable::statusActions(),
+            ...SupplierLifecycleActions::rowActions(),
         ])];
     }
 }

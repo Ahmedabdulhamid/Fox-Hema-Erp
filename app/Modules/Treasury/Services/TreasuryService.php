@@ -688,6 +688,10 @@ class TreasuryService
                 continue;
             }
 
+            if (in_array($operation->type, ['cash_deposit', 'cash_withdrawal'], true)) {
+                $this->invalid('account', __('pos.validation.drawer_requires_shift_workflow'));
+            }
+
             if (! in_array($operation->type, [
                 'cash_deposit', 'cash_withdrawal', 'payment_receipt', 'payment_disbursement', 'transfer', 'reversal',
             ], true)) {

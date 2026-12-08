@@ -31,11 +31,16 @@ class PurchaseOrderService
             ModuleRegistryLock::acquire();
             $this->authorize($actor, PurchasingPermissions::ORDERS_CREATE);
             $this->rejectProtectedFields($data);
-            [$header, $lines] = $this->prepare($actor, $data);
             $existing = PurchaseOrder::where('uuid', $submissionId)->lockForUpdate()->first();
+            $allowedArchivedLines = [];
             if ($existing !== null) {
                 $this->authorize($actor, PurchasingPermissions::ORDERS_CREATE, $existing);
                 abort_unless((int) $existing->created_by === (int) $actor->id, 403);
+                $allowedArchivedLines = $existing->items()->orderBy('id')->get()
+                    ->mapWithKeys(fn (PurchaseOrderItem $item, int $index): array => ['index:'.$index => (int) $item->variant_id])->all();
+            }
+            [$header, $lines] = $this->prepare($actor, $data, $allowedArchivedLines, $existing === null ? null : (int) $existing->supplier_id);
+            if ($existing !== null) {
                 $fields = array_keys(reset($lines) ?: []);
                 $existingLines = $existing->items()->orderBy('id')->get()->map(function (PurchaseOrderItem $item) use ($fields): array {
                     $line = [];
@@ -85,8 +90,9 @@ class PurchaseOrderService
                 $this->invalid('status', 'Only draft and RFQ orders can be edited.');
             }
             $this->rejectProtectedFields($data);
-            [$header, $lines] = $this->prepare($actor, $data);
             $existing = $order->items()->lockForUpdate()->get()->keyBy('id');
+            $allowedArchivedLines = $existing->mapWithKeys(fn (PurchaseOrderItem $item): array => [(int) $item->id => (int) $item->variant_id])->all();
+            [$header, $lines] = $this->prepare($actor, $data, $allowedArchivedLines, (int) $order->supplier_id);
             $kept = [];
             foreach ($lines as $index => $line) {
                 $id = $data['items'][$index]['id'] ?? null;
@@ -164,7 +170,7 @@ class PurchaseOrderService
         $this->access->authorize($actor, $permission, $order === null ? null : (int) $order->location_id);
     }
 
-    private function prepare(User $actor, array $data): array
+    private function prepare(User $actor, array $data, array $allowedArchivedLines = [], ?int $existingSupplierId = null): array
     {
         $validated = Validator::make($data, [
             'supplier_id' => ['required', 'integer'], 'location_id' => ['required', 'integer'],
@@ -180,11 +186,18 @@ class PurchaseOrderService
         if (! $this->access->locations($actor)->whereKey($validated['location_id'])->lockForUpdate()->first()) {
             $this->invalid('location_id', 'Choose an authorized active location.');
         }
-        if (! Supplier::whereKey($validated['supplier_id'])->where('is_active', true)->lockForUpdate()->first()) {
-            $this->invalid('supplier_id', 'Choose an active supplier.');
+        $supplierQuery = Supplier::whereKey($validated['supplier_id']);
+        if ($existingSupplierId !== (int) $validated['supplier_id']) {
+            $supplierQuery->where('is_active', true);
+        }
+        if (! $supplierQuery->lockForUpdate()->first()) {
+            $this->invalid('supplier_id', __('supplier_lifecycle.new_purchase_order_requires_active'));
         }
         foreach ($data['items'] as $index => &$line) {
-            if (array_key_exists('product_id', $line) || array_key_exists('receiving_mode', $line)) {
+            $existingVariantId = $allowedArchivedLines[(int) ($line['id'] ?? 0)] ?? $allowedArchivedLines['index:'.$index] ?? null;
+            if ($existingVariantId !== null && (int) ($line['variant_id'] ?? 0) === $existingVariantId) {
+                $line['variant_id'] = $existingVariantId;
+            } elseif (array_key_exists('product_id', $line) || array_key_exists('receiving_mode', $line)) {
                 $line['variant_id'] = app(PurchaseOrderProductSelection::class)->resolve($actor, $line, 'items.'.$index.'.');
             } elseif (empty($line['variant_id'])) {
                 $this->invalid('items.'.$index.'.variant_id', 'Choose an active variant of an active product.');
@@ -192,16 +205,22 @@ class PurchaseOrderService
         }
         unset($line);
         $variantIds = array_column($data['items'], 'variant_id');
-        $variants = $this->variants($actor)->whereKey($variantIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $variants = $this->variants($actor, false)->whereKey($variantIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $productIds = $variants->pluck('product_id')->unique()->sort()->values();
         $products = Product::whereKey($productIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $lines = [];
         foreach ($data['items'] as $index => $line) {
             $variant = $variants->get($line['variant_id']);
-            if ($variant === null || ! $products->get($variant->product_id)?->is_active || $products->get($variant->product_id)?->status->value !== 'active') {
+            $product = $variant === null ? null : $products->get($variant->product_id);
+            $variantIsCurrentlyAvailable = $variant?->is_active && $product?->is_active && $product?->status->value === 'active';
+            $matchesExistingLine = ($allowedArchivedLines[(int) ($line['id'] ?? 0)] ?? $allowedArchivedLines['index:'.$index] ?? null) === (int) ($line['variant_id'] ?? 0);
+            if ($variant === null || (! $variantIsCurrentlyAvailable && ! $matchesExistingLine)) {
                 $this->invalid('items.'.$index.'.variant_id', 'Choose an active variant of an active product.');
             }
-            $variant->setRelation('product', $products->get($variant->product_id));
+            if (isset($line['product_id']) && (int) $line['product_id'] !== (int) $product->id) {
+                $this->invalid('items.'.$index.'.product_id', 'The selected variant does not belong to this product.');
+            }
+            $variant->setRelation('product', $product);
             $lines[$index] = ['variant_id' => (int) $line['variant_id'], 'notes' => $line['notes'] ?? null]
                 + app(PurchaseLinePricing::class)->line($variant, $line, 'items.'.$index.'.', (int) $validated['supplier_id']);
         }
@@ -245,8 +264,9 @@ class PurchaseOrderService
                 $data = Arr::only($order->toArray(), ['supplier_id', 'location_id', 'notes']);
                 $data['order_date'] = $order->order_date?->format('Y-m-d');
                 $data['expected_date'] = $order->expected_date?->format('Y-m-d');
-                $data['items'] = $items->map(fn ($item): array => ['discount_id' => $item->commercial_snapshot['discount']['id'] ?? null, 'tax_ids' => array_column($item->commercial_snapshot['taxes'] ?? [], 'id')] + Arr::only($item->toArray(), ['variant_id', 'quantity', 'unit_price', 'discount_amount', 'tax_amount', 'notes']))->all();
-                [, $lines] = $this->prepare($actor, $data);
+                $data['items'] = $items->map(fn ($item): array => ['id' => (int) $item->id, 'discount_id' => $item->commercial_snapshot['discount']['id'] ?? null, 'tax_ids' => array_column($item->commercial_snapshot['taxes'] ?? [], 'id')] + Arr::only($item->toArray(), ['variant_id', 'quantity', 'unit_price', 'discount_amount', 'tax_amount', 'notes']))->all();
+                $allowedArchivedLines = $items->mapWithKeys(fn (PurchaseOrderItem $item): array => [(int) $item->id => (int) $item->variant_id])->all();
+                [, $lines] = $this->prepare($actor, $data, $allowedArchivedLines, (int) $order->supplier_id);
                 foreach (array_values($lines) as $index => $line) {
                     app(PurchaseLinePricing::class)->assertPostable($line, 'items.'.$index.'.');
                     if ($this->normalizeSnapshot($items[$index]->commercial_snapshot) !== $this->normalizeSnapshot($line['commercial_snapshot'])) {

@@ -27,6 +27,7 @@ use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\Products\Models\Category;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
 use App\Modules\Purchasing\Services\PurchaseOrderService;
@@ -75,6 +76,22 @@ class SalesReturnPostingTest extends TestCase
         $before = $this->returnSnapshot();
         $this->reject(fn () => $this->postReturn($second));
         $this->assertSame($before, $this->returnSnapshot());
+    }
+
+    public function test_valid_historical_return_can_be_approved_and_posted_after_variant_archival(): void
+    {
+        $delivery = $this->postDelivery($this->delivery($this->order()));
+        $quantityBeforeArchive = $this->balance()->quantity_on_hand;
+
+        app(ProductLifecycleManager::class)->archiveVariant($this->actor, $this->variant);
+
+        $this->assertSame($quantityBeforeArchive, $this->balance()->fresh()->quantity_on_hand);
+        $return = $this->postReturn($this->approvedReturn($delivery, '2'));
+
+        $this->assertSame('posted', $return->status);
+        $this->assertSame('2.0000', $this->balance()->fresh()->quantity_on_hand);
+        $this->assertFalse($this->variant->fresh()->is_active);
+        $this->assertSame('reversal', $return->costAllocations()->sole()->stockMovement->inventoryCostEntry->entry_type);
     }
 
     public function test_tampered_posted_invoice_allocations_cannot_reopen_invoice_capacity(): void

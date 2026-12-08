@@ -34,19 +34,29 @@ class SupplierPolicy
         return $this->viewAny($user) && app(PurchasingAccess::class)->allows($user, PurchasingPermissions::DEACTIVATE);
     }
 
+    public function archive(User $user, Supplier $supplier): bool
+    {
+        return $this->deactivate($user, $supplier);
+    }
+
     public function activate(User $user, Supplier $supplier): bool
+    {
+        return $this->deactivate($user, $supplier);
+    }
+
+    public function reactivate(User $user, Supplier $supplier): bool
     {
         return $this->deactivate($user, $supplier);
     }
 
     public function delete(User $user, Supplier $supplier): bool
     {
-        return false;
+        return $this->viewAny($user) && app(PurchasingAccess::class)->allows($user, PurchasingPermissions::DELETE);
     }
 
     public function deleteAny(User $user): bool
     {
-        return false;
+        return $this->viewAny($user) && app(PurchasingAccess::class)->allows($user, PurchasingPermissions::DELETE);
     }
 
     public function forceDelete(User $user, Supplier $supplier): bool

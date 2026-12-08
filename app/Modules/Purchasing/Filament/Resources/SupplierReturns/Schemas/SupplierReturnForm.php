@@ -43,7 +43,9 @@ class SupplierReturnForm
             Section::make(__('supplier_returns.details'))->columns(['default' => 1, 'md' => 3])->schema([
                 Hidden::make('idempotency_key')->default(fn (): string => (string) Str::uuid7()),
                 Select::make('supplier_id')->label(__('Supplier'))->required()->searchable()->preload()->live()
-                    ->options(fn (): array => Supplier::where('is_active', true)->orderBy('name')->pluck('name', 'id')->all())
+                    ->options(fn (): array => Supplier::query()->where(function ($query): void {
+                        $query->where('is_active', true)->orWhereHas('purchaseOrders.receipts', fn ($receipts) => $receipts->where('status', 'posted'));
+                    })->orderBy('name')->pluck('name', 'id')->all())
                     ->afterStateUpdated(function (Set $set): void {
                         $set('product_ids', []);
                         $set('items', []);

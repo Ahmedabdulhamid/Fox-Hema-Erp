@@ -3,6 +3,7 @@
 namespace App\Modules\Products\Filament\Resources\Products\Schemas;
 
 use App\Filament\ReadModelCache;
+use App\Modules\Products\Enums\ProductStatus;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Category;
 use App\Modules\Products\Models\Product;
@@ -36,7 +37,10 @@ class ProductForm
                             TextInput::make('name')->label(__('Product name'))->required()->maxLength(255)->columnSpanFull(),
                             Select::make('brand_id')->label(__('Brand'))->relationship('brand', 'name')->searchable()->preload()->options(fn (): array => app(ReadModelCache::class)->options('catalog', Brand::query()->orderBy('name')->limit(50))),
                             Select::make('category_id')->label(__('Product category'))->relationship('category', 'name')->searchable()->preload()->live()->options(fn (): array => app(ReadModelCache::class)->options('catalog', Category::query()->orderBy('name')->limit(50))),
-                            Select::make('status')->label(__('Status'))->options(['draft' => __('Draft'), 'active' => __('Active'), 'archived' => __('Archived')])->default('draft')->required()->live(),
+                            Select::make('status')->label(__('Status'))->options(['draft' => __('Draft'), 'active' => __('Active'), 'archived' => __('Archived')])
+                                ->disableOptionWhen(fn (string $value): bool => $value === 'archived')
+                                ->disabled(fn (?Product $record): bool => $record?->status === ProductStatus::Archived)
+                                ->default('draft')->required()->live(),
                         ]),
                         Section::make(__('Product preview'))->icon('heroicon-o-eye')->columnSpan(['default' => 1, 'lg' => 1])->schema([
                             ImageEntry::make('preview_image')->hiddenLabel()->disk('public')->height(200)

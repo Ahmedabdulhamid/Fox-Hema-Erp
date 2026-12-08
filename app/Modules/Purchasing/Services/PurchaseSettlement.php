@@ -18,7 +18,8 @@ class PurchaseSettlement
     {
         return DB::transaction(function () use ($actor, $data, $operationKey, $allocations): VendorPayment {
             $this->payments->lockRegistry();
-            $payment = $this->payments->post($actor, $this->payments->createDraft($actor, $data, $operationKey));
+            $draft = $this->payments->createSettlementDraft($actor, $data, $operationKey, $allocations);
+            $payment = $this->payments->post($actor, $draft);
             $this->allocations->allocateMany($actor, $payment, $allocations);
 
             return $payment;

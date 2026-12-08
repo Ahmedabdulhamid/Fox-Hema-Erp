@@ -181,19 +181,19 @@ class PosCashRefundTest extends TestCase
 
     #[TestWith(['ar'])]
     #[TestWith(['en'])]
-    public function test_terminal_exposes_and_runs_the_online_cash_refund_action(string $locale): void
+    public function test_terminal_exposes_pending_cash_refunds_in_the_more_menu_only(string $locale): void
     {
         app()->setLocale($locale);
         [$credit, $payment] = $this->creditedSale();
         $terminal = Livewire::test(PosTerminal::class)->assertActionVisible('posCashRefund');
         $html = $terminal->html();
         preg_match('/<nav class="fox-pos-navigation"[\s\S]*?<\/nav>/', $html, $navigation);
+        preg_match('/<dialog id="pos-mobile-more"[\s\S]*?<\/dialog>/', $html, $moreMenu);
         preg_match('/<header class="fox-pos-toolbar"[\s\S]*?<\/header>/', $html, $header);
-        $this->assertStringContainsString(__('pos.cash_refund.action'), $navigation[0]);
+        $this->assertStringNotContainsString(__('pos.cash_refund.action'), $navigation[0]);
+        $this->assertStringContainsString(__('pos.cash_refund.action'), $moreMenu[0]);
         $this->assertStringNotContainsString(__('pos.cash_refund.action'), $header[0]);
-        $this->assertLessThan(strpos($navigation[0], __('pos.cash_refund.action')), strpos($navigation[0], 'data-pos-nav="returns"'));
-        $this->assertLessThan(strpos($navigation[0], 'data-pos-nav="history"'), strpos($navigation[0], __('pos.cash_refund.action')));
-        $this->assertStringContainsString('data-pos-online-only', $navigation[0]);
+        $this->assertStringContainsString('data-pos-online-only', $moreMenu[0]);
         $this->assertStringContainsString('dir="'.($locale === 'ar' ? 'rtl' : 'ltr').'"', $html);
         $terminal
             ->callAction('posCashRefund', data: [
@@ -201,6 +201,7 @@ class PosCashRefundTest extends TestCase
                 'amount' => '100', 'reason' => 'Confirmed cash refund',
             ])->assertHasNoActionErrors();
         $this->assertSame(1, PaymentRefund::where('payment_id', $payment->id)->where('status', 'posted')->count());
+        $terminal->assertActionVisible('posCashRefund');
     }
 
     public function test_close_shift_form_submits_after_cash_refund(): void

@@ -33,6 +33,8 @@ const labels = {
     refresh: 'Refresh catalog',
     outboxPending: 'The saved offline sales limit has been reached. Reconnect to synchronize; saved sales are preserved.',
     outboxMembership: 'This saved transaction has no verified membership in this outbox. Reconnect for review; its evidence is preserved.',
+    outboxRecovered: 'Offline access was refreshed safely. The catalog is ready.',
+    outboxRecoveryRequired: 'Saved offline transactions need review in Synchronization. Nothing was deleted.',
     cancelled: 'Local test sale cancelled; original evidence preserved.',
     archived: 'Historical orphan archived; no current posting. Original acknowledgement preserved.',
     search: 'Search products',
@@ -1612,6 +1614,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             || body?.status !== (action === 'verify' ? 'verified' : 'registered')) {
             const error = new Error(syncFailureMessage(response, body));
             error.outboxAuthorizationFailed = action === 'verify' && (response.redirected || [401, 403, 404, 409].includes(response.status));
+            error.missingOutbox = action === 'verify' && !response.redirected && response.status === 409;
             throw error;
         }
         return body;
@@ -1624,11 +1627,56 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         return sales.some((sale) => sale.status === 'queued'
             || (sale.status === 'completed' && !sale.outbox_id && sale.acknowledgement_outbox_id));
     };
+    const hasUnresolvedOutboxEvidence = async (outboxId) => {
+        const database = await scopedDatabase(key, false);
+        const [sales, returns] = await Promise.all([
+            storeRequest(database, salesStoreName, 'readonly', (store) => store.getAll()),
+            storeRequest(database, returnsStoreName, 'readonly', (store) => store.getAll()),
+        ]);
+        const belongsToOutbox = (record) => record.scopeKey === key
+            || record.outbox_id === outboxId
+            || record.acknowledgement_outbox_id === outboxId;
+        const saleResolved = (sale) => ['cancelled', 'archived'].includes(sale.status)
+            || (sale.status === 'completed' && Boolean(sale.synced_at));
+        const returnResolved = (offlineReturn) => offlineReturn.status === 'synced'
+            && Boolean(offlineReturn.synced_at);
+
+        return sales.some((sale) => belongsToOutbox(sale) && !saleResolved(sale))
+            || returns.some((offlineReturn) => belongsToOutbox(offlineReturn) && !returnResolved(offlineReturn));
+    };
+    const replaceMissingOutbox = async (local) => {
+        if (await hasUnresolvedOutboxEvidence(local.offline_outbox.id)) {
+            await updateCatalog(key, (existing) => ({ ...existing, offline_outbox: {
+                ...existing.offline_outbox,
+                recovery_blocked: true,
+                recovery_blocked_at: existing.offline_outbox.recovery_blocked_at ?? new Date().toISOString(),
+            } }));
+            const error = new Error(labels.outboxRecoveryRequired);
+            error.outboxAuthorizationFailed = true;
+            throw error;
+        }
+
+        const replacement = { id: uuid(), registered: false };
+        local = await updateCatalog(key, (existing) => {
+            if (existing.offline_outbox.id !== local.offline_outbox.id) return existing;
+
+            return { ...existing, offline_outbox: replacement };
+        });
+        await outboxRequest('register', local.offline_outbox);
+
+        return updateCatalog(key, (existing) => ({ ...existing, offline_outbox: {
+            ...existing.offline_outbox,
+            registered: true,
+            verified_at: new Date().toISOString(),
+            recovered_at: new Date().toISOString(),
+        } }));
+    };
 
     const refreshCatalog = async () => {
         if (!attached || !wire || !navigator.onLine || elements.refresh.disabled) return;
         elements.refresh.disabled = true;
         elements.status.textContent = labels.refresh;
+        let outboxRecovered = false;
         try {
             const currentCatalog = await readCatalog(key);
             let local = await updateCatalog(key, (existing) => {
@@ -1647,18 +1695,31 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 throw new Error(labels.outboxMembership);
             }
             if (local.offline_outbox.registered) {
+                if (local.offline_outbox.recovery_blocked) {
+                    local = await replaceMissingOutbox(local);
+                    outboxRecovered = true;
+                }
                 const verifiedAt = Date.parse(local.offline_outbox.verified_at ?? '');
                 const verificationExpired = !Number.isFinite(verifiedAt)
                     || Date.now() - verifiedAt >= outboxVerificationMaxAge;
                 if (!currentCatalog || verificationExpired || await hasPendingOutboxWork()) {
-                    const verified = await outboxRequest('verify', local.offline_outbox);
-                    local = await updateCatalog(key, (existing) => ({ ...existing, offline_outbox: {
-                        ...existing.offline_outbox,
-                        verified_at: new Date().toISOString(),
-                        ...(verified.transaction_ids !== null && verified.transaction_ids !== undefined
-                            ? { transaction_ids: verified.transaction_ids }
-                            : {}),
-                    } }));
+                    let verified;
+                    try {
+                        verified = await outboxRequest('verify', local.offline_outbox);
+                    } catch (error) {
+                        if (!error?.missingOutbox) throw error;
+                        local = await replaceMissingOutbox(local);
+                        outboxRecovered = true;
+                    }
+                    if (verified) {
+                        local = await updateCatalog(key, (existing) => ({ ...existing, offline_outbox: {
+                            ...existing.offline_outbox,
+                            verified_at: new Date().toISOString(),
+                            ...(verified.transaction_ids !== null && verified.transaction_ids !== undefined
+                                ? { transaction_ids: verified.transaction_ids }
+                                : {}),
+                        } }));
+                    }
                 }
             } else {
                 await outboxRequest('register', local.offline_outbox);
@@ -1711,7 +1772,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             renderPaymentMethods();
             setCatalogReadiness(true);
             elements.status.textContent = fresh.return_sources_refresh_failed ? labels.returnSourcesRefreshFailed
-                : `${labels.catalog} · ${new Date(fresh.captured_at).toLocaleString()}`;
+                : outboxRecovered ? labels.outboxRecovered
+                    : `${labels.catalog} · ${new Date(fresh.captured_at).toLocaleString()}`;
             renderProducts();
             renderCart();
             renderSales();
@@ -2077,7 +2139,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         elements.emptyCart.hidden = !isEmpty;
         elements.cart.hidden = isEmpty;
         elements.clearCart.disabled = isEmpty;
-        const offlineUnavailable = !catalog?.offline_outbox?.registered;
+        const offlineUnavailable = !catalog?.offline_outbox?.registered || catalog.offline_outbox.recovery_blocked;
         elements.checkout.disabled = isEmpty || offlineUnavailable || !catalog?.payment_methods?.length;
         elements.complete.disabled = elements.checkout.disabled;
         elements.checkout.title = elements.complete.title = offlineUnavailable ? labels.outboxMembership : '';
@@ -2863,7 +2925,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                             failureMessage = elements.status.textContent = labels.outboxMembership;
                             continue;
                         }
-                        if (!await validateSyncQuantities(sale, [...sale.sale.items, ...sale.quote.items], updateSale)) {
+                        if (!await validateSyncQuantities(sale, [...sale.sale.items, ...(sale.quote?.items ?? [])], updateSale)) {
                             failureMessage = elements.status.textContent = labels.wholeQuantity;
                             continue;
                         }
@@ -2883,7 +2945,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                                 scope: sale.scope,
                                 client_occurred_at: sale.created_at,
                                 sale: sale.sale,
-                                quote: sale.quote,
+                                ...(sale.quote ? { quote: sale.quote } : {}),
                             }),
                         });
                         const body = await response.json().catch(() => null);
@@ -3127,7 +3189,12 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                         break;
                     }
                 }
-                if (failureMessage === null && synchronizedCount > 0) setReturnStatus(labels.returnSynced);
+                if (failureMessage === null && synchronizedCount > 0) {
+                    setReturnStatus(labels.returnSynced);
+                    if (wire && typeof wire.refreshPendingRefunds === 'function') {
+                        await wire.refreshPendingRefunds();
+                    }
+                }
             };
             if (navigator.locks?.request) {
                 await navigator.locks.request(`fox-hema-pos-return-sync-${key}`, { ifAvailable: true }, async (lock) => {

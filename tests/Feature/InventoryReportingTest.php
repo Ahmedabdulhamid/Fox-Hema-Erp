@@ -20,6 +20,7 @@ use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\Products\Models\Category;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
 use App\Modules\Purchasing\Services\PurchaseOrderService;
@@ -177,6 +178,20 @@ class InventoryReportingTest extends TestCase
         DB::table('stock_balances')->where('location_id', $this->branch->id)->update(['quantity_reserved' => '1', 'quantity_available' => '4.1234']);
         $this->assertSame('1.0000', $this->report()['totals']['reserved']);
         $this->assertSame(0, $this->report()['freshness']['pending_days']);
+    }
+
+    public function test_archived_variant_remains_visible_in_inventory_reports(): void
+    {
+        $this->postStock('5');
+        $this->project();
+
+        app(ProductLifecycleManager::class)->archiveVariant($this->actor, $this->variant);
+
+        $report = $this->report();
+        $this->assertSame('5.0000', $report['totals']['on_hand']);
+        $this->assertSame($this->variant->sku, $report['stock']['items'][0]['sku']);
+        $this->assertSame($this->variant->product->name, $report['history']['items'][0]['product']);
+        $this->assertSame($this->variant->sku, $report['closing']['rows']['items'][0]['sku']);
     }
 
     public static function costingMethods(): array

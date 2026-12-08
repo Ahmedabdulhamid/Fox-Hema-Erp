@@ -22,6 +22,7 @@ use App\Modules\Purchasing\Services\PurchaseSettlementTerms;
 use App\Modules\Purchasing\Services\PurchasingPermissions;
 use App\Modules\Purchasing\Services\SupplierFinancialBalances;
 use App\Modules\Purchasing\Services\SupplierFinancialOverview;
+use App\Modules\Purchasing\Services\SupplierService;
 use App\Modules\Purchasing\Services\VendorPaymentAllocationService;
 use App\Modules\Purchasing\Services\VendorPaymentService;
 use App\Modules\Treasury\Models\TreasuryAccount;
@@ -137,6 +138,21 @@ class SupplierFinancialOverviewTest extends TestCase
         $this->assertSame('10000.0001', $report['totals']['billed']);
         $this->assertSame('10000.0001', $report['totals']['overdue']);
         $this->assertSame('10000.0001', $report['statement']->last()->running_balance);
+    }
+
+    public function test_archived_supplier_remains_in_financial_statement_and_balances(): void
+    {
+        $bill = $this->bill('10000');
+        $payment = $this->payment('4000');
+        $this->allocate($payment, $bill, '4000');
+
+        app(SupplierService::class)->archive($this->actor, $this->supplier);
+
+        $report = $this->report();
+        $this->assertSame('6000.0000', $report['totals']['gross_open_invoices']);
+        $this->assertSame('6000.0000', $report['totals']['net_supplier_balance']);
+        $this->assertSame(2, $report['statement']->total());
+        $this->assertSame('6000.0000', $report['statement']->last()->running_balance);
     }
 
     public function test_advance_partial_and_full_settlement_reconcile_without_duplicate_cash(): void

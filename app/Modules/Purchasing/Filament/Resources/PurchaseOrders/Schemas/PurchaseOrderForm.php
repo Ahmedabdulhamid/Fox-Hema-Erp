@@ -292,7 +292,7 @@ class PurchaseOrderForm
     {
         $line = Arr::only($line, ['product_id', 'variant_id', 'quantity', 'unit_price', 'discount_id', 'tax_ids']);
         $cacheKey = 'fox.purchase-line-price.'.hash('sha256', json_encode([$supplierId, $line], JSON_THROW_ON_ERROR));
-        $variant = self::displayVariants($items === [] ? [$line] : $items)->get($line['variant_id'] ?? null);
+        $variant = self::displayVariants($items === [] ? [$line] : $items, false)->get($line['variant_id'] ?? null);
         if ($variant === null || (string) $variant->product_id !== (string) ($line['product_id'] ?? '')) {
             throw ValidationException::withMessages(['variant_id' => __('Choose an active variant of an active product.')]);
         }

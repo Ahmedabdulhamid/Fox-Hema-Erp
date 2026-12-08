@@ -11,6 +11,7 @@ use App\Modules\Discounts\Models\Discount;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages\ListPurchaseOrders;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages\ViewPurchaseOrder;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
@@ -19,6 +20,7 @@ use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Services\PurchaseLinePricing;
 use App\Modules\Purchasing\Services\PurchaseOrderService;
 use App\Modules\Purchasing\Services\PurchaseReceiptService;
+use App\Modules\Purchasing\Services\SupplierService;
 use App\Modules\Taxes\Models\Tax;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
@@ -63,6 +65,7 @@ class PurchaseOrderConfirmationTest extends TestCase
     {
         parent::setUp();
         $this->seed(AccessManagementSeeder::class);
+        Module::where('code', 'products')->update(['is_active' => true]);
         $this->freezeTime();
         Module::where('code', 'purchasing')->update(['is_active' => true]);
         Filament::setCurrentPanel(Filament::getPanel('admin'));
@@ -80,18 +83,56 @@ class PurchaseOrderConfirmationTest extends TestCase
         $this->stockBefore = $this->balance->fresh()->getAttributes();
     }
 
-    private function order(bool $withAdjustments = false): PurchaseOrder
+    private function order(bool $withAdjustments = false, ?Supplier $supplier = null): PurchaseOrder
     {
         $taxes = Tax::factory()->count(2)->create(['usage' => 'purchases', 'rate' => $withAdjustments ? '14' : '0']);
         $discount = Discount::factory()->create(['usage' => 'purchases', 'value' => $withAdjustments ? '10' : '0']);
 
         return $this->service->create($this->actor, [
-            'supplier_id' => Supplier::factory()->create()->id, 'location_id' => $this->location->id,
+            'supplier_id' => ($supplier ?? Supplier::factory()->create())->id, 'location_id' => $this->location->id,
             'order_date' => today()->toDateString(), 'items' => [[
                 'variant_id' => $this->variant->id, 'quantity' => '4', 'unit_price' => '20',
                 'tax_ids' => $taxes->modelKeys(), 'discount_id' => $discount->id,
             ]],
         ], (string) Str::uuid7());
+    }
+
+    public function test_existing_purchase_order_can_be_confirmed_after_its_variant_is_archived(): void
+    {
+        $order = $this->order();
+
+        app(ProductLifecycleManager::class)->archiveVariant($this->actor, $this->variant);
+
+        $this->assertFalse($this->variant->fresh()->is_active);
+        $this->assertConfirmed($this->service->confirm($this->actor, $order, $this->service->revision($order)));
+    }
+
+    public function test_existing_purchase_order_can_be_confirmed_after_its_supplier_is_archived(): void
+    {
+        $order = $this->order();
+        $supplier = $order->supplier;
+
+        app(SupplierService::class)->archive($this->actor, $supplier);
+
+        $this->assertFalse($supplier->fresh()->is_active);
+        $this->assertConfirmed($this->service->confirm($this->actor, $order, $this->service->revision($order)));
+    }
+
+    public function test_archived_supplier_is_excluded_from_new_orders_but_can_remain_on_its_existing_order(): void
+    {
+        $supplier = Supplier::factory()->create();
+        app(SupplierService::class)->archive($this->actor, $supplier);
+
+        $this->assertFalse($this->service->suppliers($this->actor)->whereKey($supplier->id)->exists());
+        try {
+            $this->order(supplier: $supplier);
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString(__('supplier_lifecycle.new_purchase_order_requires_active'), $exception->errors()['supplier_id'][0]);
+
+            return;
+        }
+
+        $this->fail('A new purchase order accepted an archived supplier.');
     }
 
     /** @return array<string, array{bool}> */

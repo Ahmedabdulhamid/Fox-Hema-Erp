@@ -109,6 +109,18 @@ class ProductCatalogManager
             if (($data['status'] ?? null) instanceof ProductStatus) {
                 $data['status'] = $data['status']->value;
             }
+            if ($record instanceof Product && $record->exists && array_key_exists('status', $data) && $data['status'] !== $record->status->value) {
+                if ($data['status'] === ProductStatus::Archived->value) {
+                    $blockers = app(ProductLifecycleManager::class)->archiveProductBlockers($record);
+                    if ($blockers !== []) {
+                        $this->invalid('status', implode(' ', $blockers).' '.__('product_lifecycle.archive_guidance'));
+                    }
+                } elseif ($record->status === ProductStatus::Archived && $data['status'] !== ProductStatus::Active->value) {
+                    $this->invalid('status', 'product_lifecycle.blockers.reactivate_to_active');
+                } elseif ($record->status === ProductStatus::Active && $data['status'] === ProductStatus::Draft->value) {
+                    $this->invalid('status', 'product_lifecycle.active_to_draft');
+                }
+            }
             if ($class === Category::class && array_key_exists('parent_id', $data) && $data['parent_id'] != $record->parent_id) {
                 $id = $data['parent_id'];
                 if ($id !== null) {

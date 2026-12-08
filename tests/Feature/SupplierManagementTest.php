@@ -145,6 +145,7 @@ class SupplierManagementTest extends TestCase
         [$statusActor] = $this->scoped([PurchasingPermissions::VIEW, PurchasingPermissions::DEACTIVATE]);
         $this->assertFalse($service->deactivate($statusActor, $supplier)->is_active);
         $this->reject(fn () => $service->update($statusActor, $supplier, ['name' => 'Forged']), HttpException::class);
+        $this->reject(fn () => $service->delete($statusActor, $supplier), HttpException::class);
     }
 
     public function test_inactive_suppliers_keep_historical_relationships_and_stay_visible(): void
@@ -155,12 +156,12 @@ class SupplierManagementTest extends TestCase
         $bill = VendorBill::factory()->create(['supplier_id' => $supplier->id, 'purchase_order_id' => $order->id]);
         $payment = VendorPayment::factory()->create(['supplier_id' => $supplier->id]);
         $before = [$order->fresh()->getAttributes(), $bill->fresh()->getAttributes(), $payment->fresh()->getAttributes()];
-        app(SupplierService::class)->deactivate($actor, $supplier);
+        app(SupplierService::class)->archive($actor, $supplier);
         $this->assertFalse($order->fresh()->supplier->is_active);
         $this->assertTrue($bill->fresh()->supplier->is($supplier));
         $this->assertTrue($payment->fresh()->supplier->is($supplier));
         $this->assertSame($before, [$order->fresh()->getAttributes(), $bill->fresh()->getAttributes(), $payment->fresh()->getAttributes()]);
-        Livewire::test(ListSuppliers::class)->assertCanSeeTableRecords([$supplier]);
+        Livewire::test(ListSuppliers::class)->set('activeTab', 'archived')->assertCanSeeTableRecords([$supplier]);
         $this->assertSame([], SupplierResource::getRelations());
     }
 
@@ -204,7 +205,7 @@ class SupplierManagementTest extends TestCase
         $service = app(SupplierService::class);
         $supplier = $service->create($actor, ['code' => 'ADMIN', 'name' => 'Admin supplier']);
         $this->assertTrue($actor->can('update', $supplier));
-        $this->assertFalse($actor->can('delete', $supplier));
+        $this->assertTrue($actor->can('delete', $supplier));
         Module::where('code', 'purchasing')->update(['is_active' => false]);
         foreach ([
             fn () => $service->create($actor, ['code' => 'DENIED', 'name' => 'Denied']),
@@ -226,17 +227,21 @@ class SupplierManagementTest extends TestCase
         ])->call('create')->assertHasNoFormErrors();
         $supplier = Supplier::where('code', 'UI-001')->firstOrFail();
         Livewire::test(EditSupplier::class, ['record' => $supplier->slug])->fillForm(['name' => 'Edited supplier'])
-            ->call('save')->assertHasNoFormErrors()->assertActionDoesNotExist('delete');
+            ->call('save')->assertHasNoFormErrors();
         $this->assertSame('Edited supplier', $supplier->fresh()->name);
-        Livewire::test(ViewSupplier::class, ['record' => $supplier->slug])->assertOk()->callAction('deactivate');
+        Livewire::test(ViewSupplier::class, ['record' => $supplier->slug])->assertOk()->callAction('archive');
         $this->assertFalse($supplier->fresh()->is_active);
-        Livewire::test(ListSuppliers::class)->filterTable('is_active', false)->assertCanSeeTableRecords([$supplier])
-            ->callAction(TestAction::make('activate')->table($supplier));
+        Livewire::test(ListSuppliers::class)->set('activeTab', 'archived')->assertCanSeeTableRecords([$supplier])
+            ->callAction(TestAction::make('reactivate')->table($supplier));
         $this->assertTrue($supplier->fresh()->is_active);
         Livewire::test(ListSuppliers::class)->searchTable('UI-001')->assertCanSeeTableRecords([$supplier])
-            ->assertActionDoesNotExist(TestAction::make('delete')->table($supplier))
-            ->assertActionDoesNotExist(TestAction::make('delete')->table()->bulk());
-        $this->assertFalse(SupplierResource::canDelete($supplier));
+            ->assertActionExists(TestAction::make('permanentDelete')->table($supplier))
+            ->assertActionExists(TestAction::make('deleteSelected')->table()->bulk());
+        Livewire::test(ViewSupplier::class, ['record' => $supplier->slug])
+            ->assertActionVisible('permanentDelete');
+        Livewire::test(EditSupplier::class, ['record' => $supplier->slug])
+            ->assertActionVisible('permanentDelete');
+        $this->assertTrue(SupplierResource::canDelete($supplier));
     }
 
     public function test_direct_page_access_and_forged_livewire_requests_are_blocked(): void
@@ -250,8 +255,8 @@ class SupplierManagementTest extends TestCase
         $this->get(SupplierResource::getUrl('create'))->assertForbidden();
         $this->get(SupplierResource::getUrl('edit', ['record' => $supplier]))->assertForbidden();
         app(LocationContext::class)->setFor($actor, $location->id);
-        Livewire::test(ViewSupplier::class, ['record' => $supplier->slug])->assertActionHidden('deactivate')
-            ->call('mountAction', 'deactivate')->call('callMountedAction');
+        Livewire::test(ViewSupplier::class, ['record' => $supplier->slug])->assertActionHidden('archive')
+            ->call('mountAction', 'archive')->call('callMountedAction');
         $this->assertTrue($supplier->fresh()->is_active);
         $this->assertSame($supplier->name, $supplier->fresh()->name);
     }
@@ -300,9 +305,79 @@ class SupplierManagementTest extends TestCase
         $supplier = Supplier::factory()->create();
         Livewire::test(EditSupplier::class, ['record' => $supplier->slug])
             ->fillForm(['notes' => 'Unsaved detail'])
-            ->callAction('deactivate')->assertFormSet(['is_active' => false, 'notes' => 'Unsaved detail'])
-            ->callAction('activate')->assertFormSet(['is_active' => true, 'notes' => 'Unsaved detail']);
+            ->callAction('archive')->assertFormSet(['is_active' => false, 'notes' => 'Unsaved detail'])
+            ->callAction('reactivate')->assertFormSet(['is_active' => true, 'notes' => 'Unsaved detail']);
         $this->assertTrue($supplier->fresh()->is_active);
         $this->assertNotSame('Unsaved detail', $supplier->fresh()->notes);
+    }
+
+    public function test_permanent_deletion_checks_protected_references_and_bulk_actions_keep_eligible_records(): void
+    {
+        $actor = $this->admin();
+        $service = app(SupplierService::class);
+        $unused = $service->create($actor, ['code' => 'UNUSED', 'name' => 'Unused supplier']);
+        $service->delete($actor, $unused);
+        $this->assertDatabaseMissing('suppliers', ['id' => $unused->id]);
+
+        [$manager] = $this->scoped(PurchasingPermissions::all());
+        $eligible = Supplier::factory()->create(['code' => 'ELIGIBLE']);
+        $referenced = Supplier::factory()->create(['code' => 'REFERENCED']);
+        PurchaseOrder::factory()->create(['supplier_id' => $referenced->id]);
+
+        Livewire::test(ListSuppliers::class)->selectTableRecords([$eligible->id, $referenced->id])
+            ->callAction(TestAction::make('deleteSelected')->table()->bulk())
+            ->assertNotified(__('supplier_lifecycle.bulk.result', ['successful' => 1, 'blocked' => 1]));
+
+        $this->assertDatabaseMissing('suppliers', ['id' => $eligible->id]);
+        $this->assertDatabaseHas('suppliers', ['id' => $referenced->id]);
+        $this->assertTrue($manager->can('delete', $referenced));
+        $this->assertTrue($referenced->fresh()->is_active);
+        try {
+            $service->delete($manager, $referenced);
+            $this->fail('A supplier with a purchase order was permanently deleted.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString(__('supplier_lifecycle.references.purchase_orders'), $exception->errors()['supplier'][0]);
+        }
+        $this->assertFalse($service->archive($manager, $referenced)->is_active);
+    }
+
+    public function test_permanent_delete_remains_visible_for_archived_suppliers_and_reports_references(): void
+    {
+        $this->admin();
+        $supplier = Supplier::factory()->create(['is_active' => false]);
+        PurchaseOrder::factory()->create(['supplier_id' => $supplier->id]);
+
+        Livewire::test(ListSuppliers::class)->set('activeTab', 'archived')
+            ->assertActionVisible(TestAction::make('permanentDelete')->table($supplier))
+            ->callAction(TestAction::make('permanentDelete')->table($supplier))
+            ->assertNotified(__('supplier_lifecycle.delete_blocked'));
+
+        $blocker = app(SupplierService::class)->deletionBlockers($supplier)[0];
+        $this->assertStringContainsString(__('supplier_lifecycle.references.purchase_orders'), $blocker);
+        $this->assertStringContainsString(__('supplier_lifecycle.already_archived'), $blocker);
+        $this->assertDatabaseHas('suppliers', ['id' => $supplier->id]);
+    }
+
+    public function test_supplier_delete_actions_are_hidden_without_delete_permission(): void
+    {
+        $this->scoped([PurchasingPermissions::VIEW]);
+        $supplier = Supplier::factory()->create();
+
+        Livewire::test(ListSuppliers::class)
+            ->assertActionHidden(TestAction::make('permanentDelete')->table($supplier))
+            ->assertActionHidden(TestAction::make('deleteSelected')->table()->bulk());
+    }
+
+    public function test_supplier_tabs_default_to_active_and_keep_archived_records_available(): void
+    {
+        $this->admin();
+        $active = Supplier::factory()->create(['code' => 'TAB-ACTIVE']);
+        $archived = Supplier::factory()->create(['code' => 'TAB-ARCHIVED', 'is_active' => false]);
+
+        Livewire::test(ListSuppliers::class)->assertCanSeeTableRecords([$active])->assertCanNotSeeTableRecords([$archived])
+            ->set('activeTab', 'archived')->assertCanSeeTableRecords([$archived])->assertCanNotSeeTableRecords([$active])
+            ->set('activeTab', 'all')->assertCanSeeTableRecords([$active, $archived]);
+        $this->assertSame('Archive', __('supplier_lifecycle.archive', [], 'en'));
+        $this->assertSame('أرشفة', __('supplier_lifecycle.archive', [], 'ar'));
     }
 }

@@ -89,14 +89,20 @@ class SalesDeliveryPostingService
             $remaining = $this->fulfillment->quantities($order, true);
             $variants = ProductVariant::whereKey($orderItems->pluck('variant_id'))->orderBy('id')->sharedLock()->get()->keyBy('id');
             $products = Product::whereKey($variants->pluck('product_id'))->orderBy('id')->sharedLock()->get()->keyBy('id');
+            [$verifiedReservations, $balances] = $this->reservations->verifyFulfillment($order);
+            $reservations = $verifiedReservations->keyBy('variant_id');
             $seen = [];
             foreach ($items as $item) {
                 $line = $orderItems->get($item->sales_order_item_id);
                 $variant = $line === null ? null : $variants->get($line->variant_id);
                 $product = $variant === null ? null : $products->get($variant->product_id);
                 $quantity = BigDecimal::of(app(PurchaseOrderCalculator::class)->decimal($item->quantity, 'quantity', 18, 4));
+                $isCurrentlySaleable = $variant?->is_active && $product?->is_active && $product?->status->value === 'active';
+                $reservation = $variant === null ? null : $reservations->get($variant->id);
+                $reservationCoversQuantity = $reservation !== null
+                    && BigDecimal::of($reservation->activeQuantity())->isGreaterThanOrEqualTo($quantity);
                 if ($line === null || (int) $item->sales_order_id !== (int) $order->id || isset($seen[$line->id])
-                    || $variant === null || $variant->isUnallocated() || ! $variant->is_active || ! $product?->is_active || $product->status->value !== 'active'
+                    || $variant === null || $variant->isUnallocated() || (! $isCurrentlySaleable && ! $reservationCoversQuantity)
                     || ! $quantity->isPositive() || $quantity->isGreaterThan($remaining[$line->id]['remaining'])
                     || $item->stock_movement_id !== null || $item->reservationConsumption()->exists()
                     || $item->invoiceMatches()->exists() || $item->returnItems()->exists()) {
@@ -108,7 +114,6 @@ class SalesDeliveryPostingService
                 $item->setRelation('salesOrderItem', $line);
             }
             $items = $items->sortBy(fn ($item): array => [$item->salesOrderItem->variant_id, $item->id])->values()->all();
-            [, $balances] = $this->reservations->verifyFulfillment($order);
             $openingAvailable = $balances->map(fn ($balance): string => $balance->quantity_available);
             $postedAt = now();
             $fingerprint = $this->fingerprint($delivery);

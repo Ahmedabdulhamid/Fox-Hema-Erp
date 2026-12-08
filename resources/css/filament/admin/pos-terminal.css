@@ -104,9 +104,8 @@
     [data-pos-terminal] .fox-pos-navigation :is(a, button) svg { width: 1.4rem; height: 1.4rem; }
     [data-pos-terminal] .fox-pos-navigation :is(a, button):is([aria-current="page"], [aria-expanded="true"]) { color: var(--fox-button-text); background: var(--fox-sidebar-active); box-shadow: 0 4px 12px color-mix(in srgb, var(--fox-sidebar-active) 18%, transparent); }
     [data-pos-terminal] .fox-pos-navigation :is(a, button):hover { border-color: var(--fox-sidebar-hover); background: var(--fox-sidebar-hover); }
-    [data-pos-terminal] .fox-pos-navigation .fox-pos-refund-action { width: 100%; background: transparent; box-shadow: none; white-space: normal; text-align: center; }
-    [data-pos-terminal] .fox-pos-navigation .fox-pos-refund-action .fi-icon { color: inherit; }
-    [data-pos-terminal] .fox-pos-navigation .fox-pos-refund-action .fi-btn-label { white-space: normal; overflow-wrap: anywhere; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu > .fox-pos-pending-refund-action { justify-items:start; box-shadow:none; }
+    [data-pos-terminal] .fox-pos-mobile-more-menu > .fox-pos-pending-refund-action .fi-btn-label { white-space:normal; text-align:start; }
     [data-pos-terminal] [data-pos-sync-indicator] { position: absolute; inset: .5rem .6rem auto auto; width: .5rem; height: .5rem; border-radius: 50%; background: var(--fox-success); }
     [data-pos-terminal] [data-pos-sync-indicator][data-state="pending"] { background: #dd9a20; }
     [data-pos-terminal] [data-pos-sync-indicator][data-state="failed"] { background: #db354d; }

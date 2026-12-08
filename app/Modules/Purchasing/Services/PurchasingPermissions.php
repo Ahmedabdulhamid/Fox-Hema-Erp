@@ -24,6 +24,8 @@ class PurchasingPermissions
 
     public const DEACTIVATE = 'purchasing.suppliers.deactivate';
 
+    public const DELETE = 'purchasing.suppliers.delete';
+
     public const SUPPLIERS_IMPORT = 'purchasing.suppliers.import';
 
     public const SUPPLIERS_EXPORT = 'purchasing.suppliers.export';
@@ -65,7 +67,7 @@ class PurchasingPermissions
     /** @return list<string> */
     public static function all(): array
     {
-        return [self::VIEW, self::CREATE, self::UPDATE, self::DEACTIVATE, self::SUPPLIERS_IMPORT, self::SUPPLIERS_EXPORT,
+        return [self::VIEW, self::CREATE, self::UPDATE, self::DEACTIVATE, self::DELETE, self::SUPPLIERS_IMPORT, self::SUPPLIERS_EXPORT,
             self::ORDERS_VIEW, self::ORDERS_CREATE, self::ORDERS_UPDATE, self::ORDERS_CONFIRM, self::ORDERS_CANCEL,
             self::ORDERS_IMPORT, self::ORDERS_EXPORT,
             self::RECEIPTS_VIEW, self::RECEIPTS_CREATE, self::RECEIPTS_UPDATE, self::RECEIPTS_POST, self::RECEIPTS_CANCEL,

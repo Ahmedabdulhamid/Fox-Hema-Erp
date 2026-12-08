@@ -3,6 +3,7 @@
 namespace App\Modules\Products\Policies;
 
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\Products\Models\Product;
 use App\Modules\Products\Services\ProductCatalogManager;
 use App\Modules\Products\Services\ProductsAccess;
 use Illuminate\Database\Eloquent\Model;
@@ -33,7 +34,9 @@ class CatalogPolicy
 
     public function delete(User $user, Model $record): bool
     {
-        return $this->view($user, $record) && app(ProductsAccess::class)->allows($user, $this->prefix.'.delete') && app(ProductCatalogManager::class)->canDelete($record);
+        $isAuthorized = $this->view($user, $record) && app(ProductsAccess::class)->allows($user, $this->prefix.'.delete');
+
+        return $isAuthorized && ($record instanceof Product || app(ProductCatalogManager::class)->canDelete($record));
     }
 
     public function deleteAny(User $user): bool

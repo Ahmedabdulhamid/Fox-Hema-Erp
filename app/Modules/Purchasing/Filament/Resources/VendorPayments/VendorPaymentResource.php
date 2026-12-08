@@ -72,12 +72,13 @@ class VendorPaymentResource extends Resource
             ->with(['supplier', 'location', 'paymentMethod']);
     }
 
-    public static function form(Schema $schema): Schema
+    public static function form(Schema $schema, bool $allowArchivedSuppliers = false): Schema
     {
         return $schema->components([
-            Select::make('supplier_id')->label(__('Supplier'))->options(fn (): array => self::supplierOptions())->searchable()->required()
-                ->getSearchResultsUsing(fn (string $search): array => self::supplierOptions($search))
-                ->getOptionLabelUsing(fn ($value): ?string => self::supplierOptions(value: $value)[$value] ?? null),
+            Select::make('supplier_id')->label(__('Supplier'))->options(fn (): array => self::supplierOptions(allowArchived: $allowArchivedSuppliers))->searchable()->required()
+                ->disabled($allowArchivedSuppliers)->dehydrated()
+                ->getSearchResultsUsing(fn (string $search): array => self::supplierOptions($search, allowArchived: $allowArchivedSuppliers))
+                ->getOptionLabelUsing(fn ($value): ?string => self::supplierOptions(value: $value, allowArchived: $allowArchivedSuppliers)[$value] ?? null),
             Select::make('location_id')->label(__('vendor_payments.purchase_location'))->options(fn (): array => Location::where('is_active', true)
                 ->when(! auth()->user()->isGlobalSuperAdmin(), fn ($query) => $query->whereKey(getPermissionsTeamId()))->pluck('name', 'id')->all())->required()->live()->helperText(__('vendor_payments.location_help'))
                 ->afterStateUpdated(fn (Set $set) => $set('treasury_account_id', null)),
@@ -136,10 +137,11 @@ class VendorPaymentResource extends Resource
     }
 
     /** @return array<int|string, string> */
-    private static function supplierOptions(string $search = '', mixed $value = null): array
+    private static function supplierOptions(string $search = '', mixed $value = null, bool $allowArchived = false): array
     {
         app(VendorPaymentAccess::class)->authorize(auth()->user(), PurchasingPermissions::PAYMENTS_VIEW);
-        $query = Supplier::where('is_active', true)->when($value !== null, fn ($query) => $query->whereKey($value))
+        $query = Supplier::query()->when(! $allowArchived, fn ($query) => $query->where('is_active', true))
+            ->when($value !== null, fn ($query) => $query->whereKey($value))
             ->when(trim($search) !== '', fn ($query) => $query->where('name', 'like', '%'.mb_substr(trim($search), 0, 100).'%'))
             ->orderBy('name')->orderBy('id')->limit(50);
 

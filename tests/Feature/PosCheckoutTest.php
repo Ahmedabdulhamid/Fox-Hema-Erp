@@ -47,6 +47,7 @@ use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
@@ -71,6 +72,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
@@ -78,6 +80,7 @@ use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\TestWith;
+use Spatie\Permission\PermissionRegistrar;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Concerns\HasConfiguredSalesPricing;
 use Tests\Concerns\RefreshDatabase;
@@ -299,9 +302,18 @@ class PosCheckoutTest extends TestCase
         ];
         $sync = app(PosOfflineSaleSyncService::class);
         app(PosOfflineOutboxes::class)->register($this->actor, $this->shift->posDevice, $scope, $envelope['outbox_id']);
-        $envelope['quote']['items'] = array_map(fn (array $item): array => array_intersect_key($item, array_flip([
+        $envelope['quote']['items'] = array_values(array_map(fn (array $item): array => array_intersect_key($item, array_flip([
             'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount', 'line_total',
-        ])), $envelope['quote']['items']);
+        ])), $envelope['quote']['items']));
+        $envelope['quote'] = array_intersect_key($envelope['quote'], array_flip([
+            'items', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount',
+        ]));
+        $envelope['quote'] = array_intersect_key($envelope['quote'], array_flip([
+            'items', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount',
+        ]));
+        $envelope['quote'] = array_intersect_key($envelope['quote'], array_flip([
+            'items', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount',
+        ]));
         $beforeSync = $this->snapshot();
         foreach (['0.001', '0.0002', '1.5', '2.25', '1.00001', '0', '-1'] as $quantity) {
             foreach (['sale', 'quote'] as $boundary) {
@@ -348,6 +360,96 @@ class PosCheckoutTest extends TestCase
         );
     }
 
+    public function test_registered_offline_sale_with_archived_item_is_preserved_for_authorized_review(): void
+    {
+        $this->actor->givePermissionTo(['products.view', 'products.variants.update']);
+        $scope = [
+            'branch_id' => (int) $this->branch->id,
+            'device_id' => (int) $this->shift->pos_device_id,
+            'session_id' => (int) $this->shift->id,
+            'cashier_id' => (int) $this->actor->id,
+        ];
+        $outboxId = (string) Str::uuid7();
+        $clientOccurredAt = null;
+        $envelope = null;
+
+        Carbon::setTestNow('2026-12-01 10:00:00');
+        try {
+            app(PosOfflineOutboxes::class)->register($this->actor, $this->shift->posDevice, $scope, $outboxId);
+            $clientOccurredAt = now()->addSecond()->toIso8601String();
+            $envelope = [
+                'client_transaction_id' => (string) Str::uuid7(),
+                'outbox_id' => $outboxId,
+                'client_occurred_at' => $clientOccurredAt,
+                'scope' => $scope,
+                'sale' => $this->payload(),
+                'quote' => app(PosTerminalCatalog::class)->quote(
+                    $this->actor,
+                    (int) $this->branch->id,
+                    [$this->variant->id => ['quantity' => '1', 'discount_id' => null]],
+                ),
+            ];
+            $envelope['quote']['items'] = array_map(fn (array $item): array => array_intersect_key($item, array_flip([
+                'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount', 'line_total',
+            ])), $envelope['quote']['items']);
+
+            $envelope['quote'] = array_intersect_key($envelope['quote'], array_flip([
+                'items', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount',
+            ]));
+
+            $catalogBeforeArchive = app(PosTerminalCatalog::class)->offlineCatalogPage($this->actor, (int) $this->branch->id, 1);
+            $this->assertCount(1, $catalogBeforeArchive['items']);
+            Carbon::setTestNow('2026-12-01 10:00:05');
+            app(ProductLifecycleManager::class)->archiveVariant($this->actor, $this->variant);
+            $catalog = app(PosTerminalCatalog::class)->offlineCatalogPage($this->actor, (int) $this->branch->id, 1);
+            $this->assertSame([], $catalog['items']);
+            $archivedVariant = $this->variant->fresh();
+            $this->assertTrue($archivedVariant->updated_at->greaterThan(Carbon::parse($clientOccurredAt)));
+            $this->assertTrue($archivedVariant->product->updated_at->greaterThan(Carbon::parse($clientOccurredAt)));
+            $this->assertSame('10.0000', StockBalance::query()
+                ->where('variant_id', $this->variant->id)
+                ->where('location_id', $this->branch->id)
+                ->firstOrFail()->quantity_available);
+            $before = $this->snapshot();
+            try {
+                app(PosOfflineSaleSyncService::class)->synchronize($this->actor, $this->shift->posDevice, $envelope);
+                $this->fail('An archived variant must not be posted from client-controlled timestamps.');
+            } catch (ValidationException $exception) {
+                $this->assertSame(
+                    [__('pos.validation.variant_unavailable')],
+                    $exception->errors()['cart.'.$this->variant->id.'.quantity'],
+                );
+            }
+
+            $this->assertSame($before, $this->snapshot());
+            $this->assertDatabaseHas('stock_balances', [
+                'variant_id' => $this->variant->id,
+                'location_id' => $this->branch->id,
+                'quantity_on_hand' => '10.0000',
+            ]);
+            $this->assertDatabaseCount('pos_transactions', 0);
+            $this->assertFalse($this->variant->fresh()->is_active);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_legacy_registered_offline_sale_without_quote_still_synchronizes(): void
+    {
+        $sale = $this->registeredOfflineSale();
+        unset($sale['quote']);
+
+        $result = app(PosOfflineSaleSyncService::class)->synchronize($this->actor, $this->shift->posDevice, $sale);
+
+        $this->assertSame('completed', $result['status']);
+        $this->assertDatabaseCount('pos_transactions', 1);
+        $this->assertDatabaseCount('payments', 1);
+        $this->assertSame('9.0000', StockBalance::query()
+            ->where('variant_id', $this->variant->id)
+            ->where('location_id', $this->branch->id)
+            ->firstOrFail()->quantity_on_hand);
+    }
+
     #[TestWith(['active'])]
     #[TestWith(['expired'])]
     #[TestWith(['disabled'])]
@@ -363,7 +465,12 @@ class PosCheckoutTest extends TestCase
         $sale['sale']['items'][0]['discount_id'] = (string) $discount->id;
         $quote = app(PosTerminalCatalog::class)->quote($this->actor, (int) $this->branch->id,
             [$this->variant->id => ['quantity' => '1', 'discount_id' => $discount->id]]);
-        $sale['quote'] = $quote;
+        $sale['quote']['items'] = array_values(array_map(fn (array $item): array => array_intersect_key($item, array_flip([
+            'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount', 'line_total',
+        ])), $quote['items']));
+        foreach (['subtotal', 'discount_amount', 'tax_amount', 'total_amount'] as $field) {
+            $sale['quote'][$field] = $quote[$field];
+        }
         $sale['sale']['tenders'][0]['amount'] = $sale['sale']['cash_received'] = '254.1500';
         $this->assertSame('254.1500', $quote['total_amount']);
         $catalog = app(PosTerminalCatalog::class)->offlineCatalogPage($this->actor, (int) $this->branch->id, 1);
@@ -424,6 +531,12 @@ class PosCheckoutTest extends TestCase
         app(PosOfflineOutboxes::class)->register($this->actor, $this->shift->posDevice, $scope, $outboxId);
         $quote = app(PosTerminalCatalog::class)->quote($this->actor, (int) $this->branch->id,
             [$this->variant->id => ['quantity' => '1', 'discount_id' => null]]);
+        $quote['items'] = array_values(array_map(fn (array $item): array => array_intersect_key($item, array_flip([
+            'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount', 'line_total',
+        ])), $quote['items']));
+        $quote = array_intersect_key($quote, array_flip([
+            'items', 'subtotal', 'discount_amount', 'tax_amount', 'total_amount',
+        ]));
 
         return ['client_transaction_id' => (string) Str::uuid7(), 'outbox_id' => $outboxId,
             'scope' => $scope, 'sale' => $this->payload(), 'quote' => $quote];
@@ -728,7 +841,7 @@ class PosCheckoutTest extends TestCase
         $this->postJson(route('pos.offline.sync', ['device' => $this->shift->pos_device_id]), $sale)->assertForbidden();
         $forged = $sale;
         $forged['scope']['cashier_id'] = (int) $otherCashier->id;
-        $this->postJson(route('pos.offline.sync', ['device' => $this->shift->pos_device_id]), $forged)->assertNotFound();
+        $this->postJson(route('pos.offline.sync', ['device' => $this->shift->pos_device_id]), $forged)->assertForbidden();
         foreach (['register', 'verify'] as $action) {
             $this->postJson($outboxUrl, ['action' => $action, 'scope' => $forged['scope'],
                 'outbox_id' => $sale['outbox_id'], 'transaction_ids' => []])->assertForbidden();
@@ -962,6 +1075,13 @@ class PosCheckoutTest extends TestCase
         }
 
         $this->actor->revokePermissionTo(PosPermissions::RETURNS);
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+        RequestAuthorizationFacts::forget(schemaChanged: false);
+        $this->actor->unsetRelation('roles')->unsetRelation('permissions');
+        auth()->user()?->unsetRelation('roles')->unsetRelation('permissions');
+        $this->assertFalse($this->actor->can(PosPermissions::RETURNS));
+        RequestAuthorizationFacts::forget(schemaChanged: false);
+        RequestAuthorizationFacts::forget(schemaChanged: false);
         $this->assertFalse(app(PosOfflineAuthorizationLease::class)->issue($this->actor, $scope)['can_create_returns']);
         $revoked = $envelope;
         $revoked['client_transaction_id'] = (string) Str::uuid7();

@@ -15,6 +15,7 @@ use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Sales\Filament\Resources\SalesOrders\Pages\ListSalesOrders;
 use App\Modules\Sales\Filament\Resources\SalesOrders\Pages\ViewSalesOrder;
 use App\Modules\Sales\Models\SalesOrder;
@@ -72,6 +73,7 @@ class SalesOrderConfirmationTest extends TestCase
     {
         parent::setUp();
         $this->seed(AccessManagementSeeder::class);
+        Module::where('code', 'products')->update(['is_active' => true]);
         Module::where('code', 'sales')->update(['is_active' => true]);
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->actor = $this->provisionTestSuperAdmin();
@@ -103,6 +105,32 @@ class SalesOrderConfirmationTest extends TestCase
     {
         return ['product_id' => $variant->product_id, 'variant_id' => $variant->id, 'quantity' => $quantity,
             'unit_price' => '10.123456', 'discount_amount' => '0', 'tax_amount' => '0'];
+    }
+
+    public function test_existing_sales_order_remains_editable_and_confirmable_after_variant_archival(): void
+    {
+        $order = $this->draft('2');
+        $balance = StockBalance::where('variant_id', $this->variant->id)->where('location_id', $this->branch->id)->firstOrFail();
+        $lifecycle = app(ProductLifecycleManager::class);
+
+        $lifecycle->archiveVariant($this->actor, $this->variant);
+
+        $items = $this->drafts->formItems($order);
+        $this->assertSame($this->variant->id, $items[0]['variant_id']);
+        $order = $this->drafts->update($this->actor, $order, [
+            'location_id' => $this->branch->id,
+            'ordered_at' => $order->ordered_at?->format('Y-m-d H:i:s'),
+            'items' => $items,
+        ], $this->drafts->revision($order));
+
+        $confirmed = $this->workflow->confirm($this->actor, $order, $this->drafts->revision($order));
+
+        $this->assertSame('confirmed', $confirmed->status);
+        $this->assertSame('2.0000', $confirmed->reservations->sole()->quantity_reserved);
+        $this->assertFalse($this->variant->fresh()->is_active);
+        $this->assertSame('10.0000', $balance->fresh()->quantity_on_hand);
+        $this->assertSame('2.0000', $balance->fresh()->quantity_reserved);
+        $this->assertSame('8.0000', $balance->fresh()->quantity_available);
     }
 
     public function test_draft_catalog_changes_require_review_and_confirmed_evidence_stays_frozen(): void

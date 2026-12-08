@@ -15,9 +15,6 @@
             <span>{{ __('pos.stock_explorer.title') }}</span>
         </a>
     @endif
-    @if (isset($cashRefundAction))
-        <span data-pos-online-only>{{ $cashRefundAction }}</span>
-    @endif
     @if (isset($cashInAction, $cashOutAction))
         <details class="fox-pos-cash-movements" data-pos-online-only>
             <summary>@svg('heroicon-o-banknotes')<span>{{ __('pos.actions.cash_movements') }}</span>@svg('heroicon-o-chevron-down')</summary>
@@ -44,5 +41,8 @@
     @else
         <button type="button" data-pos-nav="history">@svg('heroicon-o-clock')<span>{{ __('pos.workspace.history') }}</span></button>
         <button type="button" data-pos-nav="sync">@svg('heroicon-o-arrow-path')<span>{{ __('pos.workspace.sync') }}</span></button>
+    @endif
+    @if (isset($cashRefundAction))
+        {{ $cashRefundAction }}
     @endif
 </dialog>

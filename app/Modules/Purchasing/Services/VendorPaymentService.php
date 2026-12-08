@@ -10,6 +10,7 @@ use App\Modules\Payments\Services\PaymentFingerprint;
 use App\Modules\Payments\Services\PaymentMethods;
 use App\Modules\Payments\Services\PaymentMoney;
 use App\Modules\Purchasing\Models\Supplier;
+use App\Modules\Purchasing\Models\VendorBill;
 use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Treasury\Services\TreasuryService;
 use Illuminate\Database\Eloquent\Collection;
@@ -37,7 +38,48 @@ class VendorPaymentService
     /** @param array{supplier_id: int, location_id: int, payment_method_id: int, treasury_account_id?: ?int, payment_date: string, amount: string|int, currency?: string, external_reference?: ?string, notes?: ?string} $data */
     public function createDraft(User $actor, array $data, string $operationKey): VendorPayment
     {
-        return DB::transaction(function () use ($actor, $data, $operationKey): VendorPayment {
+        return $this->createDraftInternal($actor, $data, $operationKey, false);
+    }
+
+    /**
+     * @param  array{supplier_id: int, location_id: int, payment_method_id: int, treasury_account_id?: ?int, payment_date: string, amount: string|int, currency?: string, external_reference?: ?string, notes?: ?string}  $data
+     * @param  list<array{bill_id: int, amount: string|int, operation_key: string}>  $allocations
+     */
+    public function createSettlementDraft(User $actor, array $data, string $operationKey, array $allocations): VendorPayment
+    {
+        $supplierId = (int) ($data['supplier_id'] ?? 0);
+        $locationId = (int) ($data['location_id'] ?? 0);
+        $billIds = array_values(array_unique(array_filter(array_map(
+            fn (array $allocation): int => (int) ($allocation['bill_id'] ?? 0),
+            $allocations,
+        ), fn (int $id): bool => $id > 0)));
+        if ($supplierId < 1 || $locationId < 1 || $billIds === []) {
+            $this->invalid('supplier_id', __('supplier_lifecycle.archived_payment_requires_bill'));
+        }
+
+        return DB::transaction(function () use ($actor, $data, $operationKey, $supplierId, $locationId, $billIds): VendorPayment {
+            $this->lockRegistry();
+            $this->access->operation($actor, PurchasingPermissions::PAYMENTS_CREATE, $locationId);
+            $supplier = Supplier::whereKey($supplierId)->lockForUpdate()->first();
+            if ($supplier === null) {
+                $this->invalid('supplier_id', __('Choose an existing supplier.'));
+            }
+            $bills = VendorBill::whereKey($billIds)
+                ->where('supplier_id', $supplierId)->where('status', 'posted')
+                ->whereHas('purchaseOrder', fn ($query) => $query->where('supplier_id', $supplierId)->where('location_id', $locationId))
+                ->orderBy('id')->lockForUpdate()->get();
+            if ($bills->count() !== count($billIds)) {
+                $this->invalid('bill_id', __('supplier_lifecycle.archived_payment_requires_bill'));
+            }
+
+            return $this->createDraftInternal($actor, $data, $operationKey, ! $supplier->is_active);
+        }, 3);
+    }
+
+    /** @param array{supplier_id: int, location_id: int, payment_method_id: int, treasury_account_id?: ?int, payment_date: string, amount: string|int, currency?: string, external_reference?: ?string, notes?: ?string} $data */
+    private function createDraftInternal(User $actor, array $data, string $operationKey, bool $allowArchivedSupplier): VendorPayment
+    {
+        return DB::transaction(function () use ($actor, $data, $operationKey, $allowArchivedSupplier): VendorPayment {
             $this->lockRegistry();
             $this->validateKey($operationKey);
             $allowed = ['supplier_id', 'location_id', 'payment_method_id', 'treasury_account_id', 'payment_date', 'amount', 'currency', 'external_reference', 'notes'];
@@ -74,8 +116,12 @@ class VendorPaymentService
 
                 return $existing;
             }
-            if (! Supplier::whereKey($data['supplier_id'])->where('is_active', true)->lockForUpdate()->first()) {
-                $this->invalid('supplier_id', 'Select an active supplier.');
+            $supplier = Supplier::whereKey($data['supplier_id'])->lockForUpdate()->first();
+            if ($supplier === null) {
+                $this->invalid('supplier_id', __('Choose an existing supplier.'));
+            }
+            if (! $supplier->is_active && ! $allowArchivedSupplier) {
+                $this->invalid('supplier_id', __('supplier_lifecycle.new_payment_requires_active'));
             }
             $payment = VendorPayment::create($data + ['method' => $method->code,
                 'idempotency_key' => $operationKey, 'payload_fingerprint' => $hash, 'status' => 'draft', 'created_by' => $actor->id]);
@@ -120,9 +166,6 @@ class VendorPaymentService
             }
             $payload['payment_date'] = $payment->payment_date->format('Y-m-d');
             $this->match($payment->payload_fingerprint, $this->fingerprints->make('purchasing', 'vendor_payment_create', $payload + ['actor_id' => $payment->created_by]));
-            if (! Supplier::whereKey($payment->supplier_id)->where('is_active', true)->lockForUpdate()->first()) {
-                $this->invalid('supplier_id', 'Supplier is inactive.');
-            }
             $method = $this->methods->resolve((int) $payment->payment_method_id, $payment->external_reference);
             if ($method->code !== $payment->method) {
                 $this->invalid('method', 'Payment method evidence changed.');

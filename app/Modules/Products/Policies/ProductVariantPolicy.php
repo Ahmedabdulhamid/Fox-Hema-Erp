@@ -5,7 +5,6 @@ namespace App\Modules\Products\Policies;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Services\ProductsAccess;
-use App\Modules\Products\Services\ProductVariantManager;
 
 class ProductVariantPolicy
 {
@@ -31,7 +30,7 @@ class ProductVariantPolicy
 
     public function delete(User $user, ProductVariant $variant): bool
     {
-        return $this->view($user, $variant) && app(ProductsAccess::class)->allows($user, 'products.variants.delete') && app(ProductVariantManager::class)->canDelete($variant);
+        return $this->view($user, $variant) && app(ProductsAccess::class)->allows($user, 'products.variants.delete');
     }
 
     public function viewReferenceCost(User $user, ProductVariant $variant): bool

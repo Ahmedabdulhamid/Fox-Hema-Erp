@@ -4,6 +4,7 @@ namespace App\Modules\Products\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\Products\Enums\ProductStatus;
 use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
@@ -61,6 +62,9 @@ class ProductVariantManager
                 }
             }
             $wasRecentlyCreated = ! $variant->exists;
+            if ($variant->exists && array_key_exists('is_active', $data) && (bool) $data['is_active'] !== (bool) $variant->is_active) {
+                $this->invalid('is_active', 'product_lifecycle.variant_lifecycle_action');
+            }
             $variant->fill($data);
             $others = $product->variants()->whereNull('unallocated_product_id')->when($variant->exists, fn ($query) => $query->whereKeyNot($variant->id));
             $duplicate = (clone $others)->where('size_id', $variant->size_id)->where('color_id', $variant->color_id)->exists();
@@ -120,7 +124,9 @@ class ProductVariantManager
 
     public function canDelete(ProductVariant $variant): bool
     {
-        return ! app(ProductReferenceChecker::class)->variantIsReferenced($variant)
+        return ! $variant->isUnallocated()
+            && $variant->product->status === ProductStatus::Draft
+            && ! app(ProductReferenceChecker::class)->variantIsReferenced($variant)
             && (! $variant->product->is_active || $variant->product->variants()->whereKeyNot($variant->id)->where('is_active', true)->exists());
     }
 

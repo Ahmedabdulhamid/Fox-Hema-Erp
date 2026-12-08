@@ -76,10 +76,10 @@ class SalesOrderForm
                                                 ->options(fn (Get $get): array => self::productOptions($get))
                                                 ->getSearchResultsUsing(fn (Get $get, string $search): array => app(SalesProductSelection::class)->productOptions(auth()->user(), $get('../../location_id'), $search, $get('brand_id')))
                                                 ->getOptionLabelUsing(function (Get $get, $value): ?string {
-                                                    $query = app(SalesProductSelection::class)->products(auth()->user(), $get('../../location_id'), false);
                                                     $ids = array_values(array_unique(array_column($get('../../items') ?? [], 'product_id')));
+                                                    $query = app(SalesProductSelection::class)->productsForDisplay(auth()->user(), $get('../../location_id'), $ids);
                                                     $products = RequestDisplayData::remember('sales-form-product-labels:'.json_encode([$get('../../location_id'), $ids], JSON_THROW_ON_ERROR),
-                                                        fn (): Collection => $query->whereKey($ids)->get()->keyBy('id'));
+                                                        fn (): Collection => $query->get()->keyBy('id'));
 
                                                     return $products->get($value)?->name;
                                                 })
@@ -169,9 +169,11 @@ class SalesOrderForm
 
     private static function variantOptions(Get $get): array
     {
-        $productIds = array_values(array_unique(array_column($get('../../items') ?? [], 'product_id')));
+        $items = $get('../../items') ?? [];
+        $productIds = array_values(array_unique(array_column($items, 'product_id')));
+        $variantIds = array_values(array_unique(array_column($items, 'variant_id')));
         $selection = app(SalesProductSelection::class);
-        $query = $selection->variants(auth()->user(), $get('../../location_id'))->whereIn('product_id', $productIds);
+        $query = $selection->variants(auth()->user(), $get('../../location_id'), false, $variantIds)->whereIn('product_id', $productIds);
         if ($query->getQuery()->columns === null) {
             $query->select('product_variants.*');
         }
@@ -245,8 +247,8 @@ class SalesOrderForm
 
     private static function displayVariants(array $items, ?int $locationId): Collection
     {
-        $query = app(SalesProductSelection::class)->variants(auth()->user(), $locationId, false);
         $ids = array_values(array_unique(array_column($items, 'variant_id')));
+        $query = app(SalesProductSelection::class)->variants(auth()->user(), $locationId, false, $ids);
         RequestDisplayData::remember('sales-form-definitions:'.json_encode($items, JSON_THROW_ON_ERROR), function () use ($items): bool {
             app(CommercialDefinitions::class)->primeDisplayInputs($items, 'sales');
 

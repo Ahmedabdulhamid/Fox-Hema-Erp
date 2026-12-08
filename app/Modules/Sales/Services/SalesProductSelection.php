@@ -11,10 +11,17 @@ use Illuminate\Database\Eloquent\Builder;
 
 class SalesProductSelection
 {
-    public function variants(?User $actor, ?int $locationId = null, bool $availableOnly = true): Builder
+    public function variants(?User $actor, ?int $locationId = null, bool $availableOnly = true, array $includeInactiveIds = []): Builder
     {
-        $query = ProductVariant::where('is_active', true)->whereNull('unallocated_product_id')
-            ->whereHas('product', fn (Builder $products) => $products->where('is_active', true)->where('status', 'active'));
+        $query = ProductVariant::whereNull('unallocated_product_id')->where(function (Builder $variants) use ($includeInactiveIds): void {
+            $variants->where(function (Builder $available): void {
+                $available->where('is_active', true)
+                    ->whereHas('product', fn (Builder $products) => $products->where('is_active', true)->where('status', 'active'));
+            });
+            if ($includeInactiveIds !== []) {
+                $variants->orWhereIn('product_variants.id', $includeInactiveIds);
+            }
+        });
 
         if ($locationId === null || ! app(SalesAccess::class)->allows($actor, SalesPermissions::VIEW, $locationId)) {
             return $query->whereRaw('1 = 0');
@@ -31,6 +38,16 @@ class SalesProductSelection
     {
         return Product::where('is_active', true)->where('status', 'active')
             ->whereHas('variants', fn (Builder $variants) => $variants->whereIn('id', $this->variants($actor, $locationId, $availableOnly)->select('id')));
+    }
+
+    public function productsForDisplay(?User $actor, ?int $locationId, array $includeIds): Builder
+    {
+        $query = Product::query()->whereKey($includeIds);
+        if ($locationId === null || ! app(SalesAccess::class)->allows($actor, SalesPermissions::VIEW, $locationId)) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query;
     }
 
     public function productOptions(?User $actor, ?int $locationId, string $search = '', mixed $brandId = null): array

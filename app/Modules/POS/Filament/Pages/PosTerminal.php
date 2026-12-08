@@ -12,7 +12,6 @@ use App\Modules\Payments\Filament\CustomerPaymentMutation;
 use App\Modules\Payments\Filament\CustomerSettlementActions;
 use App\Modules\Payments\Models\Customer;
 use App\Modules\Payments\Models\Payment;
-use App\Modules\Payments\Models\PaymentAllocation;
 use App\Modules\Payments\Services\CustomerAccess;
 use App\Modules\Payments\Services\CustomerRefunds;
 use App\Modules\Payments\Services\PaymentsPermissions;
@@ -46,6 +45,7 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Support\Enums\Width;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -60,6 +60,12 @@ use Livewire\WithPagination;
 class PosTerminal extends Page
 {
     use WithPagination;
+
+    /** @var array<string, string>|null */
+    private ?array $posCashRefundSourceCache = null;
+
+    /** @var array<string, string> */
+    private array $posCashRefundAmounts = [];
 
     protected string $view = 'pos.terminal';
 
@@ -242,16 +248,19 @@ class PosTerminal extends Page
     public function posCashRefundAction(): Action
     {
         return Action::make('posCashRefund')->label(__('pos.cash_refund.action'))->button()->color('success')
-            ->icon('heroicon-o-banknotes')->extraAttributes(['class' => 'fox-pos-refund-action'])
+            ->icon('heroicon-o-banknotes')->extraAttributes(['class' => 'fox-pos-pending-refund-action', 'data-pos-online-only' => true])
             ->visible(fn (): bool => $this->currentSession !== null
                 && app(PosAccess::class)->can($this->actor(), PosPermissions::RETURNS)
                 && CustomerSettlementActions::can(PaymentsPermissions::REFUNDS_CREATE, $this->branchId())
                 && CustomerSettlementActions::can(PaymentsPermissions::REFUNDS_POST, $this->branchId()))
+            ->modalHeading(__('pos.cash_refund.action'))
             ->modalDescription(__('pos.cash_refund.notice'))
+            ->modalSubmitActionLabel(__('pos.cash_refund.submit'))
             ->schema([
                 Hidden::make('operation_key')->default(fn (): string => (string) Str::uuid7())->required(),
-                Select::make('source')->label(__('pos.cash_refund.source'))->options(fn (): array => $this->posCashRefundSources())->searchable()->required(),
-                TextInput::make('amount')->label(__('payments.fields.amount'))->inputMode('decimal')->suffix(__('pos.currency'))->required(),
+                Select::make('source')->label(__('pos.cash_refund.source'))->options(fn (): array => $this->posCashRefundSources())->searchable()->live()->required()
+                    ->afterStateUpdated(fn (Set $set, ?string $state): mixed => $set('amount', $state === null ? null : ($this->posCashRefundAmounts[$state] ?? null))),
+                TextInput::make('amount')->label(__('pos.cash_refund.amount'))->inputMode('decimal')->suffix(__('pos.currency'))->required(),
                 Textarea::make('reason')->label(__('payments.fields.reason'))->required()->maxLength(16000),
             ])
             ->action(function (array $data): void {
@@ -264,6 +273,7 @@ class PosTerminal extends Page
                     'payment_id' => $payment->id, 'amount' => $data['amount'], 'refund_date' => today()->toDateString(),
                     'external_reference' => null, 'reason' => $data['reason'],
                 ], $data['operation_key']));
+                $this->refreshPendingRefunds();
                 Notification::make()->title(__('payments.refund_posted'))->body($refund->refund_number)->success()->send();
             });
     }
@@ -312,22 +322,36 @@ class PosTerminal extends Page
     /** @return array<string, string> */
     private function posCashRefundSources(): array
     {
+        if ($this->posCashRefundSourceCache !== null) {
+            return $this->posCashRefundSourceCache;
+        }
+
         $this->authorizeCheckout();
         app(PosAccess::class)->authorize($this->actor(), PosPermissions::RETURNS, $this->branchId());
         $payments = Payment::where('pos_session_id', $this->currentSession->id)->where('created_by', $this->actor()->id)
-            ->where('location_id', $this->branchId())->where('status', 'posted')->whereHas('paymentMethod', fn ($query) => $query->where('type', 'cash'))->get();
+            ->where('location_id', $this->branchId())->where('status', 'posted')->whereHas('paymentMethod', fn ($query) => $query->where('type', 'cash'))
+            ->with(['allocations:id,payment_id,sales_invoice_id'])->get();
+        $creditsByInvoice = SalesCreditNote::whereIn('sales_invoice_id', $payments->flatMap->allocations->pluck('sales_invoice_id')->unique())
+            ->where('location_id', $this->branchId())->where('status', 'posted')->whereNull('cancelled_at')->with('salesInvoice')->get()->groupBy('sales_invoice_id');
         $options = [];
         foreach ($payments as $payment) {
-            $invoiceIds = PaymentAllocation::where('payment_id', $payment->id)->pluck('sales_invoice_id');
-            foreach (SalesCreditNote::whereIn('sales_invoice_id', $invoiceIds)->where('location_id', $this->branchId())->where('status', 'posted')->whereNull('cancelled_at')->get() as $credit) {
+            foreach ($payment->allocations->pluck('sales_invoice_id')->unique()->flatMap(fn (int $invoiceId) => $creditsByInvoice->get($invoiceId, collect())) as $credit) {
                 $amount = app(CustomerRefunds::class)->refundableAmount($this->actor(), $credit, $payment);
                 if (BigDecimal::of($amount)->isPositive()) {
-                    $options[$credit->id.':'.$payment->id] = $credit->credit_note_number.' / '.$payment->payment_number.' / '.$amount.' '.__('pos.currency');
+                    $source = $credit->id.':'.$payment->id;
+                    $options[$source] = $credit->credit_note_number.' / '.$payment->payment_number.' / '.$amount.' '.__('pos.currency');
+                    $this->posCashRefundAmounts[$source] = $amount;
                 }
             }
         }
 
-        return $options;
+        return $this->posCashRefundSourceCache = $options;
+    }
+
+    public function refreshPendingRefunds(): void
+    {
+        $this->posCashRefundSourceCache = null;
+        $this->posCashRefundAmounts = [];
     }
 
     public function getMaxContentWidth(): Width

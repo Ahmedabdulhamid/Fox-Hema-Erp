@@ -26,6 +26,7 @@ use App\Modules\Products\Filament\Resources\Categories\Pages\EditCategory;
 use App\Modules\Products\Filament\Resources\Categories\RelationManagers\ProductsRelationManager;
 use App\Modules\Products\Filament\Resources\Products\Pages\CreateProduct;
 use App\Modules\Products\Filament\Resources\Products\Pages\EditProduct;
+use App\Modules\Products\Filament\Resources\Products\Pages\ListProducts;
 use App\Modules\Products\Filament\Resources\Products\Pages\ViewProduct;
 use App\Modules\Products\Filament\Resources\Products\ProductResource;
 use App\Modules\Products\Filament\Resources\Products\RelationManagers\ImagesRelationManager;
@@ -40,10 +41,12 @@ use App\Modules\Products\Models\Size;
 use App\Modules\Products\Services\ProductAssignmentManager;
 use App\Modules\Products\Services\ProductCatalogManager;
 use App\Modules\Products\Services\ProductImageManager;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Products\Services\ProductPermissions;
 use App\Modules\Products\Services\ProductReferenceChecker;
 use App\Modules\Products\Services\ProductsAccess;
 use App\Modules\Products\Services\ProductVariantManager;
+use App\Modules\Products\Services\UnallocatedVariantService;
 use App\Modules\Purchasing\Models\PurchaseOrderItem;
 use App\Modules\Purchasing\Models\VendorBillItem;
 use App\Modules\Sales\Models\SalesDelivery;
@@ -105,6 +108,19 @@ class ProductsManagementTest extends TestCase
         $this->actingAs($user);
 
         return [$user, $location, $role];
+    }
+
+    private function stockBalance(ProductVariant $variant, string $onHand, string $reserved, string $available): StockBalance
+    {
+        $location = Location::create(['name' => 'Lifecycle test '.Str::uuid(), 'type' => 'warehouse', 'is_active' => true]);
+
+        return StockBalance::create([
+            'variant_id' => $variant->id,
+            'location_id' => $location->id,
+            'quantity_on_hand' => $onHand,
+            'quantity_reserved' => $reserved,
+            'quantity_available' => $available,
+        ]);
     }
 
     private function reject(callable $operation, string $exception = ValidationException::class): void
@@ -315,8 +331,8 @@ class ProductsManagementTest extends TestCase
 
     public function test_product_form_saves_selected_status_on_creation_and_editing(): void
     {
-        $this->admin();
-        foreach (['draft' => ProductStatus::Draft, 'active' => ProductStatus::Active, 'archived' => ProductStatus::Archived] as $status => $expected) {
+        $actor = $this->admin();
+        foreach (['draft' => ProductStatus::Draft, 'active' => ProductStatus::Active] as $status => $expected) {
             Livewire::test(CreateProduct::class)->assertFormFieldIsEnabled('status')
                 ->fillForm(['name' => 'Status '.$status, 'status' => $status])
                 ->call('create')->assertHasNoFormErrors();
@@ -331,9 +347,13 @@ class ProductsManagementTest extends TestCase
         $this->assertSame(ProductStatus::Active, $product->fresh()->status);
         $this->assertTrue($product->fresh()->is_active);
         Livewire::test(EditProduct::class, ['record' => $product->getRouteKey()])
-            ->fillForm(['status' => 'archived'])->call('save')->assertHasNoFormErrors();
+            ->fillForm(['status' => 'active'])->call('save')->assertHasNoFormErrors();
+        $this->assertSame(ProductStatus::Active, $product->fresh()->status);
+        app(ProductLifecycleManager::class)->archiveProduct($actor, $product);
         $this->assertSame(ProductStatus::Archived, $product->fresh()->status);
         $this->assertFalse($product->fresh()->is_active);
+        Livewire::test(EditProduct::class, ['record' => $product->getRouteKey()])
+            ->assertFormFieldIsDisabled('status');
     }
 
     public static function dimensions(): array
@@ -556,6 +576,204 @@ class ProductsManagementTest extends TestCase
         $this->assertDatabaseMissing('products', ['id' => $product->id]);
         $other = Product::factory()->create(['status' => 'active', 'is_active' => false]);
         $this->reject(fn () => app(ProductCatalogManager::class)->delete($actor, $other));
+    }
+
+    public function test_product_and_variant_lifecycle_preserves_stock_and_independent_states(): void
+    {
+        $actor = $this->admin();
+        $product = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $archivedVariant = ProductVariant::factory()->create(['product_id' => $product->id, 'size_id' => Size::factory()->create()->id, 'is_active' => false]);
+        $first = ProductVariant::factory()->create(['product_id' => $product->id, 'size_id' => Size::factory()->create()->id, 'is_active' => true]);
+        $second = ProductVariant::factory()->create(['product_id' => $product->id, 'size_id' => Size::factory()->create()->id, 'is_active' => true]);
+        $balance = $this->stockBalance($first, '5.0000', '2.0000', '3.0000');
+        $costState = InventoryCostState::factory()->create([
+            'variant_id' => $first->id,
+            'avg_cost' => '25.000000',
+            'on_hand_qty' => '5.0000',
+            'total_value' => '125.0000',
+        ]);
+        $lifecycle = app(ProductLifecycleManager::class);
+
+        $lifecycle->archiveVariant($actor, $first);
+        $this->assertFalse($first->fresh()->is_active);
+        $this->assertTrue($second->fresh()->is_active);
+        $this->assertSame('5.0000', $balance->fresh()->quantity_on_hand);
+        $this->assertSame('2.0000', $balance->fresh()->quantity_reserved);
+        $this->assertSame('125.0000', $costState->fresh()->total_value);
+
+        $lifecycle->reactivateVariant($actor, $first);
+        $this->assertTrue($first->fresh()->is_active);
+        $this->assertSame('5.0000', $balance->fresh()->quantity_on_hand);
+        $this->assertSame('125.0000', $costState->fresh()->total_value);
+
+        $lifecycle->archiveVariant($actor, $first);
+        $lifecycle->archiveVariant($actor, $second);
+        $this->assertSame(ProductStatus::Active, $product->fresh()->status);
+        $this->assertFalse($product->fresh()->is_active);
+
+        $lifecycle->archiveProduct($actor, $product);
+        $this->assertSame(ProductStatus::Archived, $product->fresh()->status);
+        $lifecycle->reactivateProduct($actor, $product);
+        $this->assertSame(ProductStatus::Active, $product->fresh()->status);
+        $this->assertFalse($first->fresh()->is_active);
+        $this->assertFalse($second->fresh()->is_active);
+        $this->assertFalse($archivedVariant->fresh()->is_active);
+
+        $lifecycle->reactivateVariant($actor, $first);
+        $this->assertTrue($product->fresh()->is_active);
+        $this->assertSame('5.0000', $balance->fresh()->quantity_on_hand);
+        $this->assertSame('125.0000', $costState->fresh()->total_value);
+    }
+
+    public function test_structural_unallocated_variant_cannot_be_archived_individually_or_deleted(): void
+    {
+        $actor = $this->admin();
+        $product = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $structural = app(UnallocatedVariantService::class)->ensure($actor, $product);
+        $balance = $this->stockBalance($structural, '5.0000', '0.0000', '5.0000');
+        $lifecycle = app(ProductLifecycleManager::class);
+
+        $this->reject(fn () => $lifecycle->archiveVariant($actor, $structural));
+        $this->assertFalse($lifecycle->canDeleteVariant($structural));
+        $lifecycle->archiveProduct($actor, $product);
+
+        $this->assertSame(ProductStatus::Archived, $product->fresh()->status);
+        $this->assertTrue($structural->fresh()->is_active);
+        $this->assertTrue($structural->fresh()->isUnallocated());
+        $this->assertSame('5.0000', $balance->fresh()->quantity_on_hand);
+    }
+
+    public function test_archive_action_shows_stock_warning_and_bulk_lifecycle_actions_notify(): void
+    {
+        $actor = $this->admin();
+        $product = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $variant = ProductVariant::factory()->create(['product_id' => $product->id]);
+        $this->stockBalance($variant, '5.0000', '0.0000', '5.0000');
+        $page = Livewire::test(ListProducts::class);
+
+        $page->mountAction(TestAction::make('archive')->table($product))
+            ->assertMountedActionModalSee(__('product_lifecycle.stock_label'))
+            ->assertMountedActionModalSee('5')
+            ->callMountedAction()
+            ->assertNotified(__('product_lifecycle.product_archived'));
+        $this->assertSame(ProductStatus::Archived, $product->fresh()->status);
+
+        $bulkProduct = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $bulkPage = Livewire::test(ListProducts::class)->selectTableRecords([$bulkProduct->id])
+            ->callAction(TestAction::make('archiveSelected')->table()->bulk())
+            ->assertNotified(__('product_lifecycle.bulk.result', ['successful' => 1, 'blocked' => 0]));
+        $this->assertSame(ProductStatus::Archived, $bulkProduct->fresh()->status);
+
+        $bulkPage->set('activeTab', 'archived')->selectTableRecords([$bulkProduct->id])
+            ->callAction(TestAction::make('reactivateSelected')->table()->bulk())
+            ->assertNotified(__('product_lifecycle.bulk.result', ['successful' => 1, 'blocked' => 0]));
+        $this->assertSame(ProductStatus::Active, $bulkProduct->fresh()->status);
+        $this->assertSame('المخزون', trans('product_lifecycle.stock_label', [], 'ar'));
+
+        $eligibleDraft = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        $blockedDraft = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        $blockedVariant = ProductVariant::factory()->create(['product_id' => $blockedDraft->id]);
+        $this->stockBalance($blockedVariant, '2.0000', '0.0000', '2.0000');
+        Livewire::test(ListProducts::class)->set('activeTab', 'all')->selectTableRecords([$eligibleDraft->id, $blockedDraft->id])
+            ->callAction(TestAction::make('deleteSelected')->table()->bulk())
+            ->assertNotified(__('product_lifecycle.bulk.result', ['successful' => 1, 'blocked' => 1]));
+        $this->assertDatabaseMissing('products', ['id' => $eligibleDraft->id]);
+        $this->assertDatabaseHas('products', ['id' => $blockedDraft->id]);
+    }
+
+    public function test_permanent_deletion_accepts_only_unreferenced_drafts(): void
+    {
+        $actor = $this->admin();
+        $lifecycle = app(ProductLifecycleManager::class);
+        $unused = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        ProductVariant::factory()->create(['product_id' => $unused->id]);
+        $this->assertTrue($lifecycle->deleteProduct($actor, $unused));
+
+        $used = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        $variant = ProductVariant::factory()->create(['product_id' => $used->id]);
+        $this->stockBalance($variant, '5.0000', '0.0000', '5.0000');
+        $this->reject(fn () => $lifecycle->deleteProduct($actor, $used));
+        $this->assertDatabaseHas('products', ['id' => $used->id]);
+    }
+
+    public function test_product_and_variant_delete_actions_remain_visible_and_explain_blockers(): void
+    {
+        $this->admin();
+        $usedProduct = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        $usedVariant = ProductVariant::factory()->create(['product_id' => $usedProduct->id]);
+        $this->stockBalance($usedVariant, '5.0000', '0.0000', '5.0000');
+
+        Livewire::test(ListProducts::class)->set('activeTab', 'all')
+            ->assertActionVisible(TestAction::make('permanentDelete')->table($usedProduct))
+            ->callAction(TestAction::make('permanentDelete')->table($usedProduct))
+            ->assertNotified(__('product_lifecycle.delete_blocked'));
+        $this->assertStringContainsString(
+            __('product_lifecycle.references.stock_balances'),
+            implode(' ', app(ProductLifecycleManager::class)->productDeletionBlockers($usedProduct)),
+        );
+        $this->assertDatabaseHas('products', ['id' => $usedProduct->id]);
+
+        $referencedProduct = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        $referencedVariant = ProductVariant::factory()->create(['product_id' => $referencedProduct->id, 'is_active' => false]);
+        $this->stockBalance($referencedVariant, '1.0000', '0.0000', '1.0000');
+        $this->assertTrue(auth()->user()->can('delete', $referencedVariant));
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $referencedProduct, 'pageClass' => EditProduct::class])
+            ->assertActionVisible(TestAction::make('permanentDelete')->table($referencedVariant))
+            ->callAction(TestAction::make('permanentDelete')->table($referencedVariant))
+            ->assertNotified(__('product_lifecycle.delete_blocked'));
+        $this->assertStringContainsString(
+            __('product_lifecycle.references.stock_balances'),
+            implode(' ', app(ProductLifecycleManager::class)->variantDeletionBlockers($referencedVariant)),
+        );
+        $this->assertStringContainsString(
+            __('product_lifecycle.blockers.archived_variant'),
+            implode(' ', app(ProductLifecycleManager::class)->variantDeletionBlockers($referencedVariant)),
+        );
+        $this->assertDatabaseHas('product_variants', ['id' => $referencedVariant->id]);
+
+        $activeProduct = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        Livewire::test(ListProducts::class)
+            ->assertActionVisible(TestAction::make('permanentDelete')->table($activeProduct))
+            ->callAction(TestAction::make('permanentDelete')->table($activeProduct))
+            ->assertNotified(__('product_lifecycle.delete_blocked'));
+        $this->assertStringContainsString(
+            __('product_lifecycle.blockers.active_product'),
+            implode(' ', app(ProductLifecycleManager::class)->productDeletionBlockers($activeProduct)),
+        );
+
+        $archivedProduct = Product::factory()->create(['status' => 'archived', 'is_active' => false]);
+        Livewire::test(ListProducts::class)->set('activeTab', 'all')
+            ->assertActionVisible(TestAction::make('permanentDelete')->table($archivedProduct))
+            ->callAction(TestAction::make('permanentDelete')->table($archivedProduct))
+            ->assertNotified(__('product_lifecycle.delete_blocked'));
+        Livewire::test(ViewProduct::class, ['record' => $archivedProduct->slug])
+            ->assertActionVisible('permanentDelete');
+        Livewire::test(EditProduct::class, ['record' => $archivedProduct->slug])
+            ->assertActionVisible('permanentDelete');
+        $this->assertStringContainsString(
+            __('product_lifecycle.blockers.archived_product'),
+            implode(' ', app(ProductLifecycleManager::class)->productDeletionBlockers($archivedProduct)),
+        );
+
+        $structuralProduct = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        $structuralVariant = app(UnallocatedVariantService::class)->ensure(auth()->user(), $structuralProduct);
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $structuralProduct, 'pageClass' => EditProduct::class])
+            ->assertActionVisible(TestAction::make('permanentDelete')->table($structuralVariant))
+            ->callAction(TestAction::make('permanentDelete')->table($structuralVariant))
+            ->assertNotified(__('product_lifecycle.delete_blocked'));
+        $this->assertDatabaseHas('product_variants', ['id' => $structuralVariant->id]);
+    }
+
+    public function test_product_and_variant_delete_actions_are_hidden_without_delete_permission(): void
+    {
+        $this->scoped(['products.view']);
+        $product = Product::factory()->create(['status' => 'archived', 'is_active' => false]);
+        $variant = ProductVariant::factory()->create(['product_id' => $product->id]);
+
+        Livewire::test(ListProducts::class)->set('activeTab', 'all')
+            ->assertActionHidden(TestAction::make('permanentDelete')->table($product));
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->assertActionHidden(TestAction::make('permanentDelete')->table($variant));
     }
 
     public function test_variant_owner_cannot_be_forged(): void

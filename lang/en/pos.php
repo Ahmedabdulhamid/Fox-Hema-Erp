@@ -9,9 +9,11 @@ return [
     'late_summary' => ':count late sale(s), EGP :amount; current cash difference: :difference',
     'late_review_required' => 'Supervisor review required',
     'cash_refund' => [
-        'action' => 'POS refund (online)',
-        'source' => 'Posted Credit Note / original cash receipt / refundable amount',
-        'notice' => 'Online only. Confirm that cash is being handed to the customer from your open shift drawer. This posts one refund using the original receipt account and method.',
+        'action' => 'Pending Refunds',
+        'source' => 'Refund source',
+        'amount' => 'Remaining refundable amount',
+        'notice' => 'Confirm the pending cash refund from the open shift drawer.',
+        'submit' => 'Post refund',
     ],
     'workspace' => ['sales' => 'Sales', 'returns' => 'Returns', 'history' => 'History', 'sync' => 'Sync', 'more' => 'More'],
     'history' => [
@@ -99,6 +101,8 @@ return [
         'cashReceivedShort' => 'Cash received is less than the applied cash amount.',
         'outboxPending' => 'The saved offline sales limit has been reached. Reconnect to synchronize; saved sales are preserved.',
         'outboxMembership' => 'This saved transaction has no verified membership in this outbox. Reconnect for review; its evidence is preserved.',
+        'outboxRecovered' => 'Offline access was refreshed safely. The catalog is ready.',
+        'outboxRecoveryRequired' => 'Saved offline transactions need review in Synchronization. Nothing was deleted.',
         'cancelled' => 'Local test sale cancelled; original evidence preserved.',
         'archived' => 'Historical orphan archived; no current posting. Original acknowledgement preserved.',
         'title' => 'Offline sales', 'catalog' => 'Saved catalog', 'currency' => 'EGP',

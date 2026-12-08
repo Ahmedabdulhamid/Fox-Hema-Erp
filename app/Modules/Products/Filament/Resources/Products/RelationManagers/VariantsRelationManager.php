@@ -3,11 +3,13 @@
 namespace App\Modules\Products\Filament\Resources\Products\RelationManagers;
 
 use App\Models\MoneyFormatter;
+use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Inventory\Services\ProductInventorySummary;
 use App\Modules\InventoryCosting\Services\ProfitabilityCalculator;
 use App\Modules\Products\Filament\MasterDetail;
+use App\Modules\Products\Filament\ProductLifecycleActions;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Filament\Resources\Products\Schemas\ProductInfolist;
 use App\Modules\Products\Filament\Resources\Products\Schemas\ProductVariantFields;
@@ -20,7 +22,6 @@ use App\Modules\Products\Services\VariantInventoryValuation;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\CreateAction;
-use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
@@ -90,7 +91,7 @@ class VariantsRelationManager extends RelationManager
                     $query->select(['product_variants.id', 'product_variants.uuid', 'product_id', 'unallocated_product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'is_active', 'created_at', 'updated_at']);
                 }
 
-                return $query->with(['product.images', 'product.brand', 'images', 'size', 'color']);
+                return $query->with(['product.images', 'product.brand', 'images', 'size', 'color'])->withSum('stockBalances', 'quantity_on_hand');
             })->columns([
                 TextColumn::make('sku')->formatStateUsing(fn ($state, $record) => view('components.product-line-identity', ['variant' => $record, 'title' => $state]))
                     ->label(__('SKU'))->searchable()->width('12rem')->grow(false),
@@ -117,6 +118,7 @@ class VariantsRelationManager extends RelationManager
                     ->visible(fn (): bool => app(ProductsAccess::class)->referenceCost(auth()->user()))
                     ->formatStateUsing(fn ($state): string => MoneyFormatter::precise($state))->width('8rem')->grow(false),
                 IconColumn::make('is_active')->label(__('Active'))->boolean()->alignCenter()->width('4rem')->grow(false),
+                TextColumn::make('stock_balances_sum_quantity_on_hand')->label(__('product_lifecycle.stock_label'))->formatStateUsing(fn ($state): string => QuantityFormatter::format((string) ($state ?? 0)))->width('6rem')->grow(false),
                 TextColumn::make('estimated_profitability')->label(__('Estimated profitability'))->toggleable(isToggledHiddenByDefault: true)->visible(fn (): bool => app(ProductsAccess::class)->referenceCost(auth()->user()))
                     ->state('estimated')->formatStateUsing(fn (ProductVariant $record) => view('components.profitability-summary', ['profitability' => app(ProfitabilityCalculator::class)->preview(
                         $this->usesUnifiedPrice() ? $this->sharedSellingPrice() : $record->sale_price, $record->cost_price,
@@ -154,8 +156,8 @@ class VariantsRelationManager extends RelationManager
                         }), $this->getMountedActionSchema()?->getStatePath());
                     }),
             ])->recordActions([
-                MasterDetail::action(fn (): array => ProductInfolist::variantDetails()),
                 ActionGroup::make([
+                    MasterDetail::action(fn (): array => ProductInfolist::variantDetails()),
                     Action::make('inventoryValuation')->label(__('Inventory Valuation'))->icon('heroicon-o-calculator')
                         ->visible($canViewValuation)
                         ->authorize(fn (ProductVariant $record): bool => (int) $record->product_id === (int) $this->getOwnerRecord()->id
@@ -178,7 +180,7 @@ class VariantsRelationManager extends RelationManager
                         ->visible(fn (ProductVariant $record): bool => ! $record->isUnallocated())
                         ->authorize(fn (ProductVariant $record): bool => auth()->user()->can('view', $record) && auth()->user()->can('view', $this->getOwnerRecord()))
                         ->url(fn (ProductVariant $record): string => route('products.variants.barcode-label', $record))->openUrlInNewTab(),
-                    DeleteAction::make()->using(fn (ProductVariant $record): bool => ProductMutation::run(fn () => app(ProductVariantManager::class)->delete(auth()->user(), $this->getOwnerRecord(), $record))),
+                    ...ProductLifecycleActions::variantActions(),
                 ])->label(__('More actions'))->icon('heroicon-m-ellipsis-vertical')->iconButton()->color('gray')->size('sm')->tooltip(__('More actions')),
             ]);
     }

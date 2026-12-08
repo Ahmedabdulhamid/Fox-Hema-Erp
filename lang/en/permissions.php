@@ -193,7 +193,8 @@ return [
         ],
         'suppliers' => [
             'create' => 'Create Suppliers',
-            'deactivate' => 'Deactivate Suppliers',
+            'deactivate' => 'Archive Suppliers',
+            'delete' => 'Permanently Delete Suppliers',
             'import' => 'Import Suppliers',
             'export' => 'Export Suppliers',
             'update' => 'Update Suppliers',

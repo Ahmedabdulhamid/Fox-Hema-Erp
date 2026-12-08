@@ -13,8 +13,10 @@ use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Models\VendorBill;
 use App\Modules\Purchasing\Models\VendorPayment;
 use App\Modules\Purchasing\Models\VendorPaymentAllocation;
+use App\Modules\Purchasing\Services\PurchaseSettlement;
 use App\Modules\Purchasing\Services\PurchasingPermissions;
 use App\Modules\Purchasing\Services\SupplierFinancialBalances;
+use App\Modules\Purchasing\Services\SupplierService;
 use App\Modules\Purchasing\Services\VendorPaymentAllocationService;
 use App\Modules\Purchasing\Services\VendorPaymentService;
 use App\Modules\Treasury\Models\TreasuryAccount;
@@ -139,6 +141,33 @@ class VendorPaymentsTest extends TestCase
         $this->assertDatabaseCount('payments', 0);
         $this->assertDatabaseCount('payment_allocations', 0);
         $this->assertSame(1, AuthEvent::where('event', 'vendor_payment_posted')->count());
+    }
+
+    public function test_archived_supplier_can_receive_a_payment_settled_against_an_existing_bill(): void
+    {
+        $bill = $this->bill('10000');
+        $pending = $this->draft(['amount' => '1000']);
+        app(SupplierService::class)->archive($this->actor, $this->supplier);
+        $this->invalid(fn () => $this->draft());
+        $this->assertSame('posted', $this->payments->post($this->actor, $pending)->status);
+        $allocationKey = (string) Str::uuid7();
+
+        $payment = app(PurchaseSettlement::class)->pay($this->actor, [
+            'supplier_id' => $this->supplier->id,
+            'location_id' => $this->branch->id,
+            'treasury_account_id' => $this->cash->id,
+            'payment_method_id' => $this->method->id,
+            'payment_date' => '2026-10-24',
+            'amount' => '10000',
+        ], (string) Str::uuid7(), [[
+            'bill_id' => $bill->id,
+            'amount' => '10000',
+            'operation_key' => $allocationKey,
+        ]]);
+
+        $this->assertSame('posted', $payment->status);
+        $this->assertFalse($payment->supplier->is_active);
+        $this->assertSame(['paid' => '10000.0000', 'outstanding' => '0.0000'], $this->balances->bill($this->actor, $bill));
     }
 
     public function test_full_partial_and_multiple_payments_preserve_document_status(): void

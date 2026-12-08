@@ -3,9 +3,11 @@
 namespace App\Modules\Purchasing\Services;
 
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\AccessManagement\Services\AuditLogger;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Purchasing\Models\Supplier;
 use Closure;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +17,10 @@ use Illuminate\Validation\ValidationException;
 
 class SupplierService
 {
-    public function __construct(private readonly PurchasingAccess $access) {}
+    public function __construct(
+        private readonly PurchasingAccess $access,
+        private readonly SupplierReferenceChecker $references,
+    ) {}
 
     public function create(User $actor, array $data): Supplier
     {
@@ -31,12 +36,105 @@ class SupplierService
 
     public function activate(User $actor, Supplier $supplier): Supplier
     {
-        return $this->setActive($actor, $supplier, true);
+        return $this->reactivate($actor, $supplier);
     }
 
     public function deactivate(User $actor, Supplier $supplier): Supplier
     {
+        return $this->archive($actor, $supplier);
+    }
+
+    public function archive(User $actor, Supplier $supplier): Supplier
+    {
         return $this->setActive($actor, $supplier, false);
+    }
+
+    public function reactivate(User $actor, Supplier $supplier): Supplier
+    {
+        return $this->setActive($actor, $supplier, true);
+    }
+
+    public function archiveMany(User $actor, array $supplierIds): int
+    {
+        return $this->setActiveMany($actor, $supplierIds, false);
+    }
+
+    public function reactivateMany(User $actor, array $supplierIds): int
+    {
+        return $this->setActiveMany($actor, $supplierIds, true);
+    }
+
+    public function delete(User $actor, Supplier $supplier): void
+    {
+        $result = $this->deleteMany($actor, [$supplier->id]);
+        if (isset($result['blocked'][$supplier->id])) {
+            throw ValidationException::withMessages(['supplier' => $result['blocked'][$supplier->id]]);
+        }
+    }
+
+    /** @return list<string> */
+    public function deletionBlockers(Supplier $supplier): array
+    {
+        $supplier = Supplier::query()->findOrFail($supplier->id);
+        $references = $this->references->referencesFor([$supplier->id])[$supplier->id] ?? [];
+
+        return $references === [] ? [] : [$this->references->deletionReason($references, $supplier->is_active)];
+    }
+
+    /**
+     * @param  list<int>  $supplierIds
+     * @return array{successful: int, blocked: array<int, string>}
+     */
+    public function deleteMany(User $actor, array $supplierIds): array
+    {
+        $supplierIds = $this->normalizeSupplierIds($supplierIds);
+        if ($supplierIds === []) {
+            return ['successful' => 0, 'blocked' => []];
+        }
+
+        return DB::transaction(function () use ($actor, $supplierIds): array {
+            ModuleRegistryLock::acquire();
+            $this->access->authorize($actor, PurchasingPermissions::VIEW);
+            $this->access->authorize($actor, PurchasingPermissions::DELETE);
+            $suppliers = Supplier::whereKey($supplierIds)->orderBy('id')->lockForUpdate()->get();
+            abort_unless($suppliers->count() === count($supplierIds), 404);
+            $references = $this->references->referencesFor($supplierIds);
+            $blocked = [];
+            $successful = 0;
+
+            foreach ($suppliers as $supplier) {
+                $supplierReferences = $references[$supplier->id] ?? [];
+                if ($supplierReferences !== []) {
+                    $blocked[$supplier->id] = $supplier->name.': '.$this->references->deletionReason($supplierReferences, $supplier->is_active);
+
+                    continue;
+                }
+
+                try {
+                    $supplier->delete();
+                } catch (QueryException $exception) {
+                    $sqlState = (string) ($exception->errorInfo[0] ?? $exception->getCode());
+                    if (! in_array($sqlState, ['23000', '23503'], true)) {
+                        throw $exception;
+                    }
+                    $blocked[$supplier->id] = $supplier->name.': '.__(
+                        'supplier_lifecycle.delete_blocked_database',
+                        [
+                            'archived' => $supplier->is_active ? '' : ' '.__('supplier_lifecycle.already_archived'),
+                            'alternative' => $supplier->is_active ? ' '.__('supplier_lifecycle.archive_alternative') : '',
+                        ],
+                    );
+
+                    continue;
+                }
+
+                app(AuditLogger::class)->record('supplier_permanently_deleted', actor: $actor,
+                    metadata: ['supplier_id' => $supplier->id, 'supplier_uuid' => $supplier->uuid]);
+                $successful++;
+            }
+
+            return ['successful' => $successful, 'blocked' => $blocked];
+        }, 3);
     }
 
     /** Shared master data; historical relationships deliberately include inactive suppliers. */
@@ -55,7 +153,7 @@ class SupplierService
                 $this->access->authorize($actor, PurchasingPermissions::VIEW);
                 $this->access->authorize($actor, $supplier === null ? PurchasingPermissions::CREATE : PurchasingPermissions::UPDATE);
                 if (array_key_exists('is_active', $data)) {
-                    throw ValidationException::withMessages(['is_active' => __('Use the Activate or Deactivate action to change supplier status.')]);
+                    throw ValidationException::withMessages(['is_active' => __('supplier_lifecycle.status_change_action')]);
                 }
                 $supplier = $supplier === null ? new Supplier : Supplier::whereKey($supplier->id)->lockForUpdate()->firstOrFail();
                 $values = array_replace(['payment_terms_days' => 0], $supplier->getAttributes(), $data);
@@ -106,15 +204,45 @@ class SupplierService
     {
         abort_unless($supplier->exists, 404);
 
-        return DB::transaction(function () use ($actor, $supplier, $active): Supplier {
+        $this->setActiveMany($actor, [$supplier->id], $active);
+
+        return $supplier->refresh();
+    }
+
+    /** @param list<int> $supplierIds */
+    private function setActiveMany(User $actor, array $supplierIds, bool $active): int
+    {
+        $supplierIds = $this->normalizeSupplierIds($supplierIds);
+        if ($supplierIds === []) {
+            return 0;
+        }
+
+        return DB::transaction(function () use ($actor, $supplierIds, $active): int {
             ModuleRegistryLock::acquire();
             $this->access->authorize($actor, PurchasingPermissions::VIEW);
             $this->access->authorize($actor, PurchasingPermissions::DEACTIVATE);
-            $supplier = Supplier::whereKey($supplier->id)->lockForUpdate()->firstOrFail();
-            $supplier->is_active = $active;
-            $supplier->save();
+            $suppliers = Supplier::whereKey($supplierIds)->orderBy('id')->lockForUpdate()->get();
+            abort_unless($suppliers->count() === count($supplierIds), 404);
+            foreach ($suppliers as $supplier) {
+                if ($supplier->is_active === $active) {
+                    continue;
+                }
 
-            return $supplier;
-        });
+                $supplier->is_active = $active;
+                $supplier->save();
+                app(AuditLogger::class)->record($active ? 'supplier_reactivated' : 'supplier_archived', actor: $actor,
+                    metadata: ['supplier_id' => $supplier->id, 'supplier_uuid' => $supplier->uuid]);
+            }
+
+            return $suppliers->count();
+        }, 3);
+    }
+
+    /** @param list<int> $supplierIds
+     * @return list<int>
+     */
+    private function normalizeSupplierIds(array $supplierIds): array
+    {
+        return array_values(array_unique(array_filter(array_map('intval', $supplierIds), fn (int $id): bool => $id > 0)));
     }
 }
