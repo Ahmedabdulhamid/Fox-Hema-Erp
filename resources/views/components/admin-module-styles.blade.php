@@ -3,7 +3,7 @@
     $path = request()->path();
     $styles = [];
 
-    if ($routeName === 'filament.admin.pages.pos-terminal') {
+    if (in_array($routeName, ['filament.admin.pages.pos-terminal', 'filament.admin.pages.pos-stock-explorer'], true)) {
         $styles[] = 'resources/css/filament/admin/pos-terminal.css';
     }
 

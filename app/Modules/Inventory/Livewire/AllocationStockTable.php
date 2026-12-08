@@ -74,9 +74,9 @@ class AllocationStockTable extends Component implements HasActions, HasSchemas, 
 
         return InventoryFilters::configure($table)->query(fn (): Builder => $service->filter($service->query(auth()->user()), auth()->user(), $this->tableFilters ?? []))
             ->columns([
-                TextColumn::make('product.name')->label(__('Product'))->searchable()->sortable()
+                TextColumn::make('product.name')->label(__('Product'))->searchable()->sortable()->width('22rem')
                     ->action(fn (ProductVariant $record) => $this->mountTableAction('poolDetails', $this->getTableRecordKey($record)))
-                    ->formatStateUsing(fn ($state, ProductVariant $record) => view('components.inventory-product', ['variant' => $record, 'title' => $state])),
+                    ->formatStateUsing(fn ($state, ProductVariant $record) => view('components.inventory-product', ['variant' => $record, 'title' => $state, 'truncateName' => true])),
                 TextColumn::make('product.brand.name')->label(__('Brand'))->placeholder(__('No brand'))->toggleable(),
                 TextColumn::make('sku')->label(__('SKU'))->searchable()->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('barcode')->label(__('Barcode'))->searchable()->placeholder('—')->toggleable(isToggledHiddenByDefault: true),

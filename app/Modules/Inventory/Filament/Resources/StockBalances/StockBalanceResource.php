@@ -55,7 +55,7 @@ class StockBalanceResource extends Resource
     public static function table(Table $table): Table
     {
         return InventoryFilters::configure($table)->columns([
-            TextColumn::make('variant.product.name')->formatStateUsing(fn ($state, $record) => view('components.inventory-product', ['variant' => $record->variant, 'title' => $state]))->label(__('Product'))->searchable()->sortable()
+            TextColumn::make('variant.product.name')->formatStateUsing(fn ($state, $record) => view('components.inventory-product', ['variant' => $record->variant, 'title' => $state, 'truncateName' => true]))->label(__('Product'))->searchable()->sortable()->width('22rem')
                 ->url(fn (StockBalance $record): string => ProductInventory::getUrl(['productUuid' => $record->variant->product->uuid, 'location' => $record->location_id, 'variant' => $record->variant_id])),
             TextColumn::make('variant.product.brand.name')->label(__('Brand'))->placeholder(__('No brand'))->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('variant_label')->label(__('Variant'))->state(fn (StockBalance $record): string => $record->variant->imageLabel())

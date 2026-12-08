@@ -67,7 +67,7 @@ class StockMovementResource extends Resource
         }
 
         return InventoryFilters::configure($table)->columns([
-            TextColumn::make('variant.product.name')->formatStateUsing(fn ($state, $record) => view('components.inventory-product', ['variant' => $record->variant, 'title' => $state]))->label(__('Product'))->searchable()->sortable(),
+            TextColumn::make('variant.product.name')->formatStateUsing(fn ($state, $record) => view('components.inventory-product', ['variant' => $record->variant, 'title' => $state, 'truncateName' => true]))->label(__('Product'))->searchable()->sortable()->width('22rem'),
             TextColumn::make('variant_label')->label(__('Variant'))->state(fn (StockMovement $record): string => $record->variant->imageLabel())
                 ->formatStateUsing(fn ($state, StockMovement $record) => view('components.inventory-variant', ['variant' => $record->variant])),
             TextColumn::make('variant.sku')->toggleable(isToggledHiddenByDefault: true)->label(__('SKU'))->searchable(),

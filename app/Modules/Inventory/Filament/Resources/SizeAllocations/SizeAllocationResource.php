@@ -264,7 +264,8 @@ class SizeAllocationResource extends Resource
     {
         return InventoryFilters::configure($table)->columns([
             TextColumn::make('reference')->label(__('Reference'))->searchable(),
-            TextColumn::make('product.name')->label(__('Product'))->searchable()->formatStateUsing(fn ($state, SizeAllocation $record) => view('components.inventory-product', ['variant' => $record->sourceVariant, 'title' => $state])),
+            TextColumn::make('product.name')->label(__('Product'))->searchable()->width('22rem')
+                ->formatStateUsing(fn ($state, SizeAllocation $record) => view('components.inventory-product', ['variant' => $record->sourceVariant, 'title' => $state, 'truncateName' => true])),
             TextColumn::make('location.name')->label(__('Location')),
             TextColumn::make('allocated_quantity')->label(__('Allocated pieces'))->badge()->color('info')->alignEnd()
                 ->state(fn (SizeAllocation $record): string => QuantityFormatter::format((string) $record->items->reduce(fn (BigDecimal $total, SizeAllocationItem $item): BigDecimal => $total->plus($item->quantity), BigDecimal::zero()))),

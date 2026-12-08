@@ -49,7 +49,7 @@ class QuarantineReceiptResource extends Resource
                 ->searchable(query: fn (Builder $query, string $search) => DocumentPresentation::searchNumber($query, $search)),
             TextColumn::make('location.name')->label(__('returns.branch')),
             TextColumn::make('variant.sku')->toggleable(isToggledHiddenByDefault: true)->label(__('returns.sku'))->searchable(),
-            TextColumn::make('variant.product.name')->formatStateUsing(fn ($state, $record) => view('components.inventory-product', ['variant' => $record->variant, 'title' => $state]))->label(__('returns.product'))->searchable(),
+            TextColumn::make('variant.product.name')->formatStateUsing(fn ($state, $record) => view('components.inventory-product', ['variant' => $record->variant, 'title' => $state, 'truncateName' => true]))->label(__('returns.product'))->searchable()->width('22rem'),
             TextColumn::make('allocation.salesReturn.return_number')->label(__('returns.return_number')),
             TextColumn::make('quantity')->label(__('returns.quantity'))->badge()->color('info')->formatStateUsing(fn ($state): string => QuantityFormatter::format($state)),
             TextColumn::make('provisional_carrying_value')->toggleable(isToggledHiddenByDefault: true)->label(__('returns.provisional_value'))

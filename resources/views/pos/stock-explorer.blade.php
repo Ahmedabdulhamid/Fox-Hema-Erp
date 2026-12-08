@@ -74,7 +74,10 @@
                 <select wire:model.live="availability" aria-label="{{ __('pos.stock_explorer.filters.availability') }}"><option value="all">{{ __('pos.stock_explorer.filters.all_products') }}</option><option value="available">{{ __('pos.stock_explorer.filters.available_products') }}</option><option value="out">{{ __('pos.stock_explorer.filters.out_of_stock_products') }}</option></select>
                 <button type="button" class="fox-pos-button" wire:click="clearFilters">{{ __('pos.stock_explorer.filters.clear') }}</button>
                 <button type="button" class="fox-pos-mobile-filter-button" x-on:click="filtersOpen = true">@svg('heroicon-o-adjustments-horizontal') {{ __('pos.stock_explorer.filters.title') }} @if ($this->activeFilterCount)<span>{{ $this->activeFilterCount }}</span>@endif</button>
-                <div class="fox-pos-stock-explorer-view"><button type="button" @class(['is-selected' => $this->viewMode === 'grid']) wire:click="$set('viewMode', 'grid')">@svg('heroicon-o-squares-2x2')</button><button type="button" @class(['is-selected' => $this->viewMode === 'list']) wire:click="$set('viewMode', 'list')">@svg('heroicon-o-list-bullet')</button></div>
+                <div class="fox-pos-stock-explorer-view" aria-label="{{ __('pos.stock_explorer.title') }}">
+                    <button type="button" @class(['is-selected' => $this->viewMode === 'grid']) wire:click="$set('viewMode', 'grid')" aria-label="{{ __('pos.stock_explorer.grid') }}" aria-pressed="{{ $this->viewMode === 'grid' ? 'true' : 'false' }}">@svg('heroicon-o-squares-2x2')</button>
+                    <button type="button" @class(['is-selected' => $this->viewMode === 'list']) wire:click="$set('viewMode', 'list')" aria-label="{{ __('pos.stock_explorer.list') }}" aria-pressed="{{ $this->viewMode === 'list' ? 'true' : 'false' }}">@svg('heroicon-o-list-bullet')</button>
+                </div>
             </div>
 
             <div class="fox-pos-stock-explorer-count"><strong>{{ $this->results['total'] }}</strong> {{ __('pos.stock_explorer.results') }}</div>
@@ -85,7 +88,7 @@
                     @foreach ($this->results['items'] as $product)
                         <article @class(['fox-pos-stock-explorer-card' => $this->viewMode === 'grid', 'fox-pos-stock-explorer-list-row' => $this->viewMode === 'list']) wire:key="stock-product-{{ $product['id'] }}">
                             <img src="{{ $product['image'] ?: asset('images/product-placeholder.svg') }}" alt="{{ $product['name'] }}" loading="lazy">
-                            <div class="fox-pos-stock-explorer-card-body"><strong>{{ $product['name'] }}</strong><small>{{ collect([$product['brand'], $product['category']])->filter()->join(' · ') }}</small>@if ($product['sku'])<small><bdi>{{ $product['sku'] }}</bdi></small>@endif
+                            <div class="fox-pos-stock-explorer-card-body"><strong title="{{ $product['name'] }}">{{ $product['name'] }}</strong><small>{{ collect([$product['brand'], $product['category']])->filter()->join(' · ') }}</small>@if ($product['sku'])<small><bdi>{{ $product['sku'] }}</bdi></small>@endif
                                 <span class="fox-pos-stock-explorer-price"><bdi>{{ \App\Models\MoneyFormatter::amount($product['price_min']) }} {{ __('pos.currency') }}</bdi></span>
                                 <dl><div><dt>{{ __('pos.stock_explorer.available_quantity') }}</dt><dd><bdi>{{ $quantity::format($product['available_all']) }}</bdi> {{ __('pos.stock_explorer.units') }}</dd></div><div><dt>{{ __('pos.stock_explorer.location_count') }}</dt><dd>{{ $product['location_count'] }}</dd></div></dl>
                                 <button type="button" class="fox-pos-button fox-pos-button--primary" wire:click="openDetails({{ $product['id'] }})" wire:loading.attr="disabled" wire:target="openDetails">{{ __('pos.stock_explorer.view_details') }}</button>
@@ -100,11 +103,14 @@
             @endif
         </main>
 
-        <dialog class="fox-pos-mobile-filter-sheet" x-bind:open="filtersOpen" x-on:click.self="filtersOpen = false">
+        <dialog class="fox-pos-mobile-filter-sheet" x-effect="if (filtersOpen && ! $el.open) $el.showModal(); if (! filtersOpen && $el.open) $el.close()" x-on:close="filtersOpen = false" x-on:click.self="filtersOpen = false">
             <header><h2>{{ __('pos.stock_explorer.filters.title') }}</h2><button type="button" x-on:click="filtersOpen = false">@svg('heroicon-o-x-mark')</button></header>
             <div class="fox-pos-mobile-filter-controls">
                 <label>{{ __('pos.stock_explorer.filters.brand') }}<select wire:model="brandId"><option value="">{{ __('pos.stock_explorer.filters.all_brands') }}</option>@foreach ($this->filterOptions['brands'] as $option)<option value="{{ $option['id'] }}">{{ $option['name'] }}</option>@endforeach</select></label>
                 <label>{{ __('pos.stock_explorer.filters.category') }}<select wire:model="categoryId"><option value="">{{ __('pos.stock_explorer.filters.all_categories') }}</option>@foreach ($this->filterOptions['categories'] as $option)<option value="{{ $option['id'] }}">{{ $option['name'] }}</option>@endforeach</select></label>
+                <label>{{ __('pos.fields.size') }}<select wire:model="sizeId"><option value="">{{ __('pos.stock_explorer.filters.all_sizes') }}</option>@foreach ($this->filterOptions['sizes'] as $option)<option value="{{ $option['id'] }}">{{ $option['name'] }}</option>@endforeach</select></label>
+                <label>{{ __('pos.fields.color') }}<select wire:model="colorId"><option value="">{{ __('pos.stock_explorer.filters.all_colors') }}</option>@foreach ($this->filterOptions['colors'] as $option)<option value="{{ $option['id'] }}">{{ $option['name'] }}</option>@endforeach</select></label>
+                <label>{{ __('pos.stock_explorer.locations') }}<select wire:model="selectedLocationId"><option value="">{{ __('pos.stock_explorer.all_locations') }}</option>@foreach ($this->locations as $location)<option value="{{ $location['id'] }}">{{ $location['name'] }}</option>@endforeach</select></label>
                 <label>{{ __('pos.stock_explorer.filters.availability') }}<select wire:model="availability"><option value="all">{{ __('pos.stock_explorer.filters.all_products') }}</option><option value="available">{{ __('pos.stock_explorer.filters.available_products') }}</option><option value="out">{{ __('pos.stock_explorer.filters.out_of_stock_products') }}</option></select></label>
             </div>
             <footer><button type="button" class="fox-pos-button" wire:click="clearFilters">{{ __('pos.stock_explorer.filters.clear') }}</button><button type="button" class="fox-pos-button fox-pos-button--primary" x-on:click="filtersOpen = false">{{ __('pos.stock_explorer.filters.apply') }}</button></footer>

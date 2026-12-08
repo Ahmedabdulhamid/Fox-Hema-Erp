@@ -186,7 +186,7 @@ class StockReplenishmentRequestResource extends Resource
                 ->getStateUsing(fn (StockReplenishmentRequest $record): ?string => static::imagePath($record))
                 ->disk('public')->defaultImageUrl(asset('images/product-placeholder.svg'))->imageSize(40),
             TextColumn::make('product_name')->label(__('pos.stock_requests.product'))->searchable()->sortable()
-                ->limit(32)->tooltip(fn (mixed $state): ?string => is_string($state) && mb_strlen($state) > 32 ? $state : null)
+                ->limit(40)->tooltip(fn (mixed $state): ?string => is_string($state) && mb_strlen($state) > 40 ? $state : null)->width('18rem')
                 ->description(fn (StockReplenishmentRequest $record): string => collect([
                     filled($record->color) ? __('invoices.color').': '.$record->color : null,
                     filled($record->size) ? __('invoices.size').': '.$record->size : null,

@@ -53,10 +53,10 @@ class InventoryFilters
             if ($key === 'location_id') {
                 $filter->options(fn (): array => app(InventoryAccess::class)->locations(auth()->user(), $permission)->orderBy('name')->pluck('name', 'id')->all());
             } else {
-                $options = fn (InventoryListRecords $livewire, string $search = '', mixed $selected = null): array => app(InventoryWorkspace::class)->options(auth()->user(), $permission, $kind, $key, $livewire->tableDeferredFilters ?? $livewire->tableFilters ?? [], $search, $selected);
-                $filter->options(fn (InventoryListRecords $livewire): array => $options($livewire))
-                    ->getSearchResultsUsing(fn (string $search, InventoryListRecords $livewire): array => $options($livewire, $search))
-                    ->getOptionLabelUsing(fn (mixed $value, InventoryListRecords $livewire): ?string => $options($livewire, selected: $value)[$value] ?? null);
+                $options = fn (InventoryFilterHost $livewire, string $search = '', mixed $selected = null): array => app(InventoryWorkspace::class)->options(auth()->user(), $permission, $kind, $key, $livewire->inventoryFilterState(), $search, $selected);
+                $filter->options(fn (InventoryFilterHost $livewire): array => $options($livewire))
+                    ->getSearchResultsUsing(fn (string $search, InventoryFilterHost $livewire): array => $options($livewire, $search))
+                    ->getOptionLabelUsing(fn (mixed $value, InventoryFilterHost $livewire): ?string => $options($livewire, selected: $value)[$value] ?? null);
             }
             $filter->query(fn (Builder $query, array $data): Builder => app(InventoryWorkspace::class)->catalog($query, [$key => $data], $kind === 'allocations'));
             $filters[] = $filter;

@@ -70,7 +70,8 @@ class InventoryAdjustmentResource extends Resource
     {
         return InventoryFilters::configure($table)->columns([
             TextColumn::make('display_reference')->label(__('Reference'))->searchable(query: fn (Builder $query, string $search): Builder => $query->whereHas('documentNumber', fn (Builder $numbers): Builder => $numbers->where('number', 'like', "%{$search}%"))),
-            TextColumn::make('variant.product.name')->label(__('Product'))->searchable(),
+            TextColumn::make('variant.product.name')->label(__('Product'))->searchable()->limit(40)
+                ->tooltip(fn (?string $state): ?string => filled($state) && mb_strlen($state) > 40 ? $state : null)->width('18rem'),
             TextColumn::make('variant')->label(__('inventory.adjustments.ui.variant'))->state(fn (InventoryAdjustment $record): string => $record->variant->imageLabel()),
             TextColumn::make('location.name')->label(__('Location'))->sortable(),
             TextColumn::make('difference')->label(__('inventory.adjustments.ui.difference'))->state(fn (InventoryAdjustment $record): string => QuantityFormatter::format((string) BigDecimal::of($record->physical_quantity)->minus($record->observed_on_hand))),

@@ -11,7 +11,7 @@ use Filament\Schemas\Schema;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Url;
 
-abstract class InventoryListRecords extends ListRecords
+abstract class InventoryListRecords extends ListRecords implements InventoryFilterHost
 {
     use InteractsWithInventoryProducts;
 
@@ -47,6 +47,12 @@ abstract class InventoryListRecords extends ListRecords
     {
         parent::applyTableFilters();
         $this->dispatch('inventory-filters-applied');
+    }
+
+    /** @return array<string, mixed> */
+    public function inventoryFilterState(): array
+    {
+        return $this->tableDeferredFilters ?? $this->tableFilters ?? [];
     }
 
     public function productGroups(): LengthAwarePaginator

@@ -4,10 +4,13 @@ namespace Tests\Feature;
 
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Services\LocationContext;
+use App\Modules\Inventory\Filament\InventoryFilterHost;
 use App\Modules\Inventory\Filament\Pages\InventoryOverview;
 use App\Modules\Inventory\Filament\Pages\ProductInventory;
+use App\Modules\Inventory\Filament\Resources\InventoryAdjustments\Pages\ListInventoryAdjustments;
 use App\Modules\Inventory\Filament\Resources\QuarantineReceipts\Pages\ListQuarantineReceipts;
 use App\Modules\Inventory\Filament\Resources\QuarantineReceipts\QuarantineReceiptResource;
+use App\Modules\Inventory\Filament\Resources\SizeAllocations\Pages\ListSizeAllocations;
 use App\Modules\Inventory\Filament\Resources\SizeAllocations\SizeAllocationResource;
 use App\Modules\Inventory\Filament\Resources\StockBalances\Pages\ListStockBalances;
 use App\Modules\Inventory\Filament\Resources\StockBalances\StockBalanceResource;
@@ -63,6 +66,24 @@ class InventoryUnifiedInterfaceTest extends TestCase
     {
         return ProductVariant::factory()->create(['product_id' => $this->variant->product_id, 'unallocated_product_id' => $this->variant->product_id,
             'size_id' => null, 'color_id' => null, 'sku' => 'SEPARATE-UNALLOCATED-STOCK']);
+    }
+
+    public function test_inventory_adjustments_and_shared_catalog_pages_use_the_inventory_filter_host(): void
+    {
+        $adjustments = Livewire::test(ListInventoryAdjustments::class)->assertOk();
+
+        $this->assertInstanceOf(InventoryFilterHost::class, $adjustments->instance());
+        $adjustments
+            ->set('tableDeferredFilters.location_id.value', (string) $this->location->id)
+            ->set('tableDeferredFilters.brand.value', (string) $this->variant->product->brand_id)
+            ->call('applyTableFilters')
+            ->assertHasNoErrors()
+            ->call('resetTableFiltersForm')
+            ->assertHasNoErrors();
+
+        foreach ([ListStockBalances::class, ListStockMovements::class, ListQuarantineReceipts::class, ListSizeAllocations::class] as $page) {
+            $this->assertTrue(is_a($page, InventoryFilterHost::class, true));
+        }
     }
 
     public function test_balance_products_group_variants_without_mixing_unallocated_quantities_or_losing_records(): void

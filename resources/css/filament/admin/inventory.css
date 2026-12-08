@@ -101,7 +101,11 @@ html.dark .fox-inventory-page .fi-btn.fi-color-primary { background: var(--inven
 @media (max-width: 639px) { .fox-inventory-kpis { gap: .6rem; } .fox-inventory-kpi { padding: .8rem .65rem; gap: .5rem; } .fox-inventory-kpi-icon { flex-basis: 2.1rem; height: 2.1rem; } .fox-inventory-kpi h2 { font-size: .67rem; } .fox-inventory-kpi strong { font-size: 1.2rem; } .fox-inventory-panel > header { padding: .85rem; align-items: start; } .fox-inventory-chart-key { display: none; } }
 @media (prefers-reduced-motion: reduce) { .fox-inventory-overview { transition: none; } }
 /* Shared Inventory presentation, including resource forms and action drawers. */
-.fox-inventory-page { min-width: 0; }
+.fox-inventory-page { min-width: 0; max-width: 100%; overflow-x: clip; }
+.fox-inventory-page .fi-ta-ctn { max-width: 100%; }
+.fox-inventory-page .fi-ta-main { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
+.fox-inventory-page .fi-ta-cell:has(.fox-inventory-product) { width: 22rem; max-width: 22rem; }
+.fox-inventory-page .fox-inventory-product { width: min(22rem, 75vw); max-width: 100%; }
 .fox-inventory-page .fox-inventory-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; }
 .fox-inventory-page .fox-inventory-kpi { min-height: 5rem; padding: .8rem; gap: .65rem; }
 .fox-inventory-page .fox-inventory-kpi strong { font-size: 1.5rem; }
