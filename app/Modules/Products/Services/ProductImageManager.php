@@ -12,6 +12,7 @@ use App\Modules\Products\Models\ProductVariant;
 use App\Support\SharedPrivateStorage;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -44,9 +45,153 @@ class ProductImageManager
 
         return DB::transaction(function () use ($actor, $product, $data, $variants): ProductImage {
             $image = $this->save($actor, $product, [...$data, 'product_variant_id' => $variants->first()->id]);
+            $image->forceFill(['is_color_shared' => true])->save();
             foreach ($variants->skip(1) as $variant) {
                 $this->copyImageToVariant($image, $variant->id);
             }
+
+            return $image;
+        });
+    }
+
+    /** @return Collection<int, ProductImage> */
+    public function saveManyForColor(User $actor, Product $product, array $data): Collection
+    {
+        $uploads = Arr::wrap($data['upload'] ?? []);
+        if ($uploads === []) {
+            throw ValidationException::withMessages(['upload' => __('Select at least one image.')]);
+        }
+
+        return DB::transaction(function () use ($actor, $product, $data, $uploads): Collection {
+            return collect($uploads)->values()->map(function (UploadedFile $upload, int $index) use ($actor, $product, $data): ProductImage {
+                return $this->saveForColor($actor, $product, [
+                    ...$data,
+                    'upload' => $upload,
+                    'sort_order' => ((int) ($data['sort_order'] ?? 0)) + $index,
+                    'is_primary' => $index === 0 && (bool) ($data['is_primary'] ?? false),
+                ]);
+            });
+        });
+    }
+
+    /** @return Collection<int, ProductImage> */
+    public function replaceColorImages(User $actor, Product $product, array $data): Collection
+    {
+        app(ProductsAccess::class)->authorize($actor, 'products.view');
+        app(ProductsAccess::class)->authorize($actor, 'products.images.update');
+        app(ProductsAccess::class)->authorize($actor, 'products.images.create');
+        $colorId = $data['color_id'] ?? null;
+        if (blank($colorId)) {
+            throw ValidationException::withMessages(['color_id' => __('The selected color is not available for this product.')]);
+        }
+        Validator::make(['color_id' => $colorId], ['color_id' => ['required', 'integer', Rule::exists('colors', 'id')]])->validate();
+        $uploads = Arr::wrap($data['upload'] ?? []);
+        if ($uploads === []) {
+            throw ValidationException::withMessages(['upload' => __('Select at least one image.')]);
+        }
+        Validator::make($data, ['replace_variant_images' => ['sometimes', 'boolean']])->validate();
+        $replaceVariantImages = (bool) ($data['replace_variant_images'] ?? false);
+        unset($data['replace_variant_images']);
+
+        return DB::transaction(function () use ($actor, $product, $data, $colorId, $uploads, $replaceVariantImages): Collection {
+            ModuleRegistryLock::acquire();
+            $product = Product::whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $variantIds = $product->variants()->whereNull('unallocated_product_id')->where('color_id', $colorId)->orderBy('id')->lockForUpdate()->pluck('id');
+            if ($variantIds->isEmpty()) {
+                throw ValidationException::withMessages(['color_id' => __('The selected color is not available for this product.')]);
+            }
+
+            $images = $product->images()->whereIn('product_variant_id', $variantIds)->lockForUpdate()->get();
+            $sharedKeys = $images->groupBy(fn (ProductImage $image): string => $image->disk.'|'.$image->path)
+                ->filter(fn (Collection $assignments): bool => $assignments->contains(fn (ProductImage $image): bool => $image->is_color_shared)
+                    || ($variantIds->count() > 1
+                        && $assignments->pluck('product_variant_id')->unique()->count() === $variantIds->count()))
+                ->keys()->flip();
+            foreach ($images as $image) {
+                if ($replaceVariantImages || $sharedKeys->has($image->disk.'|'.$image->path)) {
+                    $this->removeRecord($image);
+                }
+            }
+
+            return $this->saveManyForColor($actor, $product, [
+                ...$data,
+                'color_id' => $colorId,
+                'upload' => $uploads,
+                'is_primary' => false,
+            ]);
+        });
+    }
+
+    /** @return Collection<int, ProductImage> */
+    public function replaceVariantImages(User $actor, Product $product, array $data): Collection
+    {
+        app(ProductsAccess::class)->authorize($actor, 'products.view');
+        app(ProductsAccess::class)->authorize($actor, 'products.images.update');
+        app(ProductsAccess::class)->authorize($actor, 'products.images.create');
+        $variantId = $data['product_variant_id'] ?? null;
+        Validator::make(['product_variant_id' => $variantId], [
+            'product_variant_id' => ['required', 'integer', Rule::exists('product_variants', 'id')->where('product_id', $product->id)],
+        ])->validate();
+        $uploads = Arr::wrap($data['upload'] ?? []);
+        if ($uploads === []) {
+            throw ValidationException::withMessages(['upload' => __('Select at least one image.')]);
+        }
+
+        return DB::transaction(function () use ($actor, $product, $data, $variantId, $uploads): Collection {
+            ModuleRegistryLock::acquire();
+            $product = Product::whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $variant = $product->variants()->whereKey($variantId)->whereNull('unallocated_product_id')->lockForUpdate()->firstOrFail();
+            $colorVariantIds = $product->variants()->whereNull('unallocated_product_id')
+                ->where('color_id', $variant->color_id)->orderBy('id')->pluck('id');
+            $images = $product->images()->whereIn('product_variant_id', $colorVariantIds)->lockForUpdate()->get();
+            $sharedKeys = $images->groupBy(fn (ProductImage $image): string => $image->disk.'|'.$image->path)
+                ->filter(fn (Collection $assignments): bool => $assignments->contains(fn (ProductImage $image): bool => $image->is_color_shared)
+                    || $assignments->pluck('product_variant_id')->unique()->count() > 1)
+                ->keys()->flip();
+
+            foreach ($images->where('product_variant_id', $variant->id) as $image) {
+                if (! $sharedKeys->has($image->disk.'|'.$image->path)) {
+                    $this->removeRecord($image);
+                }
+            }
+
+            return collect($uploads)->values()->map(function (UploadedFile $upload, int $index) use ($actor, $product, $variant, $data): ProductImage {
+                return $this->save($actor, $product, [
+                    ...$data,
+                    'product_variant_id' => $variant->id,
+                    'upload' => $upload,
+                    'sort_order' => ((int) ($data['sort_order'] ?? 0)) + $index,
+                    'is_primary' => false,
+                ]);
+            });
+        });
+    }
+
+    public function setProductCover(User $actor, Product $product, ProductImage $image): ProductImage
+    {
+        app(ProductsAccess::class)->authorize($actor, 'products.view');
+        app(ProductsAccess::class)->authorize($actor, 'products.images.update');
+
+        return DB::transaction(function () use ($product, $image): ProductImage {
+            ModuleRegistryLock::acquire();
+            $product = Product::whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $image = $product->images()->whereKey($image->id)->lockForUpdate()->firstOrFail();
+            if ($image->disk !== 'public' || ! str_starts_with($image->path, 'products/') || ! Storage::disk($image->disk)->exists($image->path)) {
+                throw ValidationException::withMessages(['record' => __('product_lifecycle.images.choose_available')]);
+            }
+
+            $product->images()->whereNull('product_variant_id')->whereKeyNot($image->id)->update(['is_primary' => false]);
+            if ($image->product_variant_id !== null) {
+                $image = $image->replicate(['uuid']);
+                $image->product_variant_id = null;
+                $image->is_color_shared = false;
+                $image->is_primary = true;
+                $image->save();
+            } else {
+                $image->is_primary = true;
+                $image->save();
+            }
+            app(ReadModelCache::class)->invalidateAfterCommit('catalog', $product->getConnection());
 
             return $image;
         });
@@ -58,15 +203,21 @@ class ProductImageManager
             return;
         }
 
-        $images = $product->images()->whereHas('variant', fn ($query) => $query
-            ->where('color_id', $variant->color_id)
-            ->whereKeyNot($variant->id))
-            ->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')->get()->unique(fn (ProductImage $image): string => $image->disk.'|'.$image->path);
+        $sourceVariants = $product->variants()->whereNull('unallocated_product_id')
+            ->where('color_id', $variant->color_id)->whereKeyNot($variant->id)->pluck('id');
+        $images = $product->images()->whereIn('product_variant_id', $sourceVariants)
+            ->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')->get()
+            ->groupBy(fn (ProductImage $image): string => $image->disk.'|'.$image->path)
+            ->filter(fn (Collection $assignments): bool => $assignments->contains(fn (ProductImage $image): bool => $image->is_color_shared)
+                || ($sourceVariants->count() > 1
+                    && $assignments->pluck('product_variant_id')->unique()->count() === $sourceVariants->count()))
+            ->map->first();
 
         $hasPrimary = false;
         foreach ($images as $image) {
             $copy = $image->replicate(['uuid']);
             $copy->product_variant_id = $variant->id;
+            $copy->is_color_shared = true;
             $copy->is_primary = $image->is_primary && ! $hasPrimary;
             $copy->save();
             $hasPrimary = $hasPrimary || $copy->is_primary;
@@ -81,6 +232,7 @@ class ProductImageManager
 
         $copy = $image->replicate(['uuid']);
         $copy->product_variant_id = $variantId;
+        $copy->is_color_shared = true;
         $copy->save();
 
         return $copy;
@@ -107,7 +259,13 @@ class ProductImageManager
                 ModuleRegistryLock::acquire();
                 $product = Product::whereKey($product->id)->lockForUpdate()->firstOrFail();
                 $image = $image ? $product->images()->whereKey($image->id)->lockForUpdate()->firstOrFail() : new ProductImage(['product_id' => $product->id]);
+                $previousVariantId = $image->product_variant_id;
                 $image->fill(Arr::only($data, ['product_variant_id', 'alt_text', 'sort_order', 'is_primary']));
+                if ($image->exists && array_key_exists('product_variant_id', $data)
+                    && ($previousVariantId === null ? null : (int) $previousVariantId)
+                        !== ($image->product_variant_id === null ? null : (int) $image->product_variant_id)) {
+                    $image->is_color_shared = false;
+                }
                 if ($image->product_variant_id !== null && ! $product->variants()->whereKey($image->product_variant_id)->exists()) {
                     throw ValidationException::withMessages(['product_variant_id' => __('The variant must belong to this product.')]);
                 }
@@ -117,9 +275,9 @@ class ProductImageManager
                 }
                 if ($image->is_primary) {
                     $product->images()->where('product_variant_id', $image->product_variant_id)->when($image->exists, fn ($query) => $query->whereKeyNot($image->id))->update(['is_primary' => false]);
-                    app(ReadModelCache::class)->invalidateAfterCommit('catalog', $product->getConnection());
                 }
                 $image->save();
+                app(ReadModelCache::class)->invalidateAfterCommit('catalog', $product->getConnection());
                 if ($newPath !== null) {
                     DB::table('product_image_cleanup_tasks')->where('disk', 'public')->where('path', $newPath)->delete();
                 }
@@ -217,11 +375,33 @@ class ProductImageManager
         });
     }
 
+    public function deleteShared(User $actor, Product $product, ProductImage $image): bool
+    {
+        app(ProductsAccess::class)->authorize($actor, 'products.view');
+        app(ProductsAccess::class)->authorize($actor, 'products.images.delete');
+
+        return DB::transaction(function () use ($product, $image): bool {
+            ModuleRegistryLock::acquire();
+            $product = Product::whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $image = $product->images()->whereKey($image->id)->lockForUpdate()->firstOrFail();
+            $assignments = $product->images()->where('disk', $image->disk)->where('path', $image->path)->lockForUpdate()->get();
+            foreach ($assignments as $assignment) {
+                $this->removeRecord($assignment);
+            }
+
+            return $assignments->isNotEmpty();
+        });
+    }
+
     /** Internal removal used by authorized catalog/variant deletion transactions. */
     public function removeRecord(ProductImage $image): bool
     {
+        $deleted = (bool) $image->delete();
+        if ($deleted) {
+            app(ReadModelCache::class)->invalidateAfterCommit('catalog', $image->getConnection());
+        }
 
-        return (bool) $image->delete();
+        return $deleted;
     }
 
     public function enqueue(string $disk, string $path, ?\DateTimeInterface $readyAt = null): void

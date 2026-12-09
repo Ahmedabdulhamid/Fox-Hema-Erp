@@ -64,7 +64,7 @@ final class SupplierLifecycleActions
                     $blocked = array_values($result['blocked']);
                     Notification::make()
                         ->title(__('supplier_lifecycle.bulk.result', ['successful' => $result['successful'], 'blocked' => count($blocked)]))
-                        ->body($blocked === [] ? null : implode("\n", array_slice($blocked, 0, 10)))
+                        ->body($blocked === [] ? null : __('supplier_lifecycle.bulk.blocked_guidance'))
                         ->color($blocked !== [] ? 'warning' : 'success')->send();
 
                     return;

@@ -79,17 +79,17 @@ final class ProductLifecycleActions
             ->modalDescription($method === 'archiveProduct' ? __('product_lifecycle.bulk.archive_description') : null)
             ->action(function (Collection $records) use ($method): void {
                 $successful = 0;
-                $blocked = [];
+                $blocked = 0;
                 foreach ($records as $record) {
                     try {
                         app(ProductLifecycleManager::class)->{$method}(auth()->user(), $record);
                         $successful++;
                     } catch (ValidationException $exception) {
-                        $blocked[] = $record->name.': '.implode(' ', array_merge(...array_values($exception->errors())));
+                        $blocked++;
                     }
                 }
-                Notification::make()->title(__('product_lifecycle.bulk.result', ['successful' => $successful, 'blocked' => count($blocked)]))
-                    ->body($blocked === [] ? null : implode("\n", array_slice($blocked, 0, 10)))->color($blocked !== [] ? 'warning' : 'success')->send();
+                Notification::make()->title(__('product_lifecycle.bulk.result', ['successful' => $successful, 'blocked' => $blocked]))
+                    ->body($blocked === 0 ? null : __('product_lifecycle.bulk.blocked_guidance'))->color($blocked > 0 ? 'warning' : 'success')->send();
             })->deselectRecordsAfterCompletion();
     }
 

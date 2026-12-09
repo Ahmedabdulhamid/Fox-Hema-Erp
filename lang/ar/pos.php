@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'pagination' => [
+        'range' => 'عرض :from–:to من :total',
+        'previous' => 'السابق',
+        'next' => 'التالي',
+    ],
     'boot' => [
         'loading' => 'جارٍ تجهيز نقطة البيع...',
         'failed' => 'تعذر إكمال تحميل نقطة البيع. تحقق من الاتصال ثم حاول مرة أخرى.',
@@ -111,6 +116,7 @@ return [
         'categories' => 'تصنيفات المنتجات', 'brand' => 'العلامة التجارية', 'size' => 'المقاس', 'color' => 'اللون',
         'allCategories' => 'الكل', 'allBrands' => 'جميع العلامات', 'allSizes' => 'جميع المقاسات', 'allColors' => 'جميع الألوان',
         'productsCount' => 'المنتجات (:count)', 'noProducts' => 'لا توجد منتجات مطابقة',
+        'paginationRange' => 'عرض :from–:to من :total',
         'outOfStock' => 'غير متوفر', 'stockCount' => 'متوفر (:count)', 'discountBadge' => 'خصم :value%',
         'variants' => 'المقاسات والألوان المتاحة', 'cart' => 'سلة البيع', 'clearCart' => 'إفراغ السلة',
         'unitPrice' => 'سعر الوحدة', 'subtotal' => 'الإجمالي الفرعي', 'discount' => 'الخصم', 'tax' => 'الضريبة',
@@ -511,6 +517,7 @@ return [
         'grid' => 'عرض شبكي',
         'list' => 'عرض قائمة',
         'results' => 'نتائج',
+        'pagination' => 'صفحات مستكشف المخزون',
         'no_results' => 'لا توجد منتجات',
         'no_results_hint' => 'غيّر البحث أو الفلاتر.',
         'current' => 'الموقع الحالي',
@@ -548,6 +555,7 @@ return [
         'return' => 'إرجاع',
         'return_products' => 'إرجاع المنتجات',
         'no_invoices' => 'لا توجد فواتير تطابق عوامل البحث.',
+        'results_count' => ':count فاتورة',
         'pagination' => 'صفحات الفواتير',
         'return_invoice' => 'إرجاع الفاتورة :number',
         'sold_quantity' => 'المباع',

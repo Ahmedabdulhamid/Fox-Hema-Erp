@@ -13,6 +13,7 @@ use Filament\Forms\Components\Select;
 use Filament\Notifications\Notification;
 use Filament\Tables\Contracts\HasTable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use Livewire\Component;
 
 class MasterDataActions
@@ -35,7 +36,8 @@ class MasterDataActions
                         app(MasterDataManager::class)->submitImport(auth()->user(), $resource, $data['file'], $data['mode']);
                         Notification::make()->title(__('master_data.queued'))->success()->send();
                     } catch (\Throwable $exception) {
-                        Notification::make()->title(__('master_data.failed'))->body($exception->getMessage())->danger()->send();
+                        Log::warning('Master data import could not be queued.', ['resource' => $resource, 'exception' => $exception]);
+                        Notification::make()->title(__('master_data.failed'))->body(__('master_data.try_again'))->danger()->send();
                     }
                 }),
             Action::make('exportMasterData')->label(__('Export Excel'))->icon('heroicon-o-arrow-down-tray')

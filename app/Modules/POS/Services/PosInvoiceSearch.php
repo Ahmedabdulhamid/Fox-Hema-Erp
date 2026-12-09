@@ -87,7 +87,7 @@ class PosInvoiceSearch
 
         $paginator = $query->orderByDesc('sales_invoices.invoice_date')
             ->orderByDesc('sales_invoices.id')
-            ->paginate(20, ['sales_invoices.*'], 'invoicePage', $page);
+            ->paginate(10, ['sales_invoices.*'], 'invoicePage', $page);
         $returnLines = app(PosOfflineReturnSources::class)->forInvoices($paginator->getCollection());
 
         return $paginator->through(function (SalesInvoice $invoice) use ($returnLines): array {

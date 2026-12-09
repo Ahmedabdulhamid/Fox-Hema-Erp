@@ -9,12 +9,14 @@ use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Products\Filament\Resources\Colors\Schemas\ColorForm;
 use App\Modules\Products\Filament\Resources\Sizes\Schemas\SizeForm;
 use App\Modules\Products\Models\Color;
+use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
 use App\Modules\Products\Services\ProductCatalogManager;
+use App\Modules\Products\Services\ProductLifecycleManager;
 use App\Modules\Products\Services\ProductsAccess;
 use Filament\Actions\Action;
-use Filament\Forms\Components\CheckboxList;
+use Filament\Actions\ActionGroup;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Repeater\TableColumn as RepeaterTableColumn;
@@ -22,55 +24,67 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Actions as SchemaActions;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\View;
-use Filament\Support\Enums\GridDirection;
 use Illuminate\Support\HtmlString;
 
 class ProductVariantFields
 {
     /** @return array<int, mixed> */
-    public static function matrix(bool $duringProductCreation = false): array
-    {
+    public static function matrix(
+        bool $duringProductCreation = false,
+        array $existingCombinationKeys = [],
+        array $existingVariants = [],
+        array $excludedCombinationKeys = [],
+        ?array $knownColorIds = null,
+        ?array $knownSizeIds = null,
+        ?Product $product = null,
+    ): array {
         $sharedPrefix = $duringProductCreation ? 'variant_' : '';
+        $isEditMode = $product !== null;
+        $knownColorIds ??= collect($existingVariants)->pluck('color_id')->filter()->unique()->values()->all();
+        $knownSizeIds ??= collect($existingVariants)->pluck('size_id')->filter()->unique()->values()->all();
+        sort($knownColorIds);
+        sort($knownSizeIds);
+        if ($existingCombinationKeys === [] && $existingVariants !== []) {
+            $existingCombinationKeys = collect($existingVariants)
+                ->map(fn (array $variant): string => ($variant['color_id'] ?? 'none').':'.($variant['size_id'] ?? 'none'))->all();
+        }
         $access = app(ProductsAccess::class);
         $canViewReferenceCost = $access->referenceCost(auth()->user());
-        $canUpdatePrices = $access->allows(auth()->user(), 'products.update_prices');
-        $canUpdateReferenceCost = $access->allows(auth()->user(), 'products.update_reference_cost');
         /** @var array<int, array{name: string, hex_code: ?string, label: string}>|null $colorCatalog */
         $colorCatalog = null;
         /** @var array<int, string>|null $sizeCatalog */
         $sizeCatalog = null;
-        $loadColorCatalog = static function () use (&$colorCatalog, $access): array {
+        $loadColorCatalog = static function () use (&$colorCatalog, $knownColorIds): array {
             if ($colorCatalog === null) {
-                $colorCatalog = $access->allows(auth()->user(), 'products.variants.create')
-                    ? app(ReadModelCache::class)->remember('catalog', ['variant-builder', 'colors'], fn (): array => Color::query()
-                        ->where('is_active', true)->orderBy('sort_order')->get(['id', 'name', 'hex_code'])
-                        ->mapWithKeys(fn (Color $color): array => [$color->getKey() => [
-                            'name' => $color->name,
-                            'hex_code' => $color->hex_code,
-                            'label' => view('components.inventory-color', ['color' => $color])->render(),
-                        ]])->all())
-                    : [];
+                $colorCatalog = app(ReadModelCache::class)->remember('catalog', ['variant-builder', 'colors', $knownColorIds], fn (): array => Color::query()
+                    ->where(fn ($query) => $query->where('is_active', true)->orWhereIn('id', $knownColorIds))
+                    ->orderBy('sort_order')->orderBy('id')->get(['id', 'name', 'hex_code'])
+                    ->mapWithKeys(fn (Color $color): array => [$color->getKey() => [
+                        'name' => $color->name,
+                        'hex_code' => $color->hex_code,
+                        'label' => view('components.inventory-color', ['color' => $color])->render(),
+                    ]])->all());
             }
 
             return $colorCatalog;
         };
-        $loadSizeCatalog = static function () use (&$sizeCatalog, $access): array {
+        $loadSizeCatalog = static function () use (&$sizeCatalog, $knownSizeIds): array {
             if ($sizeCatalog === null) {
-                $sizeCatalog = $access->allows(auth()->user(), 'products.variants.create')
-                    ? app(ReadModelCache::class)->remember('catalog', ['variant-builder', 'sizes'], fn (): array => Size::query()
-                        ->where('is_active', true)->orderBy('sort_order')->get(['id', 'name'])
-                        ->mapWithKeys(fn (Size $size): array => [$size->getKey() => $size->name])->all())
-                    : [];
+                $sizeCatalog = app(ReadModelCache::class)->remember('catalog', ['variant-builder', 'sizes', $knownSizeIds], fn (): array => Size::query()
+                    ->where(fn ($query) => $query->where('is_active', true)->orWhereIn('id', $knownSizeIds))
+                    ->orderBy('sort_order')->orderBy('id')->get(['id', 'name'])
+                    ->mapWithKeys(fn (Size $size): array => [$size->getKey() => $size->name])->all());
             }
 
             return $sizeCatalog;
         };
-        $sync = static function (array $colorIds, array $sizeIds, array $matrixState, Set $set) use ($loadColorCatalog, $loadSizeCatalog, $sharedPrefix): void {
+        $sync = static function (array $colorIds, array $sizeIds, array $matrixState, Set $set) use ($existingCombinationKeys, $existingVariants, $excludedCombinationKeys, $isEditMode, $knownColorIds, $knownSizeIds, $loadColorCatalog, $loadSizeCatalog, $sharedPrefix): void {
             self::syncMatrix(
                 $set,
                 $colorIds,
@@ -79,6 +93,12 @@ class ProductVariantFields
                 $sizeIds === [] ? [] : $loadSizeCatalog(),
                 $matrixState,
                 $sharedPrefix,
+                $existingCombinationKeys,
+                $existingVariants,
+                $isEditMode,
+                $knownColorIds,
+                $knownSizeIds,
+                $excludedCombinationKeys,
             );
         };
         $syncFromFormState = static function (array $colorIds, array $sizeIds, Get $get, Set $set) use ($duringProductCreation, $sync, $sharedPrefix): void {
@@ -89,17 +109,18 @@ class ProductVariantFields
                 $sharedPrefix.'is_active' => $duringProductCreation ? true : $get($sharedPrefix.'is_active'),
             ], $set);
         };
-        $readMatrixState = static function (CheckboxList $component, mixed $livewire): array {
+        $readMatrixState = static function (Select $component, mixed $livewire): array {
             $state = data_get($livewire, $component->getContainer()->getStatePath(), []);
 
             return is_array($state) ? $state : [];
         };
-        $colors = CheckboxList::make('color_ids')->label(__('Colors'))
+        $colors = Select::make('color_ids')->label(__('Colors'))
             ->options(fn (): array => array_map(fn (array $color): string => $color['label'], $loadColorCatalog()))
-            ->allowHtml()->gridDirection(GridDirection::Row)
-            ->extraAttributes(['class' => 'fox-variant-chip-options fox-variant-color-options'])
+            ->multiple()->searchable()->preload()->allowHtml()->disabled(fn (): bool => ! $access->allows(auth()->user(), 'products.variants.create'))
+            ->hint(fn (Get $get): string => __(':count selected', ['count' => count(self::selectedIds($get('color_ids')))]))
+            ->extraAttributes(['class' => 'fox-variant-multi-select fox-variant-color-select'])
             ->live(debounce: 250)
-            ->afterStateUpdated(function (mixed $state, CheckboxList $component, $livewire, Set $set) use ($readMatrixState, $sync): void {
+            ->afterStateUpdated(function (mixed $state, Select $component, $livewire, Set $set) use ($readMatrixState, $sync): void {
                 $matrixState = $readMatrixState($component, $livewire);
                 $sync(
                     self::selectedIds($state),
@@ -108,12 +129,13 @@ class ProductVariantFields
                     $set,
                 );
             });
-        $sizes = CheckboxList::make('size_ids')->label(__('Sizes'))
+        $sizes = Select::make('size_ids')->label(__('Sizes'))
             ->options(fn (): array => $loadSizeCatalog())
-            ->gridDirection(GridDirection::Row)
-            ->extraAttributes(['class' => 'fox-variant-chip-options fox-variant-size-options'])
+            ->multiple()->searchable()->preload()->disabled(fn (): bool => ! $access->allows(auth()->user(), 'products.variants.create'))
+            ->hint(fn (Get $get): string => __(':count selected', ['count' => count(self::selectedIds($get('size_ids')))]))
+            ->extraAttributes(['class' => 'fox-variant-multi-select fox-variant-size-select'])
             ->live(debounce: 250)
-            ->afterStateUpdated(function (mixed $state, CheckboxList $component, $livewire, Set $set) use ($readMatrixState, $sync): void {
+            ->afterStateUpdated(function (mixed $state, Select $component, $livewire, Set $set) use ($readMatrixState, $sync): void {
                 $matrixState = $readMatrixState($component, $livewire);
                 $sync(
                     self::selectedIds($matrixState['color_ids'] ?? []),
@@ -125,12 +147,14 @@ class ProductVariantFields
 
         $colors->hintActions([
             Action::make('selectAllColors')->label(__('product_lifecycle.select_all'))->link()->size('xs')
+                ->visible(fn (): bool => $access->allows(auth()->user(), 'products.variants.create'))
                 ->action(function (Get $get, Set $set) use ($loadColorCatalog, $syncFromFormState): void {
                     $colorIds = array_keys($loadColorCatalog());
                     $set('color_ids', $colorIds);
                     $syncFromFormState($colorIds, self::selectedIds($get('size_ids')), $get, $set);
                 }),
             Action::make('clearColors')->label(__('product_lifecycle.clear'))->link()->size('xs')
+                ->visible(fn (): bool => $access->allows(auth()->user(), 'products.variants.create'))
                 ->action(fn (Get $get, Set $set) => $syncFromFormState(
                     [],
                     self::selectedIds($get('size_ids')),
@@ -139,6 +163,7 @@ class ProductVariantFields
                 )),
             Action::make('createColor')->label(__('product_lifecycle.create_color'))->icon('heroicon-o-plus')->iconButton()->color('gray')->size('xs')
                 ->schema(ColorForm::components())
+                ->visible(fn (): bool => $access->allows(auth()->user(), 'products.variants.create'))
                 ->authorize(fn (): bool => auth()->user()?->can('create', Color::class) ?? false)
                 ->action(function (array $data, Get $get, Set $set) use (&$colorCatalog, $syncFromFormState): void {
                     $color = ProductMutation::run(
@@ -153,12 +178,14 @@ class ProductVariantFields
         ]);
         $sizes->hintActions([
             Action::make('selectAllSizes')->label(__('product_lifecycle.select_all'))->link()->size('xs')
+                ->visible(fn (): bool => $access->allows(auth()->user(), 'products.variants.create'))
                 ->action(function (Get $get, Set $set) use ($loadSizeCatalog, $syncFromFormState): void {
                     $sizeIds = array_keys($loadSizeCatalog());
                     $set('size_ids', $sizeIds);
                     $syncFromFormState(self::selectedIds($get('color_ids')), $sizeIds, $get, $set);
                 }),
             Action::make('clearSizes')->label(__('product_lifecycle.clear'))->link()->size('xs')
+                ->visible(fn (): bool => $access->allows(auth()->user(), 'products.variants.create'))
                 ->action(fn (Get $get, Set $set) => $syncFromFormState(
                     self::selectedIds($get('color_ids')),
                     [],
@@ -167,6 +194,7 @@ class ProductVariantFields
                 )),
             Action::make('createSize')->label(__('product_lifecycle.create_size'))->icon('heroicon-o-plus')->iconButton()->color('gray')->size('xs')
                 ->schema(SizeForm::components())
+                ->visible(fn (): bool => $access->allows(auth()->user(), 'products.variants.create'))
                 ->authorize(fn (): bool => auth()->user()?->can('create', Size::class) ?? false)
                 ->action(function (array $data, Get $get, Set $set) use (&$sizeCatalog, $syncFromFormState): void {
                     $size = ProductMutation::run(
@@ -180,7 +208,7 @@ class ProductVariantFields
                 }),
         ]);
 
-        $tableColumns = static function () use ($canViewReferenceCost): array {
+        $tableColumns = static function () use ($canViewReferenceCost, $isEditMode): array {
             $columns = [
                 RepeaterTableColumn::make(__('product_lifecycle.color'))->width('16rem'),
                 RepeaterTableColumn::make(__('product_lifecycle.size'))->width('8rem'),
@@ -191,55 +219,23 @@ class ProductVariantFields
                 $columns[] = RepeaterTableColumn::make(__('product_lifecycle.reference_cost'))->width('10rem');
             }
             $columns[] = RepeaterTableColumn::make(__('product_lifecycle.active_status'))->alignCenter()->width('7rem');
+            if ($isEditMode) {
+                $columns[] = RepeaterTableColumn::make(__('product_lifecycle.variant_actions'))->alignCenter()->width('3.5rem');
+            }
 
             return $columns;
         };
-
-        $sharedFields = [
-            TextInput::make($sharedPrefix.'sale_price')->label(__('Shared selling price'))->numeric()->minValue(0)->step('0.0001')->default('0')->live(onBlur: true)
-                ->disabled(! $canUpdatePrices)->dehydrated($canUpdatePrices),
-        ];
-        if ($canViewReferenceCost) {
-            $sharedFields[] = TextInput::make($sharedPrefix.'cost_price')->label(__('product_lifecycle.shared_reference_cost'))->numeric()->minValue(0)->step('0.0001')->live(onBlur: true)
-                ->disabled(! $canUpdateReferenceCost)->dehydrated($canUpdateReferenceCost);
-        }
-        $sharedFields[] = Toggle::make($sharedPrefix.'is_active')->label(__('product_lifecycle.shared_active_status'))->default(true);
-        $sharedFields[] = SchemaActions::make([
-            Action::make('applySharedValues')
-                ->label(__('product_lifecycle.apply_to_all'))
-                ->action(fn (Get $get, Set $set) => self::applySharedValues(
-                    $get,
-                    $set,
-                    $sharedPrefix,
-                    $canUpdatePrices,
-                    $canViewReferenceCost && $canUpdateReferenceCost,
-                )),
-        ])->alignEnd();
 
         $fields = [
             $colors,
             $sizes,
             Hidden::make('variant_count')->default(0)->dehydrated(false),
         ];
-        if (! $duringProductCreation) {
-            $fields[] = Grid::make(['default' => 1, 'md' => $canViewReferenceCost ? 4 : 3])->columnSpanFull()->schema($sharedFields);
-        }
-        if (! $duringProductCreation && $canViewReferenceCost) {
-            $fields[] = View::make('components.profitability-summary')->columnSpanFull()
-                ->viewData(fn (Get $get): array => [
-                    'profitability' => app(ProfitabilityCalculator::class)->preview(
-                        $get($sharedPrefix.'sale_price'),
-                        $get($sharedPrefix.'cost_price'),
-                    ),
-                    'source' => __('product_lifecycle.profitability_preview_source'),
-                    'compact' => true,
-                ]);
-        }
         $variantRepeater = Repeater::make('variants')->label(fn (Get $get): HtmlString => new HtmlString(
-            e(__('product_lifecycle.review_variants')).'<span class="fox-variant-count" aria-label="'.e(__('product_lifecycle.total_variants')).'">'.(int) ($get('variant_count') ?? 0).'</span>',
+            e(__($isEditMode ? 'product_lifecycle.variants_to_edit' : ($existingCombinationKeys === [] ? 'product_lifecycle.review_variants' : 'product_lifecycle.variant_add.new_combinations'))).'<span class="fox-variant-count" aria-label="'.e(__('product_lifecycle.variant_add.new_combinations')).'">'.(int) ($get('variant_count') ?? 0).'</span>',
         ))
             ->table($tableColumns)
-            ->schema(self::make(duringProductCreation: true, matrixRow: true))
+            ->schema(self::make(duringProductCreation: $duringProductCreation, matrixRow: true, product: $product))
             ->defaultItems(0)->compact()->reorderable(false)->addable(false)->columnSpanFull()
             ->extraAttributes(['class' => 'fox-variant-matrix'])
             ->afterStateUpdated(fn (mixed $state, Set $set) => $set('variant_count', count((array) $state)))
@@ -247,7 +243,22 @@ class ProductVariantFields
                 ->label(__('product_lifecycle.remove_variant'))
                 ->icon('heroicon-o-x-mark')
                 ->color('gray')
-                ->size('xs'));
+                ->size('xs')
+                ->visible(fn (Get $get): bool => ! $isEditMode || blank($get('variant_id')))
+                ->before(function (array $arguments, Repeater $component): void {
+                    $rows = (array) $component->getRawState();
+                    $row = $rows[$arguments['item']] ?? null;
+                    if (! is_array($row) || filled($row['variant_id'] ?? null)) {
+                        return;
+                    }
+
+                    $key = ($row['color_id'] ?? 'none').':'.($row['size_id'] ?? 'none');
+                    $livewire = $component->getLivewire();
+                    $livewire->excludedVariantCombinationKeys = array_values(array_unique([
+                        ...$livewire->excludedVariantCombinationKeys,
+                        $key,
+                    ]));
+                }));
         $fields[] = $variantRepeater;
 
         return [
@@ -261,11 +272,13 @@ class ProductVariantFields
         ];
     }
 
-    public static function make(bool $duringProductCreation = false, bool $batchVariantCreation = false, bool $matrixRow = false): array
+    public static function make(bool $duringProductCreation = false, bool $batchVariantCreation = false, bool $matrixRow = false, ?Product $product = null): array
     {
         $access = app(ProductsAccess::class);
+        $isEditMode = $product !== null;
         if ($matrixRow) {
             $fields = [
+                Hidden::make('variant_id'),
                 Hidden::make('color_id'),
                 Hidden::make('size_id'),
                 Hidden::make('color_name')->dehydrated(false),
@@ -334,9 +347,13 @@ class ProductVariantFields
             ->disabled(fn (?ProductVariant $record): bool => $record?->exists ?? false);
         if ($matrixRow) {
             $active->hiddenLabel();
+            $active->disabled(fn (): bool => ! $access->allows(
+                auth()->user(),
+                $isEditMode ? 'products.variants.update' : 'products.variants.create',
+            ) || ($isEditMode && ! (auth()->user()?->can('update', $product) ?? false)));
         }
         if ($access->referenceCost(auth()->user())) {
-            $costPrice = TextInput::make('cost_price')->label(__('Reference cost (not accounting valuation)'))->numeric()->minValue(0)->step('0.0001')->live(onBlur: true)->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))->disabled(! $access->allows(auth()->user(), 'products.update_reference_cost'))->dehydrated($access->allows(auth()->user(), 'products.update_reference_cost'));
+            $costPrice = TextInput::make('cost_price')->label(__('product_lifecycle.reference_cost'))->numeric()->minValue(0)->step('0.0001')->live(onBlur: true)->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))->disabled(! $access->allows(auth()->user(), 'products.update_reference_cost'))->dehydrated($access->allows(auth()->user(), 'products.update_reference_cost'));
             if ($matrixRow) {
                 $costPrice->hiddenLabel();
             }
@@ -356,6 +373,62 @@ class ProductVariantFields
 
         if ($matrixRow) {
             $fields[] = $active;
+        }
+
+        if ($matrixRow && $product !== null) {
+            $fields[] = SchemaActions::make([
+                ActionGroup::make([
+                    Action::make('archiveVariant')->label(__('product_lifecycle.archive'))->icon('heroicon-o-archive-box')->color('warning')
+                        ->visible(fn (Get $get): bool => (bool) $get('is_active')
+                            && $access->allows(auth()->user(), 'products.variants.update')
+                            && (auth()->user()?->can('update', $product) ?? false))
+                        ->requiresConfirmation()->action(function (Get $get, Set $set) use ($product): void {
+                            $variant = $product->variants()->whereKey($get('variant_id'))->firstOrFail();
+                            ProductMutation::run(fn () => app(ProductLifecycleManager::class)->archiveVariant(auth()->user(), $variant), 'variantEditorData');
+                            $set('is_active', false);
+                            Notification::make()->title(__('product_lifecycle.variant_archived'))->success()->send();
+                        }),
+                    Action::make('reactivateVariant')->label(__('product_lifecycle.reactivate'))->icon('heroicon-o-arrow-path')->color('success')
+                        ->visible(fn (Get $get): bool => ! (bool) $get('is_active')
+                            && $access->allows(auth()->user(), 'products.variants.update')
+                            && (auth()->user()?->can('update', $product) ?? false))
+                        ->requiresConfirmation()->action(function (Get $get, Set $set) use ($product): void {
+                            $variant = $product->variants()->whereKey($get('variant_id'))->firstOrFail();
+                            ProductMutation::run(fn () => app(ProductLifecycleManager::class)->reactivateVariant(auth()->user(), $variant), 'variantEditorData');
+                            $set('is_active', true);
+                            Notification::make()->title(__('product_lifecycle.variant_reactivated'))->success()->send();
+                        }),
+                    Action::make('deleteVariant')->label(__('product_lifecycle.delete'))->icon('heroicon-o-trash')->color('danger')
+                        ->visible(fn (): bool => $access->allows(auth()->user(), 'products.variants.delete'))
+                        ->requiresConfirmation()->action(function (Get $get, $livewire) use ($product): void {
+                            $variantId = (int) $get('variant_id');
+                            $variant = $product->variants()->whereKey($variantId)->firstOrFail();
+                            $key = ($variant->color_id ?? 'none').':'.($variant->size_id ?? 'none');
+                            ProductMutation::run(fn () => app(ProductLifecycleManager::class)->deleteVariant(auth()->user(), $variant), 'variantEditorData');
+                            $livewire->excludedVariantCombinationKeys = array_values(array_unique([
+                                ...$livewire->excludedVariantCombinationKeys,
+                                $key,
+                            ]));
+                            $livewire->variantEditorData['variants'] = array_values(array_filter(
+                                $livewire->variantEditorData['variants'] ?? [],
+                                fn (array $row): bool => (int) ($row['variant_id'] ?? 0) !== $variantId,
+                            ));
+                            $livewire->variantEditorData['variant_count'] = count($livewire->variantEditorData['variants']);
+                            Notification::make()->title(__('product_lifecycle.deleted'))->success()->send();
+                        }),
+                ])
+                    ->label(__('product_lifecycle.variant_actions'))
+                    ->icon('heroicon-m-ellipsis-vertical')
+                    ->iconButton()
+                    ->color('gray')
+                    ->size('xs')
+                    ->tooltip(__('product_lifecycle.variant_actions'))
+                    ->dropdownPlacement('bottom-end')
+                    ->visible(fn (Get $get): bool => filled($get('variant_id'))
+                        && (($access->allows(auth()->user(), 'products.variants.update')
+                                && (auth()->user()?->can('update', $product) ?? false))
+                            || $access->allows(auth()->user(), 'products.variants.delete'))),
+            ])->alignEnd();
         }
 
         return $fields;
@@ -414,25 +487,64 @@ class ProductVariantFields
         array $sizes,
         array $matrixState,
         string $sharedPrefix,
+        array $existingCombinationKeys = [],
+        array $existingVariants = [],
+        bool $isEditMode = false,
+        array $knownColorIds = [],
+        array $knownSizeIds = [],
+        array $excludedCombinationKeys = [],
     ): void {
         $colorIds = array_values(array_filter($colorIds, fn (int|string $id): bool => array_key_exists($id, $colors)));
         $sizeIds = array_values(array_filter($sizeIds, fn (int|string $id): bool => array_key_exists($id, $sizes)));
 
-        if ($colorIds === [] && $sizeIds === []) {
+        if (! $isEditMode && $colorIds === [] && $sizeIds === []) {
             $set('variants', []);
             $set('variant_count', 0);
 
             return;
         }
 
-        $existing = collect((array) ($matrixState['variants'] ?? []))->keyBy(
+        $currentVariants = collect((array) ($matrixState['variants'] ?? []));
+        $currentByCombination = $currentVariants->keyBy(
             fn (array $variant): string => ($variant['color_id'] ?? 'none').':'.($variant['size_id'] ?? 'none'),
         );
+        $currentById = $currentVariants->filter(fn (array $variant): bool => filled($variant['variant_id'] ?? null))
+            ->keyBy(fn (array $variant): int => (int) $variant['variant_id']);
         $variants = [];
+
+        if ($isEditMode) {
+            foreach ($existingVariants as $initialVariant) {
+                $variantId = (int) $initialVariant['variant_id'];
+                $variant = $currentById->get($variantId, $initialVariant);
+                $colorId = $initialVariant['color_id'] ?? null;
+                $sizeId = $initialVariant['size_id'] ?? null;
+                $color = $colorId === null ? null : ($colors[$colorId] ?? null);
+                $variants[] = [
+                    ...$initialVariant,
+                    ...$variant,
+                    'variant_id' => $variantId,
+                    'color_id' => $colorId,
+                    'size_id' => $sizeId,
+                    'color_name' => $color['name'] ?? ($initialVariant['color_name'] ?? __('No color')),
+                    'color_hex' => $color['hex_code'] ?? ($initialVariant['color_hex'] ?? null),
+                    'size_name' => $sizeId === null ? __('No size') : ($sizes[$sizeId] ?? ($initialVariant['size_name'] ?? __('No size'))),
+                ];
+            }
+        }
+
+        $newColorIds = array_values(array_diff($colorIds, $knownColorIds));
+        $newSizeIds = array_values(array_diff($sizeIds, $knownSizeIds));
         foreach ($colorIds === [] ? [null] : $colorIds as $colorId) {
             foreach ($sizeIds === [] ? [null] : $sizeIds as $sizeId) {
                 $key = ($colorId ?? 'none').':'.($sizeId ?? 'none');
-                $existingVariant = $existing->get($key, []);
+                if (in_array($key, $existingCombinationKeys, true)
+                    || in_array($key, $excludedCombinationKeys, true)
+                    || ($isEditMode
+                        && ! in_array($colorId, $newColorIds, true)
+                        && ! in_array($sizeId, $newSizeIds, true))) {
+                    continue;
+                }
+                $existingVariant = $currentByCombination->get($key, []);
                 $color = $colorId === null ? null : ($colors[$colorId] ?? null);
                 $variants[] = [
                     ...$existingVariant,
@@ -450,37 +562,5 @@ class ProductVariantFields
         }
         $set('variants', $variants);
         $set('variant_count', count($variants));
-    }
-
-    private static function applySharedValues(
-        Get $get,
-        Set $set,
-        string $sharedPrefix,
-        bool $canUpdatePrices,
-        bool $canUpdateReferenceCost,
-    ): void {
-        $values = [
-            'is_active' => (bool) ($get($sharedPrefix.'is_active') ?? true),
-        ];
-        if ($canUpdatePrices) {
-            $values['sale_price'] = $get($sharedPrefix.'sale_price');
-        }
-        if ($canUpdateReferenceCost) {
-            $values['cost_price'] = $get($sharedPrefix.'cost_price');
-        }
-
-        $variants = (array) $get('variants');
-        foreach ($variants as &$variant) {
-            if (! is_array($variant)) {
-                continue;
-            }
-
-            foreach ($values as $field => $value) {
-                $variant[$field] = $value;
-            }
-        }
-        unset($variant);
-
-        $set('variants', $variants);
     }
 }

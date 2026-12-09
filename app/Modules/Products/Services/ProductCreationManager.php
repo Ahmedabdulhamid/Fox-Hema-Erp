@@ -58,7 +58,7 @@ class ProductCreationManager
             foreach ($images as $key => $values) {
                 $access->authorize($actor, 'products.images.create');
                 abort_if(Arr::hasAny($values, ['path', 'disk', 'product_id', 'product_variant_id', 'variant_key']), 403);
-                $images[$key] = $this->validateAt('images.'.$key, fn () => $imagesManager->validateData($values));
+                $images[$key] = $this->validateAt('images.'.$key, fn (): array => Validator::make($values, ['upload' => ['required', 'array', 'min:1'], 'upload.*' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'], 'color_id' => ['nullable', 'integer']])->validate());
             }
             $product = app(ProductCatalogManager::class)->save($actor, Product::class, $data);
             foreach ($variants as $key => $values) {
@@ -68,7 +68,7 @@ class ProductCreationManager
                 $this->validateAt($kind === 'taxes' ? 'tax_ids' : 'discount_ids', fn () => app(ProductAssignmentManager::class)->sync($actor, $product, $kind, $ids));
             }
             foreach ($images as $key => $values) {
-                $this->validateAt('images.'.$key, fn () => $imagesManager->save($actor, $product, $values));
+                $this->validateAt('images.'.$key, fn () => $imagesManager->saveManyForColor($actor, $product, $values));
             }
 
             return $product;

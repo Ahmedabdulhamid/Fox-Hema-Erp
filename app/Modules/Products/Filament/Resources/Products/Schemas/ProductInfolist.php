@@ -8,6 +8,7 @@ use App\Modules\InventoryCosting\Services\ProfitabilityCalculator;
 use App\Modules\Products\Filament\MasterDetail;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\Products\Services\CommercialMedia;
 use App\Modules\Products\Services\ProductsAccess;
 use App\Modules\Products\Services\SellingPriceResolver;
 use Filament\Infolists\Components\ImageEntry;
@@ -51,12 +52,14 @@ class ProductInfolist
             Grid::make(['default' => 1, 'lg' => 3])->columnSpanFull()->schema([
                 Section::make(__('Product images'))->icon('heroicon-o-photo')->columnSpan(['default' => 1, 'lg' => 1])->extraAttributes(['class' => 'fox-product-gallery'])->schema([
                     ImageEntry::make('gallery')->hiddenLabel()->disk('public')->height(120)
-                        ->state(fn (Product $record): array => RequestDisplayData::remember('product.gallery.'.$record->id, fn (): array => $record->images()->where('disk', 'public')->whereNull('product_variant_id')->orderByDesc('is_primary')->orderBy('sort_order')->pluck('path')->all()))
+                        ->state(fn (Product $record): array => RequestDisplayData::remember('product.gallery.'.$record->id, fn (): array => app(CommercialMedia::class)->productGalleryPaths($record)))
                         ->placeholder(__('No product images')),
-                    RepeatableEntry::make('variant_images')->hiddenLabel()->state(fn (Product $record): Collection => RequestDisplayData::remember('product.variant-images.'.$record->id, fn (): Collection => $record->images()->with(['variant.color', 'variant.size'])->where('disk', 'public')->whereNotNull('product_variant_id')->orderBy('sort_order')->get()))->schema([
-                        ImageEntry::make('path')->hiddenLabel()->disk('public')->height(120),
-                        TextEntry::make('variant_label')->label(__('Variant'))->state(__('General product'))->formatStateUsing(fn ($record) => $record->variant ? view('components.variant-summary', ['variant' => $record->variant]) : __('General product')),
-                    ]),
+                    RepeatableEntry::make('variant_images')->hiddenLabel()->state(fn (Product $record): Collection => RequestDisplayData::remember('product.variant-images.'.$record->id, fn (): Collection => $record->images()
+                        ->with(['variant.color', 'variant.size'])->where('disk', 'public')->whereNotNull('product_variant_id')->orderBy('sort_order')->orderBy('id')->get()
+                        ->filter(fn ($image): bool => app(CommercialMedia::class)->publicUrl($image->path, 'products/') !== asset('images/product-placeholder.svg'))))->schema([
+                            ImageEntry::make('path')->hiddenLabel()->disk('public')->height(120),
+                            TextEntry::make('variant_label')->label(__('Variant'))->state(__('General product'))->formatStateUsing(fn ($record) => $record->variant ? view('components.variant-summary', ['variant' => $record->variant]) : __('General product')),
+                        ]),
                 ]),
                 Section::make(__('Product overview'))->icon('heroicon-o-cube')->columns(2)->columnSpan(['default' => 1, 'lg' => 2])->extraAttributes(['class' => 'fox-record-section'])->schema([
                     TextEntry::make('name')->label(__('Product'))->weight('bold'),

@@ -49,6 +49,7 @@ const labels = {
     sku: 'SKU',
     barcode: 'Barcode',
     productsCount: 'Products: :count',
+    paginationRange: 'Showing :from–:to of :total',
     noProducts: 'No matching products',
     outOfStock: 'Out of stock',
     stockCount: 'In stock: :count',
@@ -282,8 +283,8 @@ async function saveSale(sale) {
     return storeRequest(database, salesStoreName, 'readwrite', (store) => store.put(sale));
 }
 
-async function listSales(key) {
-    const database = await scopedDatabase(key);
+async function listSales(key, requireCatalog = true) {
+    const database = await scopedDatabase(key, requireCatalog);
     return storeRequest(database, salesStoreName, 'readonly', (store) => store.index('scopeKey').getAll(key));
 }
 
@@ -293,8 +294,8 @@ async function listSalesForBranch(branchId, key) {
     return storeRequest(database, salesStoreName, 'readonly', (store) => store.index('branchId').getAll(Number(branchId)));
 }
 
-async function listReturns(key) {
-    const database = await scopedDatabase(key);
+async function listReturns(key, requireCatalog = true) {
+    const database = await scopedDatabase(key, requireCatalog);
     return storeRequest(database, returnsStoreName, 'readonly', (store) => store.index('scopeKey').getAll(key));
 }
 
@@ -1105,7 +1106,12 @@ function mountOfflineUi(panel) {
     catalogToolbar.append(searchLabel, brandFilter.label, sizeFilter.label, colorFilter.label, productCount);
     const products = makeElement('div', 'fox-pos-product-grid');
     products.dataset.localProducts = '';
-    catalog.append(categories, catalogToolbar, products);
+    const productPaginationWrap = makeElement('div', 'fox-pos-pagination-wrap');
+    const productPaginationSummary = makeElement('p', 'fox-pos-pagination-summary');
+    const productPagination = makeElement('nav', 'fox-pos-pagination');
+    productPagination.setAttribute('aria-label', labels.pagination ?? labels.productsCount);
+    productPaginationWrap.append(productPaginationSummary, productPagination);
+    catalog.append(categories, catalogToolbar, products, productPaginationWrap);
 
     const workspace = makeElement('div', 'fox-pos-workspace');
     const cartSection = makeElement('aside', 'fox-pos-cart');
@@ -1293,7 +1299,7 @@ function mountOfflineUi(panel) {
     panel.replaceChildren(toolbar, workspace, returns, receipt, paymentModal);
 
     return {
-        status, refresh, search, products, categories, brand: brandFilter.select, size: sizeFilter.select,
+        status, refresh, search, products, productPaginationWrap, productPaginationSummary, productPagination, categories, brand: brandFilter.select, size: sizeFilter.select,
         color: colorFilter.select, productCount, cart, cartCount, emptyCart, clearCart, subtotal, discount,
         tax, total, checkout: complete, paymentModal, paymentMethod, paymentBaseAmount, paymentSurchargeAmount,
         paymentTotal: paymentAmount, paymentTenders, allocatedAmount, remainingAmount, cashChange,
@@ -1360,8 +1366,10 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     let returnSourceQuery = '';
     let returnSourcePage = 1;
     let returnHistoryPage = 1;
+    let productPage = 1;
     let returnSales = [];
     let localReturns = [];
+    let recoveryEvidenceVisible = false;
     let savingReturn = false;
     let cashReceivedEdited = false;
     let isAddingAdditionalPaymentMethod = false;
@@ -1644,16 +1652,20 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         return sales.some((sale) => belongsToOutbox(sale) && !saleResolved(sale))
             || returns.some((offlineReturn) => belongsToOutbox(offlineReturn) && !returnResolved(offlineReturn));
     };
+    const outboxRecoveryError = () => {
+        const error = new Error(labels.outboxRecoveryRequired);
+        error.outboxAuthorizationFailed = true;
+        return error;
+    };
     const replaceMissingOutbox = async (local) => {
         if (await hasUnresolvedOutboxEvidence(local.offline_outbox.id)) {
+            recoveryEvidenceVisible = true;
             await updateCatalog(key, (existing) => ({ ...existing, offline_outbox: {
                 ...existing.offline_outbox,
                 recovery_blocked: true,
                 recovery_blocked_at: existing.offline_outbox.recovery_blocked_at ?? new Date().toISOString(),
             } }));
-            const error = new Error(labels.outboxRecoveryRequired);
-            error.outboxAuthorizationFailed = true;
-            throw error;
+            throw outboxRecoveryError();
         }
 
         const replacement = { id: uuid(), registered: false };
@@ -1672,11 +1684,12 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         } }));
     };
 
-    const refreshCatalog = async () => {
+    const refreshCatalog = async (retryBlockedOutbox = false) => {
         if (!attached || !wire || !navigator.onLine || elements.refresh.disabled) return;
         elements.refresh.disabled = true;
         elements.status.textContent = labels.refresh;
         let outboxRecovered = false;
+        let outboxVerified = false;
         try {
             const currentCatalog = await readCatalog(key);
             let local = await updateCatalog(key, (existing) => {
@@ -1696,13 +1709,37 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             }
             if (local.offline_outbox.registered) {
                 if (local.offline_outbox.recovery_blocked) {
-                    local = await replaceMissingOutbox(local);
+                    recoveryEvidenceVisible = true;
+                    if (!retryBlockedOutbox) throw outboxRecoveryError();
+                    let verified;
+                    try {
+                        verified = await outboxRequest('verify', local.offline_outbox);
+                    } catch (error) {
+                        if (!error?.missingOutbox) throw error;
+                        throw outboxRecoveryError();
+                    }
+                    local = await updateCatalog(key, (existing) => {
+                        if (existing?.offline_outbox?.id !== local.offline_outbox.id
+                            || !existing.offline_outbox.recovery_blocked) {
+                            throw outboxRecoveryError();
+                        }
+
+                        return { ...existing, offline_outbox: {
+                            ...existing.offline_outbox,
+                            recovery_blocked: false,
+                            verified_at: new Date().toISOString(),
+                            ...(verified.transaction_ids !== null && verified.transaction_ids !== undefined
+                                ? { transaction_ids: verified.transaction_ids }
+                                : {}),
+                        } };
+                    });
                     outboxRecovered = true;
+                    outboxVerified = true;
                 }
                 const verifiedAt = Date.parse(local.offline_outbox.verified_at ?? '');
                 const verificationExpired = !Number.isFinite(verifiedAt)
                     || Date.now() - verifiedAt >= outboxVerificationMaxAge;
-                if (!currentCatalog || verificationExpired || await hasPendingOutboxWork()) {
+                if (!outboxVerified && (!currentCatalog || verificationExpired || await hasPendingOutboxWork())) {
                     let verified;
                     try {
                         verified = await outboxRequest('verify', local.offline_outbox);
@@ -1739,6 +1776,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 : null;
             await saveCatalog(fresh);
             serverCatalog = fresh;
+            recoveryEvidenceVisible = false;
             if (fresh.return_authorization?.can_create_returns && typeof wire.offlineReturnSources === 'function') {
                 try {
                     const sources = new Map();
@@ -1827,6 +1865,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         categoryButtons[0].type = 'button';
         categoryButtons[0].addEventListener('click', () => {
             elements.categories.dataset.selectedCategory = '';
+            productPage = 1;
             renderProducts();
         });
         for (const category of categories) {
@@ -1834,6 +1873,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             button.type = 'button';
             button.addEventListener('click', () => {
                 elements.categories.dataset.selectedCategory = category;
+                productPage = 1;
                 renderProducts();
             });
             categoryButtons.push(button);
@@ -1851,6 +1891,45 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             return [{ product, variants }];
         });
         elements.productCount.textContent = labels.productsCount.replace(':count', formatNumeric(visibleProducts.length));
+        const lastPage = Math.max(1, Math.ceil(visibleProducts.length / 10));
+        productPage = Math.min(productPage, lastPage);
+        const paginatedProducts = visibleProducts.slice((productPage - 1) * 10, productPage * 10);
+        elements.productPagination.replaceChildren();
+        elements.productPaginationWrap.hidden = lastPage <= 1;
+        if (lastPage > 1) {
+            const from = ((productPage - 1) * 10) + 1;
+            const to = Math.min(visibleProducts.length, productPage * 10);
+            elements.productPaginationSummary.textContent = labels.paginationRange
+                .replace(':from', formatNumeric(from))
+                .replace(':to', formatNumeric(to))
+                .replace(':total', formatNumeric(visibleProducts.length));
+            const pageButton = (label, page, options = {}) => {
+                const button = makeElement('button', [options.selected ? 'is-selected' : '', options.navigation ? 'fox-pos-pagination-nav' : ''].filter(Boolean).join(' '), label);
+                button.type = 'button';
+                button.disabled = options.disabled === true;
+                if (options.ariaLabel) button.setAttribute('aria-label', options.ariaLabel);
+                if (options.selected) button.setAttribute('aria-current', 'page');
+                button.addEventListener('click', () => {
+                    productPage = page;
+                    renderProducts();
+                });
+                return button;
+            };
+            elements.productPagination.append(pageButton('‹', Math.max(1, productPage - 1), {
+                disabled: productPage === 1, ariaLabel: labels.previousPage, navigation: true,
+            }));
+            const pages = Array.from({ length: lastPage }, (_, index) => index + 1)
+                .filter((page) => page === 1 || page === lastPage || Math.abs(page - productPage) <= 1);
+            pages.forEach((page, index) => {
+                if (index > 0 && page - pages[index - 1] > 1) {
+                    elements.productPagination.append(makeElement('span', 'fox-pos-pagination-ellipsis', '…'));
+                }
+                elements.productPagination.append(pageButton(formatNumeric(page), page, { selected: page === productPage }));
+            });
+            elements.productPagination.append(pageButton('›', Math.min(lastPage, productPage + 1), {
+                disabled: productPage === lastPage, ariaLabel: labels.nextPage, navigation: true,
+            }));
+        }
         if (!catalog || visibleProducts.length === 0) {
             const empty = makeElement('div', 'fox-pos-no-products');
             empty.append(makeElement('strong', '', catalog ? labels.noProducts : labels.noCatalog));
@@ -1858,7 +1937,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             return;
         }
 
-        for (const { product, variants } of visibleProducts) {
+        for (const { product, variants } of paginatedProducts) {
             const selectedId = Number(product.selected_variant_id ?? product.variants?.find((variant) => variant.id === selectedVariantIds[product.id])?.id);
             const variant = variants.find((candidate) => candidate.id === selectedId) ?? variants[0];
             selectedVariantIds[product.id] = variant.id;
@@ -2282,9 +2361,13 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     };
 
     const renderSales = async () => {
-        const allDeviceSales = [...await assignLocalReferences(key, deviceCode), ...await historicalSalesForSynchronization()];
-        const scopedSales = await listSales(key);
-        const returns = await listReturns(key);
+        const catalogReadyForScope = Boolean(catalog && catalogContexts.get(key) === contextCookie());
+        const scopedSales = catalogReadyForScope
+            ? await assignLocalReferences(key, deviceCode)
+            : recoveryEvidenceVisible ? await listSales(key, false) : await listSales(key);
+        const historicalSales = catalogReadyForScope ? await historicalSalesForSynchronization() : [];
+        const allDeviceSales = [...scopedSales, ...historicalSales];
+        const returns = await listReturns(key, catalogReadyForScope || !recoveryEvidenceVisible);
         returnSales = scopedSales;
         localReturns = returns;
         await refreshLocalStock();
@@ -2424,7 +2507,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         const localReturnReservations = (sourceTransactionId, deliveryItemId) =>
             reservations.get(`${sourceTransactionId}:${deliveryItemId}`) ?? 0n;
         if (hasReturnAuthorization()) scheduleReturnAuthorizationRefresh();
-        if (!hasReturnAuthorization() && navigator.onLine) {
+        if (catalog && !hasReturnAuthorization() && navigator.onLine) {
             void refreshReturnAuthorization().then((refreshed) => {
                 if (refreshed) void renderSales();
             });
@@ -3422,11 +3505,15 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             void syncReturnsSafely();
         }
     };
-    elements.search.addEventListener('input', renderProducts);
-    elements.brand.addEventListener('change', renderProducts);
-    elements.size.addEventListener('change', renderProducts);
-    elements.color.addEventListener('change', renderProducts);
-    elements.refresh.addEventListener('click', refreshCatalog);
+    const resetProductPageAndRender = () => {
+        productPage = 1;
+        renderProducts();
+    };
+    elements.search.addEventListener('input', resetProductPageAndRender);
+    elements.brand.addEventListener('change', resetProductPageAndRender);
+    elements.size.addEventListener('change', resetProductPageAndRender);
+    elements.color.addEventListener('change', resetProductPageAndRender);
+    elements.refresh.addEventListener('click', () => refreshCatalog(true));
     elements.complete.addEventListener('click', completeSale);
     elements.returnSourceSearch.addEventListener('input', () => {
         returnSourceQuery = elements.returnSourceSearch.value;
@@ -3456,7 +3543,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     elements.completeReturn.addEventListener('click', completeReturn);
     elements.refreshReturns.addEventListener('click', async () => {
         elements.refreshReturns.disabled = true;
-        await refreshCatalog();
+        await refreshCatalog(true);
         setReturnStatus(elements.status.textContent);
     });
     elements.checkout.addEventListener('click', () => {
@@ -3555,6 +3642,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
 
     try {
         serverCatalog = await readCatalog(key);
+        recoveryEvidenceVisible = serverCatalog?.offline_outbox?.recovery_blocked === true;
         if (!attached) return;
         await refreshLocalStock();
         if (!attached) return;

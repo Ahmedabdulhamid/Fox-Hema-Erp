@@ -10,6 +10,7 @@ use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
 use Brick\Math\BigDecimal;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -17,6 +18,33 @@ use Illuminate\Validation\ValidationException;
 
 class ProductVariantManager
 {
+    /** @return Collection<int, ProductVariant> */
+    public function createMissing(User $actor, Product $product, array $variants): Collection
+    {
+        app(ProductsAccess::class)->authorize($actor, 'products.view');
+        app(ProductsAccess::class)->authorize($actor, 'products.variants.create');
+
+        return DB::transaction(function () use ($actor, $product, $variants): Collection {
+            ModuleRegistryLock::acquire();
+            $product = Product::whereKey($product->id)->lockForUpdate()->firstOrFail();
+            $existing = $product->variants()->whereNull('unallocated_product_id')->get(['size_id', 'color_id'])
+                ->mapWithKeys(fn (ProductVariant $variant): array => [$this->combinationKey($variant->color_id, $variant->size_id) => true]);
+            $created = collect();
+
+            foreach ($variants as $variant) {
+                $key = $this->combinationKey($variant['color_id'] ?? null, $variant['size_id'] ?? null);
+                if ($existing->has($key)) {
+                    continue;
+                }
+
+                $created->push($this->save($actor, $product, $variant));
+                $existing->put($key, true);
+            }
+
+            return $created;
+        });
+    }
+
     public function save(User $actor, Product $product, array $data, ?ProductVariant $variant = null): ProductVariant
     {
         $access = app(ProductsAccess::class);
@@ -152,5 +180,10 @@ class ProductVariantManager
     private function invalid(string $field, string $message): never
     {
         throw ValidationException::withMessages([$field => __($message)]);
+    }
+
+    private function combinationKey(int|string|null $colorId, int|string|null $sizeId): string
+    {
+        return ($colorId ?? 'none').':'.($sizeId ?? 'none');
     }
 }

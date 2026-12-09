@@ -28,7 +28,7 @@ use Illuminate\Validation\ValidationException;
 
 class PosTerminalCatalog
 {
-    private const PER_PAGE = 24;
+    private const PER_PAGE = 10;
 
     private const OFFLINE_PER_PAGE = 50;
 
@@ -268,10 +268,11 @@ class PosTerminalCatalog
             ->whereKey(array_keys($normalized))
             ->with([
                 'product:id,brand_id,category_id,name,status,is_active,has_fixed_selling_price,sale_price,default_sku',
-                'product.images' => fn ($query) => $query->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
+                'product.images' => fn ($query) => $query->where('disk', 'public')->with('variant:id,product_id,color_id,unallocated_product_id')
+                    ->orderByRaw('product_variant_id IS NULL DESC')->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id'),
                 'size:id,name',
                 'color:id,name',
-                'images' => fn ($query) => $query->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
+                'images' => fn ($query) => $query->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id'),
                 'stockBalances' => fn ($query) => $query
                     ->select(['id', 'variant_id', 'location_id', 'quantity_available'])
                     ->where('location_id', $locationId),
@@ -443,13 +444,13 @@ class PosTerminalCatalog
             ->with([
                 'brand:id,name,icon',
                 'category:id,name',
-                'images' => fn ($images) => $images->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
+                'images' => fn ($images) => $images->where('disk', 'public')->with('variant:id,product_id,color_id,unallocated_product_id')
+                    ->orderByRaw('product_variant_id IS NULL DESC')->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id'),
                 'variants' => function (Relation $variants) use ($availability, $locationId): void {
                     $availability($variants);
                     $variants->with([
                         'size:id,name',
                         'color:id,name,hex_code',
-                        'images' => fn ($images) => $images->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
                         'stockBalances' => fn ($stock) => $stock
                             ->select(['id', 'variant_id', 'location_id', 'quantity_available'])
                             ->where('location_id', $locationId),
@@ -479,7 +480,7 @@ class PosTerminalCatalog
                     ? app(CommercialMedia::class)->publicUrl($product->brand->icon, 'brands/icons/')
                     : null,
                 'category' => $product->category?->name,
-                'image' => app(CommercialMedia::class)->publicUrl($product->images->first()?->path, 'products/'),
+                'image' => app(CommercialMedia::class)->productUrl($product),
                 'variants' => $product->variants->map(function (ProductVariant $variant) use ($product, &$variantModelsById, $includeVariantModels): array {
                     $variant->setRelation('product', $product);
                     if ($includeVariantModels) {

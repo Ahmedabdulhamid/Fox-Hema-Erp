@@ -23,6 +23,7 @@ class ProductImage extends Model
     protected $fillable = [
         'product_id',
         'product_variant_id',
+        'is_color_shared',
         'disk',
         'path',
         'alt_text',
@@ -34,6 +35,7 @@ class ProductImage extends Model
     {
         return [
             'is_primary' => 'boolean',
+            'is_color_shared' => 'boolean',
             'sort_order' => 'integer',
         ];
     }

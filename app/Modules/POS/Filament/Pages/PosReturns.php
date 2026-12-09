@@ -170,6 +170,12 @@ class PosReturns extends Page
         unset($this->invoiceSearchResults);
     }
 
+    public function setInvoiceSearchPage(int $page): void
+    {
+        $this->invoiceSearchPage = min(max(1, $page), $this->invoiceSearchResults->lastPage());
+        unset($this->invoiceSearchResults);
+    }
+
     public function selectInvoice(int $invoiceId): void
     {
         app(PosInvoiceSearch::class)->find($this->actor(), $invoiceId);

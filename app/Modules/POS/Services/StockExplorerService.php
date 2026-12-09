@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\Validator;
 
 class StockExplorerService
 {
-    private const PER_PAGE = 12;
+    private const PER_PAGE = 10;
 
     /** @return list<array{id: int, name: string, code: ?string, type: string, is_current: bool}> */
     public function locations(User $actor, int $currentLocationId): array
@@ -141,13 +141,13 @@ class StockExplorerService
             ->with([
                 'brand:id,name',
                 'category:id,name',
-                'images' => fn ($query) => $query->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
+                'images' => fn ($query) => $query->where('disk', 'public')->with('variant:id,product_id,color_id,unallocated_product_id')
+                    ->orderByRaw('product_variant_id IS NULL DESC')->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id'),
                 'variants' => fn ($variants) => $variants
                     ->select(['id', 'product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'has_custom_sale_price', 'is_active', 'unallocated_product_id'])
                     ->where('is_active', true)
                     ->whereNull('unallocated_product_id')
-                    ->with(['size:id,name', 'color:id,name'])
-                    ->with(['images' => fn ($images) => $images->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1)]),
+                    ->with(['size:id,name', 'color:id,name']),
             ])
             ->orderBy('name')
             ->paginate(self::PER_PAGE, ['id', 'brand_id', 'category_id', 'name', 'default_sku', 'has_fixed_selling_price', 'sale_price'], 'page', max(1, $page));
@@ -199,7 +199,7 @@ class StockExplorerService
                 'brand' => $product->brand?->name,
                 'category' => $product->category?->name,
                 'sku' => $product->default_sku,
-                'image' => app(CommercialMedia::class)->publicUrl($product->images->first()?->path, 'products/'),
+                'image' => app(CommercialMedia::class)->productUrl($product),
                 'price_min' => $minPrice,
                 'price_max' => $maxPrice,
                 'available_current' => (string) BigDecimal::of($currentAvailable)->toScale(4),
@@ -229,7 +229,8 @@ class StockExplorerService
             ->with([
                 'brand:id,name',
                 'category:id,name',
-                'images' => fn ($query) => $query->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order'),
+                'images' => fn ($query) => $query->where('disk', 'public')->with('variant:id,product_id,color_id,unallocated_product_id')
+                    ->orderByRaw('product_variant_id IS NULL DESC')->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id'),
             ])
             ->firstOrFail(['id', 'brand_id', 'category_id', 'name', 'default_sku', 'has_fixed_selling_price', 'sale_price']);
 
@@ -239,7 +240,6 @@ class StockExplorerService
             ->with([
                 'size:id,name',
                 'color:id,name',
-                'images' => fn ($query) => $query->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
                 'stockBalances' => fn ($query) => $query
                     ->select(['id', 'variant_id', 'location_id', 'quantity_available', 'quantity_on_hand', 'quantity_reserved'])
                     ->whereIn('location_id', $locationIds),
@@ -330,7 +330,10 @@ class StockExplorerService
             'brand' => $product->brand?->name,
             'category' => $product->category?->name,
             'sku' => $product->default_sku,
-            'images' => $product->images->map(fn ($image): string => app(CommercialMedia::class)->publicUrl($image->path, 'products/'))->values()->all(),
+            'images' => array_map(
+                fn (string $path): string => app(CommercialMedia::class)->publicUrl($path, 'products/'),
+                app(CommercialMedia::class)->productGalleryPaths($product),
+            ),
             'locations' => $locations,
             'matrix' => $matrix,
             'unknown' => $unknown,

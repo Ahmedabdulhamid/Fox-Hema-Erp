@@ -14,6 +14,7 @@ return [
     'Excel file' => 'Excel file',
     'queued' => 'Operation queued.',
     'failed' => 'Operation failed.',
+    'try_again' => 'Check the file and try again. If the problem continues, ask an administrator to review the operation log.',
     'completed' => 'Operation completed.',
     'partially_completed' => 'Operation partially completed.',
     'progress' => 'Progress',

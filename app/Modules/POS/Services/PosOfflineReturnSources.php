@@ -59,14 +59,14 @@ class PosOfflineReturnSources
                     ->where('disk', 'public')
                     ->orderByDesc('is_primary')
                     ->orderBy('sort_order')
-                    ->limit(1)
                     ->select(['id', 'product_variant_id', 'disk', 'path', 'is_primary', 'sort_order']),
                 'salesDeliveryItem.salesOrderItem.variant.product.images' => fn ($query) => $query
-                    ->whereNull('product_variant_id')
                     ->where('disk', 'public')
+                    ->with('variant:id,product_id,color_id,unallocated_product_id')
+                    ->orderByRaw('product_variant_id IS NULL DESC')
                     ->orderByDesc('is_primary')
                     ->orderBy('sort_order')
-                    ->limit(1)
+                    ->orderBy('id')
                     ->select(['id', 'product_id', 'product_variant_id', 'disk', 'path', 'is_primary', 'sort_order']),
             ])
             ->orderBy('id')

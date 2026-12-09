@@ -191,8 +191,8 @@ PHP;
         $product = $this->nikeProduct();
         $variant = ProductVariant::create(['product_id' => $product->id]);
         Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
-            ->mountAction(TestAction::make('edit')->table($variant))->assertSee($variant->sku)->assertSee($variant->barcode)
-            ->assertFormFieldDoesNotExist('sku')->assertFormFieldDoesNotExist('barcode');
+            ->assertFormFieldDoesNotExist('variantEditorData.variants.0.sku')
+            ->assertFormFieldDoesNotExist('variantEditorData.variants.0.barcode');
         Livewire::test(ViewProduct::class, ['record' => $product->getRouteKey()])->assertSee($variant->sku)->assertSee($variant->barcode);
     }
 

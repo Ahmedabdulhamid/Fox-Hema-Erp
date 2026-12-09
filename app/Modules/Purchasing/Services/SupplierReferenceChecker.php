@@ -44,12 +44,9 @@ class SupplierReferenceChecker
     }
 
     /** @param list<string> $tables */
-    public function deletionReason(array $tables, bool $isActive): string
+    public function deletionReason(array $_tables, bool $isActive): string
     {
-        $labels = array_map(fn (string $table): string => __('supplier_lifecycle.references.'.$table), $tables);
-
         return __('supplier_lifecycle.delete_blocked_reason', [
-            'references' => implode(', ', $labels),
             'alternative' => $isActive ? ' '.__('supplier_lifecycle.archive_alternative') : '',
             'archived' => $isActive ? '' : ' '.__('supplier_lifecycle.already_archived'),
         ]);

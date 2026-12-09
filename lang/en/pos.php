@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'pagination' => [
+        'range' => 'Showing :from–:to of :total',
+        'previous' => 'Previous',
+        'next' => 'Next',
+    ],
     'boot' => [
         'loading' => 'Preparing the point of sale...',
         'failed' => 'The point of sale could not finish loading. Check the connection and try again.',
@@ -111,6 +116,7 @@ return [
         'categories' => 'Product categories', 'brand' => 'Brand', 'size' => 'Size', 'color' => 'Color',
         'allCategories' => 'All', 'allBrands' => 'All brands', 'allSizes' => 'All sizes', 'allColors' => 'All colors',
         'productsCount' => 'Products (:count)', 'noProducts' => 'No matching products',
+        'paginationRange' => 'Showing :from–:to of :total',
         'outOfStock' => 'Out of stock', 'stockCount' => 'In stock (:count)', 'discountBadge' => ':value% off',
         'variants' => 'Available sizes and colors', 'cart' => 'Sale cart', 'clearCart' => 'Clear cart',
         'unitPrice' => 'Unit price', 'subtotal' => 'Subtotal', 'discount' => 'Discount', 'tax' => 'Tax',
@@ -511,6 +517,7 @@ return [
         'grid' => 'Grid view',
         'list' => 'List view',
         'results' => 'results',
+        'pagination' => 'Stock explorer pages',
         'no_results' => 'No products found',
         'no_results_hint' => 'Adjust your search or filters.',
         'current' => 'Current location',
@@ -548,6 +555,7 @@ return [
         'return' => 'Return',
         'return_products' => 'Return products',
         'no_invoices' => 'No invoices match these filters.',
+        'results_count' => ':count invoices',
         'pagination' => 'Invoice pages',
         'return_invoice' => 'Return invoice :number',
         'sold_quantity' => 'Sold',

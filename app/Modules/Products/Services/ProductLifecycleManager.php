@@ -112,7 +112,7 @@ class ProductLifecycleManager
         $references = app(ProductReferenceChecker::class)->productReferences($product);
 
         if ($references !== []) {
-            $blockers[] = $this->referenceDeletionReason($references, $product->status === ProductStatus::Archived);
+            $blockers[] = $this->referenceDeletionReason($product->status === ProductStatus::Archived);
         }
         if ($product->variants()->whereNotNull('unallocated_product_id')->exists()) {
             $blockers[] = __('product_lifecycle.blockers.structural_product_variant', [
@@ -135,11 +135,7 @@ class ProductLifecycleManager
         $references = app(ProductReferenceChecker::class)->variantReferences($variant);
 
         if ($references !== []) {
-            $blockers[] = $this->referenceDeletionReason(
-                $references,
-                $variant->product->status === ProductStatus::Archived || ! $variant->is_active,
-                ! $variant->is_active,
-            );
+            $blockers[] = $this->referenceDeletionReason($variant->product->status === ProductStatus::Archived || ! $variant->is_active);
         }
 
         return $blockers;
@@ -212,14 +208,9 @@ class ProductLifecycleManager
         app(ReadModelCache::class)->invalidateAfterCommit('catalog', $product->getConnection());
     }
 
-    /** @param list<string> $references */
-    private function referenceDeletionReason(array $references, bool $isArchived, bool $isVariantArchived = false): string
+    private function referenceDeletionReason(bool $isArchived): string
     {
-        $labels = array_map(fn (string $table): string => __('product_lifecycle.references.'.$table), $references);
-
-        return __('product_lifecycle.blockers.references', [
-            'references' => implode(', ', $labels),
-            'archived' => $isVariantArchived ? ' '.__('product_lifecycle.blockers.archived_variant') : '',
+        return __('product_lifecycle.blockers.historical_references', [
             'alternative' => $isArchived ? '' : ' '.__('product_lifecycle.archive_alternative'),
         ]);
     }

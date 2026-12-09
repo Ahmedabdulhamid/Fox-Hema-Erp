@@ -289,13 +289,16 @@ class VariantInventoryValuationTest extends TestCase
             ->call('save')->assertHasNoFormErrors();
         $this->assertSame('Updated valuation product', $product->fresh()->name);
         $manager = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class]);
-        $manager->callAction(TestAction::make('create')->table(), ['sale_price' => '2500.1234', 'cost_price' => '2000.4321', 'is_active' => true])
-            ->assertHasNoActionErrors();
+        $manager->set('variantEditorData.sale_price', '2500.1234')
+            ->set('variantEditorData.cost_price', '2000.4321')
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $variant = $product->variants()->firstOrFail();
         $this->assertSame('2500.1234', $variant->sale_price);
         $this->assertSame('2000.4321', $variant->cost_price);
-        $manager->callAction(TestAction::make('edit')->table($variant), ['sale_price' => '2501.1234', 'cost_price' => '2001.4321', 'is_active' => true])
-            ->assertHasNoActionErrors();
+        $manager = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class]);
+        $manager->set('variantEditorData.variants.0.sale_price', '2501.1234')
+            ->set('variantEditorData.variants.0.cost_price', '2001.4321')
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $this->assertSame('2501.1234', $variant->fresh()->sale_price);
         $this->assertSame('2001.4321', $variant->fresh()->cost_price);
     }

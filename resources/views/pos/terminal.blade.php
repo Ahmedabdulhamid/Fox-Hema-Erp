@@ -41,6 +41,7 @@
         dir="{{ app()->isLocale('ar') ? 'rtl' : 'ltr' }}"
         lang="{{ app()->getLocale() }}"
         x-data
+        x-load-css="[@js(\Illuminate\Support\Facades\Vite::asset('resources/css/filament/admin/pos-terminal.css'))]"
         x-init="$nextTick(() => document.dispatchEvent(new CustomEvent('pos-terminal:client-ready', { detail: { root: $el } })))"
         x-on:pos-print-receipt.window="$el.querySelector('.fox-pos-receipt:not([hidden]) [data-pos-print-receipt]')?.click()"
         x-on:keydown.f12.window.prevent="navigator.onLine && !$el.querySelector('[data-pos-online]').hidden && $wire.openCheckout()"
@@ -795,13 +796,8 @@
                         @endforeach
                     </div>
 
-                    @if ($this->products['last_page'] > 1)
-                        <nav class="fox-pos-pagination" aria-label="{{ __('pos.catalog.pagination') }}">
-                            <button type="button" wire:click="previousPage" @disabled($this->products['page'] <= 1) aria-label="{{ __('pos.catalog.previous') }}">‹</button>
-                            <span>{{ $this->products['page'] }} / {{ $this->products['last_page'] }}</span>
-                            <button type="button" wire:click="nextPage" @disabled($this->products['page'] >= $this->products['last_page']) aria-label="{{ __('pos.catalog.next') }}">›</button>
-                        </nav>
-                    @endif
+                    <x-pos-pagination :page="$this->products['page']" :last-page="$this->products['last_page']" :total="$this->products['total']"
+                        page-action="setPage" previous-action="previousPage" next-action="nextPage" :aria-label="__('pos.catalog.pagination')" />
                 @endif
             </main>
             @if ($this->showStockRequest)
@@ -1052,13 +1048,8 @@
                 </div>
             @endif
 
-            @if ($this->stockExplorerResults['last_page'] > 1)
-                <nav class="fox-pos-pagination" aria-label="{{ __('pos.catalog.pagination') }}">
-                    <button type="button" wire:click="$set('stockExplorerPage', {{ max(1, $this->stockExplorerPage - 1) }})" @disabled($this->stockExplorerPage <= 1)>‹</button>
-                    <span>{{ $this->stockExplorerPage }} / {{ $this->stockExplorerResults['last_page'] }}</span>
-                    <button type="button" wire:click="$set('stockExplorerPage', {{ min($this->stockExplorerResults['last_page'], $this->stockExplorerPage + 1) }})" @disabled($this->stockExplorerPage >= $this->stockExplorerResults['last_page'])>›</button>
-                </nav>
-            @endif
+            <x-pos-pagination :page="$this->stockExplorerResults['page']" :last-page="$this->stockExplorerResults['last_page']" :total="$this->stockExplorerResults['total']"
+                property="stockExplorerPage" :aria-label="__('pos.stock_explorer.pagination')" />
 
             @if ($this->showStockExplorerDetails && $this->stockExplorerDetails)
                 @php($details = $this->stockExplorerDetails)

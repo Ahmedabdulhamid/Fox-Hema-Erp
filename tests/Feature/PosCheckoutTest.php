@@ -262,7 +262,7 @@ class PosCheckoutTest extends TestCase
         foreach ([$invoice->invoice_number, substr($invoice->invoice_number, -3)] as $term) {
             $results = $search->search($this->actor, ['search' => $term]);
 
-            $this->assertSame(20, $results->perPage());
+            $this->assertSame(10, $results->perPage());
             $this->assertSame(1, $results->total());
             $record = $results->items()[0];
             $this->assertSame($invoice->invoice_number, $record['invoice_number']);

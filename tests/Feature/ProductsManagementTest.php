@@ -38,6 +38,7 @@ use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductImage;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
+use App\Modules\Products\Services\CommercialMedia;
 use App\Modules\Products\Services\ProductAssignmentManager;
 use App\Modules\Products\Services\ProductCatalogManager;
 use App\Modules\Products\Services\ProductImageManager;
@@ -189,9 +190,9 @@ class ProductsManagementTest extends TestCase
         $this->assertStringContainsString('<strong>formatted</strong>', $product->description);
 
         $variants = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class]);
-        $variants->callAction(TestAction::make('create')->table(), [
-            'sale_price' => '125.5000', 'cost_price' => '80.2500', 'is_active' => true,
-        ])->assertHasNoFormErrors();
+        $variants->set('variantEditorData.sale_price', '125.5000')
+            ->set('variantEditorData.cost_price', '80.2500')
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $variant = $product->variants()->firstOrFail();
         $this->assertMatchesRegularExpression('/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/', $variant->sku);
         $this->assertMatchesRegularExpression('/^20[0-9]{11}$/', $variant->barcode);
@@ -210,9 +211,10 @@ class ProductsManagementTest extends TestCase
         $this->assertSame('125.5000', $variant->fresh()->sale_price);
         $this->assertSame('80.2500', $variant->fresh()->cost_price);
 
-        $variants->callAction(TestAction::make('edit')->table($variant), [
-            'sale_price' => '130.0000', 'cost_price' => '85.0000', 'is_active' => true,
-        ])->assertHasNoFormErrors();
+        $variantRowKey = array_key_first($variants->get('variantEditorData.variants'));
+        $variants->set('variantEditorData.variants.'.$variantRowKey.'.sale_price', '130.0000')
+            ->set('variantEditorData.variants.'.$variantRowKey.'.cost_price', '85.0000')
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $this->assertSame($originalSku, $variant->fresh()->sku);
         $this->assertSame($originalBarcode, $variant->fresh()->barcode);
         $this->assertSame('130.0000', $variant->fresh()->sale_price);
@@ -275,60 +277,87 @@ class ProductsManagementTest extends TestCase
         $this->assertEqualsCanonicalizing($sizes->modelKeys(), collect($variants)->pluck('size_id')->all());
     }
 
-    public function test_grouped_variant_creation_preserves_overrides_and_rejects_duplicates(): void
+    public function test_variant_editor_creates_selected_combinations_and_preserves_saved_identities(): void
     {
         $this->admin();
         $product = Product::factory()->create();
         $color = Color::factory()->create(['is_active' => true]);
         $sizes = Size::factory()->count(2)->create(['is_active' => true]);
-        $variants = [
-            ['color_id' => $color->id, 'size_id' => $sizes[0]->id, 'sale_price' => '20.0000', 'cost_price' => '7.0000', 'is_active' => true],
-            ['color_id' => $color->id, 'size_id' => $sizes[1]->id, 'sale_price' => '25.0000', 'cost_price' => '8.0000', 'is_active' => true],
-        ];
-
-        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
-            ->callAction(TestAction::make('create')->table(), ['variants' => $variants])
-            ->assertHasNoFormErrors();
+        $component = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->set('variantEditorData.color_ids', [$color->id])
+            ->set('variantEditorData.size_ids', $sizes->modelKeys());
+        $rows = $component->get('variantEditorData.variants');
+        foreach (array_values($rows) as $index => $row) {
+            $rowKey = array_keys($rows)[$index];
+            $component->set('variantEditorData.variants.'.$rowKey.'.sale_price', $index === 0 ? '20.0000' : '25.0000')
+                ->set('variantEditorData.variants.'.$rowKey.'.cost_price', $index === 0 ? '7.0000' : '8.0000');
+        }
+        $component->call('saveVariantEditor')->assertHasNoErrors();
         $created = $product->variants()->orderBy('size_id')->get();
         $this->assertSame(['20.0000', '25.0000'], $created->pluck('sale_price')->all());
         $identities = $created->map->only(['id', 'sku', 'barcode'])->all();
 
         Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
-            ->callAction(TestAction::make('create')->table(), ['variants' => [$variants[0]]])
-            ->assertHasFormErrors();
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $this->assertSame(2, $product->variants()->count());
         $this->assertSame($identities, $product->variants()->orderBy('size_id')->get()->map->only(['id', 'sku', 'barcode'])->all());
     }
 
-    public function test_grouped_variant_bulk_edit_updates_values_without_replacing_identities(): void
+    public function test_edit_variant_matrix_preserves_existing_rows_and_adds_only_new_dimension_combinations(): void
     {
-        $this->admin();
+        Storage::fake('public');
+        $actor = $this->admin();
         $product = Product::factory()->create(['status' => 'active', 'is_active' => true]);
-        $originalColor = Color::factory()->create(['is_active' => true]);
-        $replacementColor = Color::factory()->create(['is_active' => true]);
-        $sizes = Size::factory()->count(2)->create(['is_active' => true]);
-        $variants = $sizes->map(fn (Size $size): ProductVariant => ProductVariant::factory()->create([
+        $colors = Color::factory()->count(2)->create(['is_active' => true]);
+        $sizes = Size::factory()->count(3)->create(['is_active' => true]);
+        $existing = collect([
+            [$colors[0], $sizes[0]],
+            [$colors[0], $sizes[1]],
+            [$colors[1], $sizes[0]],
+        ])->map(fn (array $combination, int $index): ProductVariant => ProductVariant::factory()->create([
             'product_id' => $product->id,
-            'color_id' => $originalColor->id,
-            'size_id' => $size->id,
-            'is_active' => true,
+            'color_id' => $combination[0]->id,
+            'size_id' => $combination[1]->id,
+            'sale_price' => number_format(10 + $index, 4, '.', ''),
+            'cost_price' => number_format(5 + $index, 4, '.', ''),
         ]));
-        $identities = $variants->map->only(['id', 'sku', 'barcode'])->all();
+        $identities = $existing->map->only(['id', 'sku', 'barcode', 'color_id', 'size_id'])->all();
+        $stock = $this->stockBalance($existing[0], '5.0000', '1.0000', '4.0000');
+        $image = app(ProductImageManager::class)->saveForColor($actor, $product, [
+            'color_id' => $colors[0]->id,
+            'upload' => $this->upload(),
+        ]);
 
-        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
-            ->selectTableRecords($variants->modelKeys())
-            ->callAction(TestAction::make('editSelectedVariants')->table()->bulk(), [
-                'sale_price' => '42.5000',
-                'cost_price' => '21.2500',
-                'is_active' => 'keep',
-                'color_id' => $replacementColor->id,
-            ])->assertHasNoFormErrors();
+        $component = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class]);
+        $this->assertCount(3, $component->get('variantEditorData.variants'));
+        $this->assertNotContains(
+            [$colors[1]->id, $sizes[1]->id],
+            collect($component->get('variantEditorData.variants'))->map(fn (array $row): array => [$row['color_id'], $row['size_id']])->all(),
+        );
+        $component->set('variantEditorData.size_ids', $sizes->modelKeys());
+        $rows = $component->get('variantEditorData.variants');
+        $this->assertCount(5, $rows);
+        $this->assertNotContains(
+            [$colors[1]->id, $sizes[1]->id],
+            collect($rows)->map(fn (array $row): array => [$row['color_id'], $row['size_id']])->all(),
+        );
 
-        $updated = $product->variants()->orderBy('size_id')->get();
-        $this->assertSame($identities, $updated->map->only(['id', 'sku', 'barcode'])->all());
-        $this->assertSame([$replacementColor->id], $updated->pluck('color_id')->unique()->values()->all());
-        $this->assertSame(['42.5000'], $updated->pluck('sale_price')->unique()->values()->all());
-        $this->assertSame(['21.2500'], $updated->pluck('cost_price')->unique()->values()->all());
+        $firstRowKey = collect($rows)->search(fn (array $row): bool => (int) $row['variant_id'] === (int) $existing[0]->id);
+        $component->set('variantEditorData.variants.'.$firstRowKey.'.sale_price', '17.0000')
+            ->set('variantEditorData.variants.'.$firstRowKey.'.cost_price', '8.0000')
+            ->set('variantEditorData.variants.'.$firstRowKey.'.is_active', false)
+            ->call('saveVariantEditor')
+            ->assertHasNoErrors();
+
+        $this->assertSame($identities, $product->variants()->whereKey($existing->modelKeys())->orderBy('id')->get()->map->only(['id', 'sku', 'barcode', 'color_id', 'size_id'])->all());
+        $this->assertSame('17.0000', $existing[0]->fresh()->sale_price);
+        $this->assertSame('8.0000', $existing[0]->fresh()->cost_price);
+        $this->assertFalse($existing[0]->fresh()->is_active);
+        $this->assertSame('4.0000', $stock->fresh()->quantity_available);
+        $this->assertSame(5, $product->variants()->whereNull('unallocated_product_id')->count());
+        $this->assertDatabaseMissing('product_variants', ['product_id' => $product->id, 'color_id' => $colors[1]->id, 'size_id' => $sizes[1]->id]);
+        $newSharedImageVariant = $product->variants()->where('color_id', $colors[0]->id)->where('size_id', $sizes[2]->id)->sole();
+        $this->assertDatabaseHas('product_images', ['product_variant_id' => $newSharedImageVariant->id, 'path' => $image->path]);
     }
 
     public function test_inline_price_mutations_require_variant_and_price_permissions_and_roll_back_product_changes(): void
@@ -835,7 +864,7 @@ class ProductsManagementTest extends TestCase
         $this->reject(fn () => $lifecycle->deleteVariant($actor, $variant));
         $this->reject(fn () => $lifecycle->deleteProduct($actor, $product));
         $this->assertStringContainsString(
-            __('product_lifecycle.references.stock_movements'),
+            __('product_lifecycle.blockers.historical_references', ['alternative' => '']),
             implode(' ', $lifecycle->productDeletionBlockers($product)),
         );
     }
@@ -852,7 +881,7 @@ class ProductsManagementTest extends TestCase
             ->callAction(TestAction::make('permanentDelete')->table($usedProduct))
             ->assertNotified(__('product_lifecycle.delete_blocked'));
         $this->assertStringContainsString(
-            __('product_lifecycle.references.stock_balances'),
+            __('product_lifecycle.blockers.historical_references', ['alternative' => ' '.__('product_lifecycle.archive_alternative')]),
             implode(' ', app(ProductLifecycleManager::class)->productDeletionBlockers($usedProduct)),
         );
         $this->assertDatabaseHas('products', ['id' => $usedProduct->id]);
@@ -866,11 +895,7 @@ class ProductsManagementTest extends TestCase
             ->callAction(TestAction::make('permanentDelete')->table($referencedVariant))
             ->assertNotified(__('product_lifecycle.delete_blocked'));
         $this->assertStringContainsString(
-            __('product_lifecycle.references.stock_balances'),
-            implode(' ', app(ProductLifecycleManager::class)->variantDeletionBlockers($referencedVariant)),
-        );
-        $this->assertStringContainsString(
-            __('product_lifecycle.blockers.archived_variant'),
+            __('product_lifecycle.blockers.historical_references', ['alternative' => '']),
             implode(' ', app(ProductLifecycleManager::class)->variantDeletionBlockers($referencedVariant)),
         );
         $this->assertDatabaseHas('product_variants', ['id' => $referencedVariant->id]);
@@ -1032,17 +1057,13 @@ class ProductsManagementTest extends TestCase
         $this->assertSame(ProductStatus::Draft, $product->status);
         Livewire::test(EditProduct::class, ['record' => $product->getRouteKey()])->assertSuccessful();
         $variants = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class]);
-        $variants->mountAction(TestAction::make('create')->table())
-            ->assertFormFieldDoesNotExist('sku')
-            ->assertFormFieldDoesNotExist('barcode')
-            ->unmountAction()
-            ->callAction(TestAction::make('create')->table(), ['sale_price' => '5.0000', 'is_active' => true])->assertHasNoFormErrors();
+        $variants->set('variantEditorData.sale_price', '5.0000')
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $variant = $product->variants()->firstOrFail();
         $this->assertNotEmpty($variant->sku);
         $this->assertNotEmpty($variant->barcode);
-        $variants->mountAction(TestAction::make('edit')->table($variant))
-            ->assertFormFieldDoesNotExist('sku')
-            ->assertFormFieldDoesNotExist('barcode');
+        $variants->assertFormFieldDoesNotExist('variantEditorData.variants.0.sku')
+            ->assertFormFieldDoesNotExist('variantEditorData.variants.0.barcode');
         foreach (['brands', 'categories', 'sizes', 'colors', 'products'] as $resource) {
             $this->get(route('filament.admin.resources.'.$resource.'.index'))->assertOk();
         }
@@ -1052,9 +1073,9 @@ class ProductsManagementTest extends TestCase
     {
         [$actor] = $this->scoped(['products.view', 'products.variants.update']);
         $variant = ProductVariant::factory()->create(['cost_price' => '987.6543']);
-        $component = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $variant->product, 'pageClass' => EditProduct::class])->mountAction(TestAction::make('edit')->table($variant));
+        $component = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $variant->product, 'pageClass' => EditProduct::class]);
         $this->assertStringNotContainsString('987.6543', $component->html());
-        $this->assertArrayNotHasKey('cost_price', $component->get('mountedActions')[0]['data']);
+        $this->assertArrayNotHasKey('cost_price', $component->get('variantEditorData.variants.0'));
         $this->assertFalse($actor->can('viewReferenceCost', $variant));
     }
 
@@ -1136,11 +1157,9 @@ class ProductsManagementTest extends TestCase
         $this->admin();
         $product = Product::factory()->create();
         $component = Livewire::test(ImagesRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class]);
-        $component->callAction(TestAction::make('create')->table(), ['upload' => $this->upload(), 'alt_text' => 'Front', 'sort_order' => 1, 'is_primary' => false])->assertHasNoFormErrors();
+        $component->callAction(TestAction::make('addGeneralImages')->table(), ['upload' => [$this->upload()], 'alt_text' => 'Front', 'sort_order' => 1, 'is_primary' => false])->assertHasNoFormErrors();
         $image = $product->images()->firstOrFail();
         Storage::disk('public')->assertExists($image->path);
-        $component->callAction(TestAction::make('make_primary')->table($image))->assertHasNoFormErrors();
-        $this->assertTrue($image->fresh()->is_primary);
         $old = $image->path;
         $component->callAction(TestAction::make('edit')->table($image), ['upload' => $this->upload(), 'alt_text' => 'Updated', 'sort_order' => 2, 'is_primary' => true])->assertHasNoFormErrors();
         $this->assertNotSame($old, $image->fresh()->path);
@@ -1164,11 +1183,10 @@ class ProductsManagementTest extends TestCase
         ]));
 
         Livewire::test(ImagesRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
-            ->callAction(TestAction::make('create')->table(), [
-                'upload' => $this->upload(),
+            ->callAction(TestAction::make('editColorImages')->table(), [
+                'upload' => [$this->upload()],
                 'color_id' => $color->id,
                 'alt_text' => 'Blue product',
-                'is_primary' => true,
             ])->assertHasNoFormErrors();
         $image = $product->images()->firstOrFail();
 
@@ -1185,9 +1203,140 @@ class ProductsManagementTest extends TestCase
             'product_variant_id' => $newVariant->id,
             'path' => $image->path,
             'alt_text' => 'Blue product',
-            'is_primary' => true,
+            'is_color_shared' => true,
         ]);
         $this->assertCount(1, Storage::disk('public')->allFiles('products/'.$product->id));
+    }
+
+    public function test_new_size_inherits_shared_color_images_but_not_size_customizations(): void
+    {
+        Storage::fake('public');
+        $actor = $this->admin();
+        $product = Product::factory()->create();
+        $color = Color::factory()->create();
+        $sizes = Size::factory()->count(3)->create();
+        $variants = $sizes->take(1)->map(fn (Size $size): ProductVariant => ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $color->id,
+            'size_id' => $size->id,
+        ]));
+        $manager = app(ProductImageManager::class);
+        $shared = $manager->saveForColor($actor, $product, ['color_id' => $color->id, 'upload' => $this->upload()]);
+        $custom = $manager->save($actor, $product, ['product_variant_id' => $variants->first()->id, 'upload' => $this->upload()]);
+
+        $newVariant = app(ProductVariantManager::class)->save($actor, $product, [
+            'color_id' => $color->id,
+            'size_id' => $sizes->last()->id,
+        ]);
+
+        $this->assertDatabaseHas('product_images', ['product_variant_id' => $newVariant->id, 'path' => $shared->path]);
+        $this->assertDatabaseMissing('product_images', ['product_variant_id' => $newVariant->id, 'path' => $custom->path]);
+        $this->assertSame(2, count(Storage::disk('public')->allFiles('products/'.$product->id)));
+    }
+
+    public function test_replacing_color_images_preserves_variant_customizations_without_copying_files(): void
+    {
+        Storage::fake('public');
+        $actor = $this->admin();
+        $product = Product::factory()->create();
+        $color = Color::factory()->create();
+        $variants = Size::factory()->count(2)->create()->map(fn (Size $size): ProductVariant => ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $color->id,
+            'size_id' => $size->id,
+        ]));
+        $manager = app(ProductImageManager::class);
+        $shared = $manager->saveForColor($actor, $product, ['color_id' => $color->id, 'upload' => $this->upload()]);
+        $custom = $manager->save($actor, $product, ['product_variant_id' => $variants->first()->id, 'upload' => $this->upload()]);
+
+        $replacement = $manager->replaceColorImages($actor, $product, [
+            'color_id' => $color->id,
+            'upload' => [$this->upload()],
+        ])->sole();
+
+        $this->assertDatabaseMissing('product_images', ['id' => $shared->id]);
+        $this->assertDatabaseHas('product_images', ['id' => $custom->id, 'product_variant_id' => $variants->first()->id]);
+        $this->assertSame(2, $product->images()->where('path', $replacement->path)->count());
+        $this->assertTrue($product->images()->where('path', $replacement->path)->get()->every(fn (ProductImage $image): bool => $image->is_color_shared));
+        $this->assertSame(3, count(Storage::disk('public')->allFiles('products/'.$product->id)));
+
+        $explicitReplacement = $manager->replaceColorImages($actor, $product, [
+            'color_id' => $color->id,
+            'upload' => [$this->upload()],
+            'replace_variant_images' => true,
+        ])->sole();
+        $this->assertDatabaseMissing('product_images', ['id' => $custom->id]);
+        $this->assertSame(2, $product->images()->where('path', $explicitReplacement->path)->count());
+    }
+
+    public function test_product_table_thumbnail_uses_general_then_variant_fallbacks(): void
+    {
+        $this->admin();
+        Storage::fake('public');
+        $product = Product::factory()->create();
+        $variant = ProductVariant::factory()->create(['product_id' => $product->id]);
+        $variantImage = ProductImage::factory()->create(['product_id' => $product->id, 'product_variant_id' => $variant->id, 'path' => 'products/variant.png']);
+        Storage::disk('public')->put($variantImage->path, 'variant');
+
+        Livewire::test(ListProducts::class)->assertTableColumnStateSet('thumbnail', $variantImage->path, $product);
+
+        $general = ProductImage::factory()->create(['product_id' => $product->id, 'path' => 'products/general.png', 'is_primary' => false]);
+        Storage::disk('public')->put($general->path, 'general');
+        Livewire::test(ListProducts::class)->assertTableColumnStateSet('thumbnail', $general->path, $product);
+
+        $primary = ProductImage::factory()->create(['product_id' => $product->id, 'path' => 'products/primary.png', 'is_primary' => true]);
+        Storage::disk('public')->put($primary->path, 'primary');
+        Livewire::test(ListProducts::class)->assertTableColumnStateSet('thumbnail', $primary->path, $product);
+
+        Storage::disk('public')->delete($primary->path);
+        Livewire::test(ListProducts::class)->assertTableColumnStateSet('thumbnail', $general->path, $product);
+    }
+
+    public function test_variant_media_uses_same_color_custom_shared_and_general_images_in_priority_order(): void
+    {
+        Storage::fake('public');
+        $actor = $this->admin();
+        $media = app(CommercialMedia::class);
+        $product = Product::factory()->create();
+        $colors = Color::factory()->count(3)->create();
+        $sizes = Size::factory()->count(3)->create();
+        $variants = $sizes->map(fn (Size $size, int $index): ProductVariant => ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $colors[$index === 2 ? 1 : 0]->id,
+            'size_id' => $size->id,
+        ]));
+        $unmatchedColorVariant = ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $colors[2]->id,
+        ]);
+        $manager = app(ProductImageManager::class);
+        $shared = $manager->saveForColor($actor, $product, ['color_id' => $colors[0]->id, 'upload' => $this->upload()]);
+        $custom = $manager->save($actor, $product, ['product_variant_id' => $variants[0]->id, 'upload' => $this->upload()]);
+        $manager->save($actor, $product, ['product_variant_id' => $variants[2]->id, 'upload' => $this->upload()]);
+        $variants->each(fn (ProductVariant $variant) => $variant->load(['images', 'product.images.variant']));
+
+        $this->assertSame($media->publicUrl($custom->path, 'products/'), $media->variantUrl($variants[0]));
+        $this->assertSame($media->publicUrl($shared->path, 'products/'), $media->variantUrl($variants[1]));
+        $unmatchedColorVariant->load(['images', 'product.images.variant']);
+        $this->assertSame(asset('images/product-placeholder.svg'), $media->variantUrl($unmatchedColorVariant));
+
+        $physicalFileCount = count(Storage::disk('public')->allFiles('products/'.$product->id));
+        $cover = $manager->setProductCover($actor, $product, $custom);
+        $this->assertNull($cover->product_variant_id);
+        $this->assertTrue($cover->is_primary);
+        $this->assertSame($custom->path, $cover->path);
+        $this->assertSame($physicalFileCount, count(Storage::disk('public')->allFiles('products/'.$product->id)));
+
+        $generalProduct = Product::factory()->create();
+        $generalVariant = ProductVariant::factory()->create(['product_id' => $generalProduct->id]);
+        $firstGeneral = $manager->save($actor, $generalProduct, ['upload' => $this->upload(), 'sort_order' => 1]);
+        $primaryGeneral = $manager->save($actor, $generalProduct, ['upload' => $this->upload(), 'sort_order' => 2, 'is_primary' => true]);
+        $generalVariant->load(['images', 'product.images.variant']);
+        $this->assertSame($media->publicUrl($primaryGeneral->path, 'products/'), $media->variantUrl($generalVariant));
+        Storage::disk('public')->delete($primaryGeneral->path);
+        $generalProduct->unsetRelation('images');
+        $generalVariant->unsetRelation('product')->load(['images', 'product.images.variant']);
+        $this->assertSame($media->publicUrl($firstGeneral->path, 'products/'), $media->variantUrl($generalVariant));
     }
 
     public function test_filament_assignment_actions_and_dependency_deactivation(): void
@@ -1332,8 +1481,11 @@ class ProductsManagementTest extends TestCase
         $this->admin();
         $product = Product::factory()->create();
         Livewire::test(EditProduct::class, ['record' => $product->getRouteKey()])->fillForm(['name' => 'Activate', 'status' => 'active', 'is_active' => true])->call('save')->assertHasFormErrors(['is_active']);
-        ProductVariant::factory()->create(['product_id' => $product->id, 'sku' => 'EXISTING']);
-        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])->callAction(TestAction::make('create')->table(), ['sku' => 'DUPLICATE', 'sale_price' => '0.0000', 'is_active' => true])->assertHasFormErrors(['size_id']);
+        $variant = ProductVariant::factory()->create(['product_id' => $product->id, 'sku' => 'EXISTING']);
+        $component = Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class]);
+        $rows = $component->get('variantEditorData.variants');
+        $rows[] = ['color_id' => $variant->color_id, 'size_id' => $variant->size_id, 'sale_price' => '0.0000', 'is_active' => true];
+        $component->set('variantEditorData.variants', $rows)->call('saveVariantEditor')->assertHasErrors();
         $this->assertSame(1, $product->variants()->count());
     }
 

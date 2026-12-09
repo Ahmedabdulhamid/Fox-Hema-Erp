@@ -336,7 +336,10 @@ class SupplierManagementTest extends TestCase
             $service->delete($manager, $referenced);
             $this->fail('A supplier with a purchase order was permanently deleted.');
         } catch (ValidationException $exception) {
-            $this->assertStringContainsString(__('supplier_lifecycle.references.purchase_orders'), $exception->errors()['supplier'][0]);
+            $this->assertStringContainsString(__('supplier_lifecycle.delete_blocked_reason', [
+                'alternative' => ' '.__('supplier_lifecycle.archive_alternative'),
+                'archived' => '',
+            ]), $exception->errors()['supplier'][0]);
         }
         $this->assertFalse($service->archive($manager, $referenced)->is_active);
     }
@@ -353,7 +356,10 @@ class SupplierManagementTest extends TestCase
             ->assertNotified(__('supplier_lifecycle.delete_blocked'));
 
         $blocker = app(SupplierService::class)->deletionBlockers($supplier)[0];
-        $this->assertStringContainsString(__('supplier_lifecycle.references.purchase_orders'), $blocker);
+        $this->assertStringContainsString(__('supplier_lifecycle.delete_blocked_reason', [
+            'alternative' => '',
+            'archived' => ' '.__('supplier_lifecycle.already_archived'),
+        ]), $blocker);
         $this->assertStringContainsString(__('supplier_lifecycle.already_archived'), $blocker);
         $this->assertDatabaseHas('suppliers', ['id' => $supplier->id]);
     }

@@ -7,7 +7,9 @@ use App\Models\QuantityFormatter;
 use App\Modules\Products\Enums\ProductStatus;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Category;
+use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
+use App\Modules\Products\Services\CommercialMedia;
 use App\Modules\Products\Services\ProductAssignmentManager;
 use App\Modules\Products\Services\ProductsAccess;
 use Filament\Forms\Components\Repeater;
@@ -45,7 +47,7 @@ class ProductForm
                         ]),
                         Section::make(__('Product preview'))->icon('heroicon-o-eye')->columnSpan(['default' => 1, 'lg' => 1])->schema([
                             ImageEntry::make('preview_image')->hiddenLabel()->disk('public')->height(200)
-                                ->state(fn (?Product $record): ?string => $record?->images()->where('disk', 'public')->whereNull('product_variant_id')->orderByDesc('is_primary')->orderBy('sort_order')->first()?->path)
+                                ->state(fn (?Product $record): ?string => $record ? app(CommercialMedia::class)->productPath($record) : null)
                                 ->defaultImageUrl(asset('images/product-placeholder.svg')),
                             TextEntry::make('preview_name')->hiddenLabel()->weight('bold')->state(fn (Get $get): string => $get('name') ?: __('New product')),
                             TextEntry::make('preview_status')->label(__('Status'))->badge()->color(fn (Get $get): string => match ($get('status')) {
@@ -99,9 +101,10 @@ class ProductForm
                 ]),
                 Tab::make(__('Images'))->icon('heroicon-o-photo')->visible(fn (string $operation): bool => $operation === 'create')->schema([
                     Text::make(__('Image creation is unavailable for your account.'))->visible(fn (): bool => ! app(ProductsAccess::class)->allows(auth()->user(), 'products.images.create')),
-                    Repeater::make('images')->label(__('Images'))->defaultItems(0)->addActionLabel(__('Add image'))->columns(2)->reorderable(false)
+                    Repeater::make('images')->label(__('product_lifecycle.images.color_groups'))->defaultItems(0)->addActionLabel(__('product_lifecycle.images.add_color_group'))->columns(2)->reorderable(false)->compact()
                         ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.images.create'))->schema([
-                            ProductImageFields::upload()->required()->columnSpanFull(),
+                            Select::make('color_id')->label(__('Color'))->options(fn (Get $get): array => Color::query()->whereIn('id', collect($get('../../variants') ?? [])->pluck('color_id')->filter()->unique())->orderBy('sort_order')->pluck('name', 'id')->all())->searchable()->preload()->helperText(__('product_lifecycle.images.general_hint')),
+                            ProductImageFields::multipleUpload()->label(__('product_lifecycle.images.upload'))->required()->columnSpanFull(),
                             ...ProductImageFields::metadata(),
                         ]),
                 ]),

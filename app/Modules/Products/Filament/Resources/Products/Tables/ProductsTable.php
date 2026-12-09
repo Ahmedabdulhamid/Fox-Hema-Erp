@@ -9,12 +9,14 @@ use App\Modules\Products\Filament\ProductLifecycleActions;
 use App\Modules\Products\Filament\Resources\Products\ProductResource;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductExport as ExportRecord;
+use App\Modules\Products\Services\CommercialMedia;
 use App\Modules\Products\Services\ProductExport;
 use App\Modules\Products\Services\ProductImportAccess;
 use App\Modules\Products\Services\ProductsAccess;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkAction;
+use Filament\Actions\BulkActionGroup;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Notifications\Notification;
@@ -34,7 +36,8 @@ class ProductsTable
     public static function configure(Table $table): Table
     {
         return $table->modifyQueryUsing(function (Builder $query): Builder {
-            $query->with(['images' => fn ($images) => $images->whereNull('product_variant_id')->orderByDesc('is_primary')->orderBy('sort_order')])->withMin('variants', 'sale_price')->withMax('variants', 'sale_price');
+            $query->with(['images' => fn ($images) => $images->where('disk', 'public')->with('variant:id,product_id,color_id,unallocated_product_id')
+                ->orderByRaw('product_variant_id IS NULL DESC')->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')])->withMin('variants', 'sale_price')->withMax('variants', 'sale_price');
             $query->addSelect(['stock_quantity' => DB::table('stock_balances')->join('product_variants', 'product_variants.id', '=', 'stock_balances.variant_id')->selectRaw('COALESCE(SUM(stock_balances.quantity_on_hand), 0)')->whereColumn('product_variants.product_id', 'products.id')]);
             if (app(ProductsAccess::class)->referenceCost(auth()->user())) {
                 $query->withMin('variants', 'cost_price');
@@ -42,7 +45,8 @@ class ProductsTable
 
             return $query;
         })->columns([
-            ImageColumn::make('thumbnail')->label(__('Image'))->getStateUsing(fn (Product $record): ?string => $record->images->firstWhere('disk', 'public')?->path)->disk('public')->defaultImageUrl(asset('images/product-placeholder.svg'))->imageSize(48),
+            ImageColumn::make('thumbnail')->label(__('Image'))->getStateUsing(fn (Product $record): ?string => app(CommercialMedia::class)->productPath($record))
+                ->disk('public')->defaultImageUrl(asset('images/product-placeholder.svg'))->imageSize(48),
             TextColumn::make('name')->label(__('Name'))->searchable(query: function (Builder $query, string $search): Builder {
                 return $query->where(function (Builder $query) use ($search): void {
                     $query->where('name', 'like', '%'.$search.'%')->orWhere('default_sku', 'like', '%'.$search.'%')->orWhereHas('variants', fn (Builder $variants): Builder => $variants->where('sku', 'like', '%'.$search.'%')->orWhere('barcode', 'like', '%'.$search.'%'));
@@ -79,12 +83,14 @@ class ProductsTable
                             ->modalSubmitAction(false)->modalCancelActionLabel(__('Close')),
                     ])->label(__('Excel'))->icon('heroicon-o-table-cells')->button()->color('gray'),
                 ])->toolbarActions([
-                    ...ProductLifecycleActions::productBulkActions(),
-                    BulkAction::make('exportSelected')->label(__('product_export.selected'))->icon('heroicon-o-arrow-down-tray')
-                        ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.view'))
-                        ->fetchSelectedRecords(false)
-                        ->action(fn (BulkAction $action) => self::exportProducts($action->getSelectedRecordsQuery()))
-                        ->deselectRecordsAfterCompletion(),
+                    BulkActionGroup::make([
+                        ...ProductLifecycleActions::productBulkActions(),
+                        BulkAction::make('exportSelected')->label(__('product_export.selected'))->icon('heroicon-o-arrow-down-tray')
+                            ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.view'))
+                            ->fetchSelectedRecords(false)
+                            ->action(fn (BulkAction $action) => self::exportProducts($action->getSelectedRecordsQuery()))
+                            ->deselectRecordsAfterCompletion(),
+                    ])->label(__('product_lifecycle.bulk.selected_actions')),
                 ]);
     }
 

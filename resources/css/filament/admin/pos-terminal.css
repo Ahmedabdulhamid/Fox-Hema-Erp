@@ -1071,7 +1071,7 @@
     [data-pos-terminal] .fox-pos-stock-explorer-view button svg, [data-pos-terminal] .fox-pos-mobile-filter-button > svg { flex:0 0 1.25rem; width:1.25rem; height:1.25rem; max-width:1.25rem; max-height:1.25rem; }
     [data-pos-terminal] .fox-pos-stock-explorer-view button.is-selected { background:var(--fox-action); color:var(--fox-button-text); border-color:var(--fox-action); }
     [data-pos-terminal] .fox-pos-stock-explorer-count { color:var(--fox-muted); font-size:.75rem; }
-    [data-pos-terminal] .fox-pos-stock-explorer-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,18rem),1fr)); gap:.7rem; align-items:stretch; align-content:start; min-height:0; padding-block-end:1rem; }
+    [data-pos-terminal] .fox-pos-stock-explorer-grid { display:grid; flex:0 0 auto; grid-template-columns:repeat(auto-fill,minmax(min(100%,18rem),1fr)); gap:.7rem; align-items:stretch; align-content:start; min-height:0; padding-block-end:1rem; }
     [data-pos-terminal] .fox-pos-stock-explorer-card { display:grid; grid-template-columns:7rem minmax(0,1fr); min-width:0; height:100%; min-height:16rem; border:1px solid var(--pos-border); border-radius:.8rem; background:var(--fox-surface); box-shadow:0 3px 9px #233e6410; overflow:hidden; }
     [data-pos-terminal] .fox-pos-stock-explorer-card > img { width:7rem; height:100%; min-height:10.5rem; object-fit:contain; background:var(--fox-canvas); }
     [data-pos-terminal] .fox-pos-stock-explorer-card-body { display:flex; flex-direction:column; gap:.45rem; min-width:0; padding:.75rem; }
@@ -1081,7 +1081,7 @@
     [data-pos-terminal] .fox-pos-stock-explorer-card-body dl div { display:flex; justify-content:space-between; gap:.35rem; }
     [data-pos-terminal] .fox-pos-stock-explorer-price { font-weight:800; }
     [data-pos-terminal] .fox-pos-stock-explorer-card-body .fox-pos-button { display:inline-flex; align-items:center; justify-content:center; width:100%; min-height:2.65rem; margin-top:auto; padding:.55rem .7rem; border-radius:.55rem; white-space:normal; text-align:center; }
-    [data-pos-terminal] .fox-pos-stock-explorer-list { display:grid; gap:.45rem; }
+    [data-pos-terminal] .fox-pos-stock-explorer-list { display:grid; flex:0 0 auto; gap:.45rem; }
     [data-pos-terminal] .fox-pos-stock-explorer-list-row { display:grid; grid-template-columns:4rem minmax(12rem,1fr); align-items:stretch; gap:.65rem; min-width:0; padding:.55rem; border:1px solid var(--pos-border); border-radius:.65rem; background:var(--fox-surface); }
     [data-pos-terminal] .fox-pos-stock-explorer-list-row > img { width:4rem; height:4rem; object-fit:contain; border-radius:.45rem; background:var(--fox-canvas); }
     [data-pos-terminal] .fox-pos-stock-explorer-list-row .fox-pos-stock-explorer-card-body { display:grid; grid-template-columns:minmax(10rem,1.5fr) minmax(7rem,.65fr) minmax(11rem,.9fr) auto; align-items:center; gap:.35rem .75rem; padding:0; }
@@ -1282,9 +1282,13 @@
 .fox-pos-returns-filters input, .fox-pos-returns-filters select, .fox-pos-return-modal :is(input:not([type=checkbox]), select, textarea) { width: 100%; min-height: 2.7rem; border: 1px solid var(--fox-input-border); border-radius: .65rem; padding: .55rem .7rem; background: var(--fox-input-background); color: var(--pos-ink); }
 .fox-pos-returns-grid { display: grid; grid-template-columns: minmax(19rem, .9fr) minmax(0, 1.35fr); align-items: start; gap: 1rem; }
 .fox-pos-returns-results, .fox-pos-returns-details { min-width: 0; overflow: hidden; border: 1px solid var(--pos-border); border-radius: 1rem; background: var(--fox-surface); }
+.fox-pos-returns-results { display: flex; flex-direction: column; }
+.fox-pos-returns-results > header { order: 1; flex: 0 0 auto; }
+.fox-pos-returns-results > :is(.fox-pos-returns-list, .fox-pos-returns-empty) { order: 2; flex: 0 0 auto; }
+.fox-pos-returns-results > .fox-pos-pagination-wrap { order: 3; flex: 0 0 auto; margin-block-start: 0; border-block-start: 1px solid var(--pos-border); }
 .fox-pos-returns-results > header, .fox-pos-returns-details > header { padding: 1rem 1.1rem; border-bottom: 1px solid var(--pos-border); }
 .fox-pos-returns-results h3, .fox-pos-returns-details h3 { margin: 0; font-size: 1.05rem; font-weight: 750; }
-.fox-pos-returns-list { display: grid; min-width: 0; }
+.fox-pos-returns-list { display: grid; flex: 0 0 auto; min-width: 0; }
 .fox-pos-returns-invoice { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem .7rem; padding: .85rem 1rem; border: 0; border-bottom: 1px solid var(--pos-border); background: transparent; color: var(--pos-ink); text-align: start; cursor: pointer; }
 .fox-pos-returns-invoice:hover, .fox-pos-returns-invoice.is-selected { background: color-mix(in srgb, var(--fox-action) 9%, var(--fox-surface)); }
 .fox-pos-returns-invoice-number { font-weight: 750; }
@@ -1306,6 +1310,28 @@
 .fox-pos-returns-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .6rem; padding: .9rem 1rem; border-top: 1px solid var(--pos-border); }
 .fox-pos-returns-empty { display: grid; min-height: 13rem; place-content: center; justify-items: center; gap: .5rem; padding: 1rem; color: var(--fox-muted); text-align: center; }
 .fox-pos-returns-empty svg { width: 2rem; height: 2rem; }
+
+/* Shared online and offline POS pagination. Keep this after dark-mode surface overrides. */
+[data-pos-terminal] .fox-pos-pagination-wrap { display: grid; position: static; z-index: auto; flex: 0 0 auto; clear: both; justify-items: center; gap: .6rem; width: 100%; margin-block-start: .25rem; padding: 1rem .75rem; }
+[data-pos-terminal] .fox-pos-pagination-wrap[hidden] { display: none; }
+[data-pos-terminal] .fox-pos-pagination-summary { margin: 0; color: var(--pos-muted, var(--fox-muted)); font-size: .78rem; font-variant-numeric: tabular-nums; text-align: center; }
+[data-pos-terminal] .fox-pos-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .45rem; width: 100%; }
+[data-pos-terminal] .fox-pos-pagination button { display: inline-flex; align-items: center; justify-content: center; width: 2.375rem; min-width: 2.375rem; height: 2.375rem; min-height: 2.375rem; padding: 0; border: 1px solid var(--pos-border, var(--fox-border)); border-radius: .65rem; background: var(--pos-surface, var(--fox-surface)); color: var(--pos-ink, var(--fox-ink)); font: inherit; font-size: .82rem; font-weight: 750; line-height: 1; cursor: pointer; box-shadow: 0 1px 2px rgb(15 35 55 / 5%); transition: border-color .15s ease, background-color .15s ease, color .15s ease, box-shadow .15s ease; }
+[data-pos-terminal] .fox-pos-pagination button:hover:not(:disabled):not(.is-selected) { border-color: var(--fox-primary); background: var(--fox-primary-soft); color: var(--fox-primary-dark); }
+[data-pos-terminal] .fox-pos-pagination button.is-selected,
+html.dark [data-pos-terminal] .fox-pos-pagination button.is-selected { border-color: var(--fox-primary); background: var(--fox-primary); color: #fff; box-shadow: 0 3px 8px color-mix(in srgb, var(--fox-primary) 25%, transparent); }
+[data-pos-terminal] .fox-pos-pagination button:disabled { border-color: var(--pos-border, var(--fox-border)); background: var(--pos-canvas, var(--fox-canvas)); color: var(--pos-muted, var(--fox-muted)); cursor: not-allowed; opacity: .48; box-shadow: none; }
+[data-pos-terminal] .fox-pos-pagination .fox-pos-pagination-nav { width: auto; min-width: 2.375rem; padding-inline: .7rem; gap: .35rem; }
+[data-pos-terminal] .fox-pos-pagination-icon { font-size: 1.15rem; line-height: 1; }
+[data-pos-terminal] .fox-pos-pagination-ellipsis { display: inline-grid; width: 1.5rem; height: 2.375rem; place-items: center; color: var(--pos-muted, var(--fox-muted)); font-weight: 750; }
+[dir="rtl"] .fox-pos-pagination-icon { transform: scaleX(-1); }
+
+@media (max-width: 640px) {
+    [data-pos-terminal] .fox-pos-pagination-wrap { padding-inline: .25rem; }
+    [data-pos-terminal] .fox-pos-pagination { gap: .3rem; }
+    [data-pos-terminal] .fox-pos-pagination-label { display: none; }
+    [data-pos-terminal] .fox-pos-pagination .fox-pos-pagination-nav { width: 2.375rem; padding: 0; }
+}
 .fox-pos-returns-empty-details { min-height: 20rem; }
 .fox-pos-returns-error { padding: .8rem 1rem; border: 1px solid var(--fox-danger); border-radius: .75rem; background: color-mix(in srgb, var(--fox-danger) 8%, var(--fox-surface)); color: var(--pos-ink); }
 .fox-pos-return-modal-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 1.25rem; background: rgb(0 0 0 / .55); }

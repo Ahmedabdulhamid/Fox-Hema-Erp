@@ -1095,12 +1095,24 @@ test('a missing stale outbox is replaced automatically when no unresolved local 
 
 test('offline identity changes deny stale scopes without deleting the owners pending records', { timeout: 90000 }, async () => {
     const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const scopeKey = Object.values(scope).join(':');
     const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    const numericFormatSource = await readFile(new URL('../../resources/js/numeric-format.js', import.meta.url));
     let serverForgotOutbox = false;
     const outboxActions = [];
+    const outboxIds = [];
+    const waitForOutboxActions = async (count) => {
+        const deadline = Date.now() + 5000;
+        while (outboxActions.length < count && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        assert.equal(outboxActions.length, count);
+    };
     const server = createServer((request, response) => {
         if (request.url === '/pos-offline.js') {
             response.writeHead(200, { 'Content-Type': 'text/javascript' }); response.end(source);
+        } else if (request.url === '/numeric-format.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' }); response.end(numericFormatSource);
         } else if (request.url?.startsWith('/images/')) {
             response.writeHead(200, { 'Content-Type': 'image/png' }); response.end(pixelImage);
         } else if (request.method === 'POST') {
@@ -1109,6 +1121,7 @@ test('offline identity changes deny stale scopes without deleting the owners pen
             request.on('end', () => {
                 const envelope = JSON.parse(body);
                 outboxActions.push(envelope.action);
+                outboxIds.push(envelope.outbox_id);
                 if (serverForgotOutbox && envelope.action === 'verify') {
                     response.writeHead(409, { 'Content-Type': 'application/json' });
                     response.end(JSON.stringify({ message: 'Registered outbox absent from this server generation' }));
@@ -1132,6 +1145,50 @@ test('offline identity changes deny stale scopes without deleting the owners pen
         await browser.evaluate(`document.querySelector('[data-local-products] .fox-pos-add-button').click();
             document.querySelector('[data-local-complete]').click()`);
         await browser.wait(`document.querySelector('[data-local-status]').textContent.includes('Queued for secure synchronization')`, 'owner sale');
+        const saleId = await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos', 10);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const database = request.result;
+                const transaction = database.transaction(
+                    ['offline_catalog_v1', 'offline_sales_v1', 'offline_returns_v1'],
+                    'readwrite',
+                );
+                const catalogs = transaction.objectStore('offline_catalog_v1');
+                const catalogQuery = catalogs.get('${scopeKey}');
+                catalogQuery.onsuccess = () => {
+                    const catalog = catalogQuery.result;
+                    catalog.offline_outbox.verified_at = '2000-01-01T00:00:00.000Z';
+                    catalogs.put(catalog);
+                };
+                const sales = transaction.objectStore('offline_sales_v1');
+                const query = sales.index('scopeKey').getAll('${scopeKey}');
+                let id = null;
+                query.onsuccess = () => {
+                    const sale = query.result[0];
+                    id = sale.client_transaction_id;
+                    sale.status = 'conflict';
+                    sale.error = 'Needs review';
+                    sales.put(sale);
+                    transaction.objectStore('offline_returns_v1').put({
+                        client_transaction_id: '44444444-4444-4444-8444-444444444444',
+                        source_client_transaction_id: id,
+                        scopeKey: '${scopeKey}',
+                        scope: ${JSON.stringify(scope)},
+                        authorization_token: 'isolated-test-token',
+                        client_occurred_at: new Date().toISOString(),
+                        return: { return_date: new Date().toISOString().slice(0, 10), reason: null, notes: null, items: [] },
+                        status: 'queued',
+                        retry_count: 0,
+                        next_retry_at: null,
+                        created_at: new Date().toISOString(),
+                    });
+                };
+                transaction.oncomplete = () => { database.close(); resolve(id); };
+                transaction.onerror = () => reject(transaction.error);
+            };
+        })`);
+        assert.ok(saleId);
         await browser.evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))`);
         assert.equal(await browser.evaluate(`document.querySelector('[data-pos-terminal]').textContent.includes('Test shirt')`), false, 'Back-forward cache must not retain private POS UI');
         for (const context of ['', 'test-1:2:3:9', 'test-8:2:3:4', 'test-1:7:3:4', 'test-1:2:6:4']) {
@@ -1151,7 +1208,7 @@ test('offline identity changes deny stale scopes without deleting the owners pen
             const r = indexedDB.open('fox-hema-pos', 10);
             r.onsuccess = () => {
                 const q = r.result.transaction('offline_sales_v1', 'readonly').objectStore('offline_sales_v1').getAll();
-                q.onsuccess = () => resolve(q.result.length === 1 && q.result[0].scope.cashier_id === 4 && q.result[0].status === 'queued');
+                q.onsuccess = () => resolve(q.result.length === 1 && q.result[0].scope.cashier_id === 4 && q.result[0].status === 'conflict');
             };
         })`), true);
         assert.equal(await browser.evaluate(`(async () => {
@@ -1161,19 +1218,22 @@ test('offline identity changes deny stale scopes without deleting the owners pen
             panel.dataset.posContext = 'test-1:2:3:4'; panel.dataset.posScope = JSON.stringify(${JSON.stringify(scope)});
             root.append(panel); document.body.replaceChildren(root);
             await FoxHemaPosOffline.attachOfflineTerminal(root, null, ${JSON.stringify(scope)}, { offlineShell: true });
-            return root.textContent.includes('Test shirt') && root.textContent.includes('Queued for secure synchronization');
+            return root.textContent.includes('Test shirt') && root.textContent.includes('Could not synchronize');
         })()`), true, 'The rightful owner can recover the original pending sale');
         serverForgotOutbox = true;
         await browser.setOffline(false);
         await browser.navigate(`http://127.0.0.1:${server.address().port}/terminal`);
         await browser.wait('globalThis.testReady === true', 'missing server outbox fails closed');
-        assert.equal(await browser.evaluate(`document.querySelector('[data-pos-terminal]').textContent.includes('Test shirt')`), false);
-        assert.ok(await browser.evaluate(`document.querySelector('[data-pos-terminal]').textContent.includes('need review in Synchronization')`));
+        assert.equal(await browser.evaluate(`document.querySelector('[data-local-sales]').textContent.includes('Could not synchronize')`), true);
+        assert.equal(await browser.evaluate(`document.querySelector('[data-local-sales] .fox-pos-retry-controls button')?.textContent`), 'Correct details and retry');
+        assert.equal(await browser.evaluate(`document.querySelectorAll('[data-local-return-history] [data-return-state="queued"]').length`), 1);
+        const blockedStatus = await browser.evaluate(`document.querySelector('[data-local-status]').textContent`);
+        assert.ok(blockedStatus.includes('need review in Synchronization'), blockedStatus);
         assert.deepEqual(outboxActions, ['register', 'verify']);
         assert.equal(await browser.evaluate(`new Promise((resolve) => {
             const r = indexedDB.open('fox-hema-pos'); r.onsuccess = () => {
                 const q = r.result.transaction('offline_sales_v1', 'readonly').objectStore('offline_sales_v1').getAll();
-                q.onsuccess = () => { resolve(q.result.length === 1 && q.result[0].status === 'queued'); r.result.close(); };
+                q.onsuccess = () => { resolve(q.result.length === 1 && q.result[0].status === 'conflict'); r.result.close(); };
             };
         })`), true, 'Database replacement must preserve historical transactions without adopting them');
         assert.equal(await browser.evaluate(`new Promise((resolve) => {
@@ -1183,8 +1243,42 @@ test('offline identity changes deny stale scopes without deleting the owners pen
             };
         })`), true, 'The stale outbox must stay attached to unresolved evidence');
         await browser.evaluate(`document.querySelector('[data-local-refresh]').click()`);
-        await browser.wait(`document.querySelector('[data-local-status]').textContent.includes('need review in Synchronization')`, 'local recovery remains blocked');
-        assert.deepEqual(outboxActions, ['register', 'verify'], 'Blocked recovery must not repeat failed verification requests');
+        await waitForOutboxActions(3);
+        assert.ok(await browser.evaluate(`document.querySelector('[data-local-status]').textContent.includes('need review in Synchronization')`));
+        assert.deepEqual(outboxActions, ['register', 'verify', 'verify'], 'Manual recovery verifies the saved outbox without registering a replacement');
+        assert.ok(outboxIds.every((id) => id === outboxIds[0]), 'Recovery must keep the original outbox ID');
+        serverForgotOutbox = false;
+        await browser.evaluate(`document.querySelector('[data-local-refresh]').click()`);
+        await browser.wait(`document.querySelector('[data-pos-terminal]').dataset.posCatalogReady === 'true'`, 'catalog recovery after outbox verification');
+        assert.deepEqual(outboxActions, ['register', 'verify', 'verify', 'verify']);
+        const recovered = await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const database = request.result;
+                const transaction = database.transaction(
+                    ['offline_catalog_v1', 'offline_sales_v1', 'offline_returns_v1'],
+                    'readonly',
+                );
+                const result = {};
+                const catalog = transaction.objectStore('offline_catalog_v1').get('${scopeKey}');
+                const sales = transaction.objectStore('offline_sales_v1').index('scopeKey').getAll('${scopeKey}');
+                const returns = transaction.objectStore('offline_returns_v1').index('scopeKey').getAll('${scopeKey}');
+                catalog.onsuccess = () => { result.catalog = catalog.result; };
+                sales.onsuccess = () => { result.sales = sales.result; };
+                returns.onsuccess = () => { result.returns = returns.result; };
+                transaction.oncomplete = () => { database.close(); resolve(result); };
+                transaction.onerror = () => reject(transaction.error);
+            };
+        })`);
+        assert.equal(recovered.catalog.offline_outbox.id, outboxIds[0]);
+        assert.equal(recovered.catalog.offline_outbox.recovery_blocked, false);
+        assert.equal(recovered.catalog.products.length, 3);
+        assert.equal(recovered.sales[0].client_transaction_id, saleId);
+        assert.equal(recovered.sales[0].status, 'conflict');
+        assert.equal(recovered.returns.length, 1);
+        assert.equal(recovered.returns[0].status, 'queued');
+        assert.equal(await browser.evaluate(`document.querySelectorAll('[data-local-products] .fox-pos-product-card').length`), 3);
     } finally {
         if (browser) await browser.close();
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

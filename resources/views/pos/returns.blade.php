@@ -91,6 +91,7 @@
                 <section class="fox-pos-returns-results" aria-labelledby="pos-returns-results-heading">
                     <header>
                         <h3 id="pos-returns-results-heading">{{ __('pos.invoice_search.title') }}</h3>
+                        <span>{{ __('pos.invoice_search.results_count', ['count' => $this->invoiceSearchResults->total()]) }}</span>
                         <span wire:loading wire:target="invoiceSearch,invoiceFrom,invoiceUntil,invoicePaymentMethodId,invoiceLocationId,previousInvoiceSearchPage,nextInvoiceSearchPage">
                             {{ __('pos.invoice_search.loading') }}
                         </span>
@@ -125,17 +126,8 @@
                             @endforeach
                         </div>
                     @endif
-                    @if ($this->invoiceSearchResults->lastPage() > 1)
-                        <nav class="fox-pos-returns-pagination" aria-label="{{ __('pos.invoice_search.pagination') }}">
-                            <button class="fox-pos-button" type="button" wire:click="previousInvoiceSearchPage" @disabled($invoiceSearchPage <= 1)>
-                                {{ __('pos.offline.previousPage') }}
-                            </button>
-                            <span>{{ __('pos.offline.returnInvoicePage', ['page' => $invoiceSearchPage, 'pages' => $this->invoiceSearchResults->lastPage()]) }}</span>
-                            <button class="fox-pos-button" type="button" wire:click="nextInvoiceSearchPage" @disabled($invoiceSearchPage >= $this->invoiceSearchResults->lastPage())>
-                                {{ __('pos.offline.nextPage') }}
-                            </button>
-                        </nav>
-                    @endif
+                    <x-pos-pagination :page="$invoiceSearchPage" :last-page="$this->invoiceSearchResults->lastPage()" :total="$this->invoiceSearchResults->total()"
+                        page-action="setInvoiceSearchPage" previous-action="previousInvoiceSearchPage" next-action="nextInvoiceSearchPage" :aria-label="__('pos.invoice_search.pagination')" />
                 </section>
 
                 <section class="fox-pos-returns-details" aria-labelledby="pos-returns-details-heading" aria-live="polite">

@@ -98,9 +98,8 @@
                 </div>
             @endif
 
-            @if ($this->results['last_page'] > 1)
-                <nav class="fox-pos-pagination"><button type="button" wire:click="$set('resultPage', {{ max(1, $this->resultPage - 1) }})" @disabled($this->resultPage <= 1)>‹</button><span>{{ $this->resultPage }} / {{ $this->results['last_page'] }}</span><button type="button" wire:click="$set('resultPage', {{ min($this->results['last_page'], $this->resultPage + 1) }})" @disabled($this->resultPage >= $this->results['last_page'])>›</button></nav>
-            @endif
+            <x-pos-pagination :page="$this->resultPage" :last-page="$this->results['last_page']" :total="$this->results['total']"
+                property="resultPage" :aria-label="__('pos.stock_explorer.pagination')" />
         </main>
 
         <dialog class="fox-pos-mobile-filter-sheet" x-effect="if (filtersOpen && ! $el.open) $el.showModal(); if (! filtersOpen && $el.open) $el.close()" x-on:close="filtersOpen = false" x-on:click.self="filtersOpen = false">

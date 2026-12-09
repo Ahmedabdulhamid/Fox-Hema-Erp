@@ -13,6 +13,11 @@ class ProductImageFields
         return FileUpload::make('upload')->label(__('Product image'))->image()->acceptedFileTypes(['image/jpeg', 'image/png', 'image/webp'])->maxSize(5120)->storeFiles(false)->preventFilePathTampering();
     }
 
+    public static function multipleUpload(): FileUpload
+    {
+        return self::upload()->multiple()->maxFiles(12)->reorderable()->panelLayout('grid');
+    }
+
     public static function metadata(): array
     {
         return [

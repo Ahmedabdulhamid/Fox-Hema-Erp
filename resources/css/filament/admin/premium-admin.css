@@ -291,33 +291,11 @@ body:not(:has([data-pos-terminal])) .fi-modal .fi-select-input .fi-dropdown-pane
 /* Compact product variant combination builder. */
 .fox-variant-builder { width: 100%; max-width: 100%; min-width: 0; gap: .75rem; }
 .fox-variant-builder :is(.fi-grid, .fi-grid-col, .fi-sc-component) { max-width: 100%; min-width: 0; }
-.fox-variant-builder .fi-fo-checkbox-list { gap: .35rem; }
-.fox-variant-builder .fi-fo-checkbox-list-options.fox-variant-chip-options {
-    display: flex;
-    flex-wrap: wrap;
-    gap: .4rem;
-}
-.fox-variant-builder .fox-variant-chip-options .fi-fo-checkbox-list-option {
-    display: inline-flex;
-    min-height: 2rem;
-    align-items: center;
-    gap: .4rem;
-    padding: .3rem .6rem;
-    border: 1px solid var(--fox-border);
-    border-radius: 999px;
-    background: var(--fox-surface);
-    color: var(--fox-ink);
-    font-size: .78rem;
-    line-height: 1.2;
-    transition: border-color .15s ease, background-color .15s ease;
-}
-.fox-variant-builder .fox-variant-chip-options .fi-fo-checkbox-list-option:has(input:checked) {
-    border-color: var(--fox-primary);
-    background: color-mix(in srgb, var(--fox-primary) 10%, var(--fox-surface));
-    color: var(--fox-primary-dark);
-}
-.fox-variant-builder .fox-variant-color-options .fox-inventory-color { display: inline-flex; align-items: center; gap: .4rem; }
-.fox-variant-builder .fox-variant-color-options .fox-inventory-swatch { width: .85rem; height: .85rem; }
+.fox-variant-builder .fox-variant-multi-select .fi-select-input { min-height: 2.5rem; }
+.fox-variant-builder .fox-variant-multi-select .fi-dropdown-panel { max-height: min(18rem, 42dvh); overflow-y: auto; }
+.fox-variant-builder .fox-variant-multi-select .fi-select-input-option { max-width: 100%; }
+.fox-variant-builder .fox-variant-color-select .fox-inventory-color { display: inline-flex; min-width: 0; align-items: center; gap: .4rem; }
+.fox-variant-builder .fox-variant-color-select .fox-inventory-swatch { width: .85rem; height: .85rem; flex: 0 0 auto; }
 .fox-variant-count {
     display: inline-flex;
     min-width: 1.4rem;

@@ -70,6 +70,23 @@ class ProductPricingUxTest extends TestCase
         ]);
     }
 
+    private function updateVariantEditorRow(ProductVariant $variant, array $changes, ?array $context = null): mixed
+    {
+        $manager = $this->relation($variant->product, $context);
+        $rows = $manager->get('variantEditorData.variants');
+        $key = collect($rows)->search(fn (array $row): bool => (int) ($row['variant_id'] ?? 0) === (int) $variant->id);
+
+        if ($key === false) {
+            throw new \LogicException('The variant was not loaded into the edit matrix.');
+        }
+
+        foreach ($changes as $field => $value) {
+            $manager->set('variantEditorData.variants.'.$key.'.'.$field, $value);
+        }
+
+        return $manager->call('saveVariantEditor');
+    }
+
     private function assertUnifiedDisplay(mixed $page, string $price): void
     {
         $document = new DOMDocument;
@@ -141,14 +158,18 @@ class ProductPricingUxTest extends TestCase
 
         Livewire::test(EditProduct::class, ['record' => $variant->product->getRouteKey()])
             ->assertSet('data.sale_price', '3000.5');
-        $this->relation($variant->product)->mountTableAction('edit', $variant)
-            ->assertTableActionDataSet(['sale_price' => '2000.5', 'cost_price' => '1200']);
+        $manager = $this->relation($variant->product);
+        $this->assertStringContainsString('value="2000.5"', $manager->html());
+        $this->assertStringNotContainsString('value="2000.5000"', $manager->html());
+        $this->assertStringContainsString('value="1200"', $manager->html());
+        $this->assertStringNotContainsString('value="1200.0000"', $manager->html());
+        $manager->call('saveVariantEditor')->assertHasNoErrors();
 
         $this->assertSame('2000.5000', $variant->fresh()->sale_price);
         $this->assertSame('1200.0000', $variant->fresh()->cost_price);
     }
 
-    public function test_variant_header_actions_are_grouped_without_removing_actions(): void
+    public function test_variant_header_retains_inventory_actions_without_a_variant_create_modal(): void
     {
         $manager = $this->relation($this->variant()->product);
         $headerActions = $manager->instance()->getTable()->getHeaderActions();
@@ -156,7 +177,7 @@ class ProductPricingUxTest extends TestCase
         $this->assertCount(1, $headerActions);
         $this->assertInstanceOf(ActionGroup::class, $headerActions[0]);
         $this->assertSame(__('Actions'), $headerActions[0]->getLabel());
-        $this->assertCount(3, $headerActions[0]->getActions());
+        $this->assertCount(2, $headerActions[0]->getActions());
     }
 
     public function test_create_preview_reacts_to_shared_price_and_preserves_individual_prices_between_modes(): void
@@ -207,31 +228,98 @@ class ProductPricingUxTest extends TestCase
     public function test_edit_passes_unsaved_reactive_pricing_context_to_variants(): void
     {
         $variant = $this->variant(false);
-        $page = Livewire::test(EditProduct::class, ['record' => $variant->product->getRouteKey()]);
-        $page->set('data.has_fixed_selling_price', true)->set('data.sale_price', '88.7654');
-        $configuration = collect($page->instance()->getRelationManagers())->first(fn ($manager): bool => ! is_string($manager));
-        $this->assertSame(['unified' => true, 'shared' => '88.7654'], $configuration->getProperties()['pricingContext']);
-        $manager = $this->relation($variant->product, $configuration->getProperties()['pricingContext']);
-        $column = $manager->instance()->getTable()->getColumn('sale_price')->record($variant);
-        $this->assertTrue($column->isDisabled());
-        $this->assertSame('88.7654', $column->getState());
-        $manager->mountTableAction('edit', $variant);
+        $manager = $this->relation($variant->product, ['unified' => true, 'shared' => '88.7654']);
         $this->assertUnifiedDisplay($manager, '88.7654');
+        $this->assertSame('12.3456', collect($manager->get('variantEditorData.variants'))->first()['sale_price']);
         $this->assertSame('12.3456', $variant->fresh()->sale_price);
     }
 
     public function test_unified_variant_create_and_edit_forms_display_shared_price_and_preserve_stored_price(): void
     {
         $variant = $this->variant();
-        $manager = $this->relation($variant->product)->mountTableAction('edit', $variant);
+        $manager = $this->relation($variant->product);
         $this->assertUnifiedDisplay($manager, '99.1234');
-        $manager->setTableActionData(['sale_price' => '1'])->callMountedTableAction()->assertHasNoTableActionErrors();
+        $manager->set('variantEditorData.variants.0.sale_price', '1')
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $this->assertSame('12.3456', $variant->fresh()->sale_price);
-        $manager = $this->relation($variant->product)->mountTableAction('create');
-        $this->assertUnifiedDisplay($manager, '99.1234');
-        $manager->setTableActionData(['size_id' => Size::factory()->create()->id])->callMountedTableAction()->assertHasNoTableActionErrors();
+        $size = Size::factory()->create();
+        $manager = $this->relation($variant->product);
+        $manager->set('variantEditorData.size_ids', [$variant->size_id, $size->id]);
+        $rows = $manager->get('variantEditorData.variants');
+        $newKey = collect($rows)->search(fn (array $row): bool => blank($row['variant_id'] ?? null) && (int) $row['size_id'] === (int) $size->id);
+        $this->assertNotFalse($newKey);
+        $manager->assertSeeHtml('value="99.1234"')->call('saveVariantEditor')->assertHasNoErrors();
         $created = $variant->product->variants()->whereKeyNot($variant->id)->sole();
         $this->assertSame('99.1234', $created->sale_price);
+    }
+
+    public function test_edit_variant_page_uses_the_inline_matrix_for_unified_and_individual_prices(): void
+    {
+        $variant = $this->variant();
+        $page = $this->relation($variant->product);
+        $page->assertSeeHtml('fox-variant-matrix');
+        $page->assertDontSee(__('Shared selling price'))
+            ->assertDontSee(__('product_lifecycle.shared_reference_cost'))
+            ->assertDontSee(__('product_lifecycle.shared_active_status'))
+            ->assertDontSee(__('product_lifecycle.apply_to_all'))
+            ->assertDontSee(__('product_lifecycle.profitability_preview_source'))
+            ->assertDontSee(__('product_lifecycle.remove_variant'))
+            ->assertSee(__('product_lifecycle.reference_cost'))
+            ->assertSee(__('product_lifecycle.active_status'));
+        $this->assertStringContainsString(__('product_lifecycle.variant_actions'), $page->html());
+        $this->assertUnifiedDisplay($page, '99.1234');
+
+        $unifiedPricingDisabled = $this->variant(false);
+        $individualPage = $this->relation($unifiedPricingDisabled->product);
+        $individualPage->assertSeeHtml('fox-variant-matrix')->assertSee('12.3456');
+
+        $newSize = Size::factory()->create();
+        $page->set('variantEditorData.size_ids', [$variant->size_id, $newSize->id])
+            ->assertSee(__('product_lifecycle.remove_variant'));
+    }
+
+    public function test_variant_matrix_updates_only_changed_prices_and_preserves_shared_price_overrides(): void
+    {
+        $product = Product::factory()->create(['has_fixed_selling_price' => true, 'sale_price' => '99.1234']);
+        $variants = collect([
+            ['sale_price' => '12.3456', 'has_custom_sale_price' => false],
+            ['sale_price' => '23.4567', 'has_custom_sale_price' => false],
+            ['sale_price' => '34.5678', 'has_custom_sale_price' => true],
+        ])->map(fn (array $data): ProductVariant => ProductVariant::factory()->create([
+            ...$data,
+            'product_id' => $product->id,
+            'size_id' => Size::factory()->create()->id,
+        ]));
+        [$first, $second, $unselected] = $variants->all();
+
+        $this->updateVariantEditorRow($first, ['has_custom_sale_price' => true, 'sale_price' => '45.6789'])->assertHasNoErrors();
+        $this->updateVariantEditorRow($second, ['has_custom_sale_price' => true, 'sale_price' => '45.6789'])->assertHasNoErrors();
+
+        foreach ([$first, $second] as $variant) {
+            $variant->refresh();
+            $this->assertSame('45.6789', $variant->sale_price);
+            $this->assertTrue($variant->has_custom_sale_price);
+            $this->assertSame('45.6789', app(SellingPriceResolver::class)->resolve($variant));
+        }
+        $this->assertSame('34.5678', $unselected->fresh()->sale_price);
+        $this->assertTrue($unselected->fresh()->has_custom_sale_price);
+
+        $this->updateVariantEditorRow($first, ['has_custom_sale_price' => false])->assertHasNoErrors();
+        $first->refresh();
+        $this->assertSame('45.6789', $first->sale_price);
+        $this->assertFalse($first->has_custom_sale_price);
+        $this->assertSame('99.1234', app(SellingPriceResolver::class)->resolve($first));
+
+        $second->refresh();
+        $this->assertSame('45.6789', $second->sale_price);
+        $this->assertTrue($second->has_custom_sale_price);
+        $this->assertSame('34.5678', $unselected->fresh()->sale_price);
+
+        $product->update(['has_fixed_selling_price' => false]);
+        $this->updateVariantEditorRow($first, ['sale_price' => '67.8901'])->assertHasNoErrors();
+        $this->assertSame('67.8901', $first->fresh()->sale_price);
+        $this->assertFalse($first->fresh()->has_custom_sale_price);
+        $this->assertSame('34.5678', $unselected->fresh()->sale_price);
     }
 
     public function test_selecting_a_color_selects_all_active_sizes_and_creates_the_kept_variants_at_once(): void
@@ -245,9 +333,9 @@ class ProductPricingUxTest extends TestCase
         $color = Color::factory()->create(['is_active' => true]);
         $product = Product::factory()->create(['has_fixed_selling_price' => true, 'sale_price' => '49.1234']);
 
-        $manager = $this->relation($product)->mountTableAction('create')->setTableActionData(['color_id' => $color->id]);
-        $manager->assertTableActionDataSet(['size_id' => $sizes->pluck('id')->all()]);
-        $manager->setTableActionData(['size_id' => $sizes->take(2)->pluck('id')->all()])->callMountedTableAction()->assertHasNoTableActionErrors();
+        $manager = $this->relation($product)->set('variantEditorData.color_ids', [$color->id])
+            ->set('variantEditorData.size_ids', $sizes->take(2)->modelKeys());
+        $manager->call('saveVariantEditor')->assertHasNoErrors();
 
         $variants = $product->variants()->orderBy('size_id')->get();
         $this->assertCount(2, $variants);
@@ -262,35 +350,36 @@ class ProductPricingUxTest extends TestCase
     {
         $product = Product::factory()->create(['has_fixed_selling_price' => false]);
 
-        foreach ([
-            'color_id' => [Color::class, ['name' => 'Inline Navy', 'sort_order' => 4, 'hex_code' => '#123456', 'is_active' => true]],
-            'size_id' => [Size::class, ['name' => 'Inline XL', 'sort_order' => 5, 'is_active' => true]],
-        ] as $field => [$model, $data]) {
-            $manager = $this->relation($product)
-                ->mountTableAction('create')
-                ->setTableActionData(['sale_price' => '27.4321', 'is_active' => true]);
-
-            $manager
-                ->callAction(TestAction::make('createOption')->schemaComponent($field), data: $data)
-                ->assertHasNoFormErrors();
-
-            $record = $model::query()->where('name', $data['name'])->sole();
-            $manager->assertTableActionDataSet([
-                $field => $field === 'size_id' ? [$record->getKey()] : $record->getKey(),
-                'sale_price' => '27.4321',
-                'is_active' => true,
-            ]);
-        }
+        $manager = $this->relation($product);
+        $manager->callAction(TestAction::make('createColor')->schemaComponent('color_ids'), data: [
+            'name' => 'Inline Navy', 'sort_order' => 4, 'hex_code' => '#123456', 'is_active' => true,
+        ])->assertHasNoFormErrors();
+        $color = Color::query()->where('name', 'Inline Navy')->sole();
+        $manager->callAction(TestAction::make('createSize')->schemaComponent('size_ids'), data: [
+            'name' => 'Inline XL', 'sort_order' => 5, 'is_active' => true,
+        ])->assertHasNoFormErrors();
+        $size = Size::query()->where('name', 'Inline XL')->sole();
+        $this->assertEqualsCanonicalizing([$color->id], $manager->get('variantEditorData.color_ids'));
+        $this->assertEqualsCanonicalizing([$size->id], $manager->get('variantEditorData.size_ids'));
+        $newRowKey = collect($manager->get('variantEditorData.variants'))->search(fn (array $row): bool => blank($row['variant_id'] ?? null));
+        $manager->set('variantEditorData.variants.'.$newRowKey.'.sale_price', '27.4321')
+            ->call('saveVariantEditor')->assertHasNoErrors();
+        $this->assertSame('27.4321', $product->variants()->sole()->sale_price);
     }
 
     public function test_individual_variant_forms_and_inline_editing_accept_four_decimal_prices(): void
     {
         $variant = $this->variant(false);
-        $this->relation($variant->product)->callTableAction('edit', $variant, ['sale_price' => '22.6789'])->assertHasNoTableActionErrors();
+        $this->updateVariantEditorRow($variant, ['sale_price' => '22.6789'])->assertHasNoErrors();
         $this->assertSame('22.6789', $variant->fresh()->sale_price);
-        $this->relation($variant->product)->call('updateTableColumnState', 'sale_price', (string) $variant->id, '25.4321')->assertHasNoErrors();
+        $this->updateVariantEditorRow($variant, ['sale_price' => '25.4321'])->assertHasNoErrors();
         $this->assertSame('25.4321', $variant->fresh()->sale_price);
-        $this->relation($variant->product)->callTableAction('create', data: ['size_id' => Size::factory()->create()->id, 'sale_price' => '30.9876'])->assertHasNoTableActionErrors();
+        $manager = $this->relation($variant->product);
+        $newSize = Size::factory()->create();
+        $manager->set('variantEditorData.size_ids', [$variant->size_id, $newSize->id]);
+        $newRowKey = collect($manager->get('variantEditorData.variants'))->search(fn (array $row): bool => blank($row['variant_id'] ?? null));
+        $manager->set('variantEditorData.variants.'.$newRowKey.'.sale_price', '30.9876')
+            ->call('saveVariantEditor')->assertHasNoErrors();
         $this->assertSame('30.9876', $variant->product->variants()->whereKeyNot($variant->id)->sole()->sale_price);
     }
 
@@ -338,7 +427,7 @@ class ProductPricingUxTest extends TestCase
         Livewire::test(CreateProduct::class)->fillForm(['name' => 'Invalid shared', 'has_fixed_selling_price' => true, 'sale_price' => $price])
             ->call('create')->assertHasFormErrors(['sale_price']);
         $variant = $this->variant(false);
-        $this->relation($variant->product)->callTableAction('edit', $variant, ['sale_price' => $price])->assertHasTableActionErrors(['sale_price']);
+        $this->updateVariantEditorRow($variant, ['sale_price' => $price])->assertHasErrors();
         $this->assertSame('12.3456', $variant->fresh()->sale_price);
     }
 
@@ -399,7 +488,7 @@ class ProductPricingUxTest extends TestCase
             ->call('create')->assertHasNoFormErrors();
         $this->assertSame($price, Product::where('name', 'Precise shared')->sole()->sale_price);
         $variant = $this->variant(false);
-        $this->relation($variant->product)->callTableAction('edit', $variant, ['sale_price' => $price])->assertHasNoTableActionErrors();
+        $this->updateVariantEditorRow($variant, ['sale_price' => $price])->assertHasNoErrors();
         $this->assertSame($price, $variant->fresh()->sale_price);
     }
 
@@ -416,7 +505,7 @@ class ProductPricingUxTest extends TestCase
         $this->actingAs($user);
         Livewire::test(EditProduct::class, ['record' => $variant->product->getRouteKey()])
             ->assertFormFieldIsDisabled('has_fixed_selling_price');
-        $this->relation($variant->product)->callTableAction('edit', $variant, ['sale_price' => '1'])->assertHasNoTableActionErrors();
+        $this->updateVariantEditorRow($variant, ['sale_price' => '1'])->assertHasNoErrors();
         $this->assertSame('12.3456', $variant->fresh()->sale_price);
         $this->expectException(HttpException::class);
         app(ProductVariantManager::class)->save($user, $variant->product, ['sale_price' => '1'], $variant);
