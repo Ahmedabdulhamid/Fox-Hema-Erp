@@ -10,7 +10,9 @@ class SellingPriceResolver
 {
     public function resolve(ProductVariant $variant): string
     {
-        $price = $variant->product->has_fixed_selling_price ? $variant->product->sale_price : $variant->sale_price;
+        $price = $variant->product->has_fixed_selling_price && ! $variant->has_custom_sale_price
+            ? $variant->product->sale_price
+            : $variant->sale_price;
         if ($price === null || BigDecimal::of($price)->isNegative()) {
             throw ValidationException::withMessages(['sale_price' => __('A valid shared selling price is required.')]);
         }

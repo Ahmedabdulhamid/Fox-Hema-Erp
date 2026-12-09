@@ -219,6 +219,118 @@ class ProductsManagementTest extends TestCase
         $this->assertSame('85.0000', $variant->fresh()->cost_price);
     }
 
+    public function test_product_creation_builds_independent_color_size_combinations_before_parent_exists(): void
+    {
+        $this->admin();
+        $colors = Color::factory()->count(3)->create(['is_active' => true]);
+        $sizes = Size::factory()->count(4)->create(['is_active' => true]);
+        $component = Livewire::test(CreateProduct::class)
+            ->fillForm(['color_ids' => [$colors[0]->id]]);
+
+        $this->assertEmpty($component->get('data.size_ids'));
+        $this->assertCount(1, $component->get('data.variants'));
+        $this->assertNull(array_values($component->get('data.variants'))[0]['size_id']);
+        $component->fillForm(['color_ids' => $colors->modelKeys()]);
+        $this->assertCount(3, $component->get('data.variants'));
+        $component->fillForm(['size_ids' => $sizes->take(2)->modelKeys()]);
+        $this->assertCount(6, $component->get('data.variants'));
+
+        $variants = $component->get('data.variants');
+        $editedKey = collect($variants)->search(fn (array $variant): bool => $variant['color_id'] == $colors[0]->id && $variant['size_id'] == $sizes[0]->id);
+        $this->assertNotFalse($editedKey);
+        $component->set('data.variants.'.$editedKey.'.sale_price', '17.0000')
+            ->fillForm(['size_ids' => $sizes->modelKeys()]);
+        $variants = $component->get('data.variants');
+        $this->assertCount(12, $variants);
+        $this->assertSame(12, collect($variants)->map(fn (array $variant): string => $variant['color_id'].':'.$variant['size_id'])->unique()->count());
+        $preservedVariant = collect($variants)->first(fn (array $variant): bool => $variant['color_id'] == $colors[0]->id && $variant['size_id'] == $sizes[0]->id);
+        $this->assertSame('17.0000', $preservedVariant['sale_price']);
+        $submissionVariants = array_values($variants);
+        foreach ($submissionVariants as $index => $variant) {
+            $submissionVariants[$index]['sale_price'] = number_format(10 + $index, 4, '.', '');
+            $submissionVariants[$index]['cost_price'] = '5.0000';
+            $submissionVariants[$index]['is_active'] = true;
+        }
+        $component->fillForm(['name' => 'Matrix product', 'color_ids' => $colors->modelKeys(), 'size_ids' => $sizes->modelKeys(), 'variants' => $submissionVariants])
+            ->call('create')->assertHasNoFormErrors();
+
+        $product = Product::query()->where('name', 'Matrix product')->firstOrFail();
+        $this->assertSame(12, $product->variants()->count());
+        $this->assertSame(array_map(fn (int $price): string => number_format($price, 4, '.', ''), range(10, 21)), $product->variants()->orderBy('sale_price')->pluck('sale_price')->all());
+        $this->assertSame(12, $product->variants()->distinct()->count('sku'));
+        $this->assertSame(12, $product->variants()->distinct()->count('barcode'));
+    }
+
+    public function test_variant_creation_supports_size_only_combinations(): void
+    {
+        $this->admin();
+        $sizes = Size::factory()->count(2)->create(['is_active' => true]);
+        $component = Livewire::test(CreateProduct::class)
+            ->fillForm(['size_ids' => $sizes->modelKeys()]);
+
+        $this->assertEmpty($component->get('data.color_ids'));
+        $variants = $component->get('data.variants');
+        $this->assertCount(2, $variants);
+        $this->assertSame([null, null], collect($variants)->pluck('color_id')->all());
+        $this->assertEqualsCanonicalizing($sizes->modelKeys(), collect($variants)->pluck('size_id')->all());
+    }
+
+    public function test_grouped_variant_creation_preserves_overrides_and_rejects_duplicates(): void
+    {
+        $this->admin();
+        $product = Product::factory()->create();
+        $color = Color::factory()->create(['is_active' => true]);
+        $sizes = Size::factory()->count(2)->create(['is_active' => true]);
+        $variants = [
+            ['color_id' => $color->id, 'size_id' => $sizes[0]->id, 'sale_price' => '20.0000', 'cost_price' => '7.0000', 'is_active' => true],
+            ['color_id' => $color->id, 'size_id' => $sizes[1]->id, 'sale_price' => '25.0000', 'cost_price' => '8.0000', 'is_active' => true],
+        ];
+
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->callAction(TestAction::make('create')->table(), ['variants' => $variants])
+            ->assertHasNoFormErrors();
+        $created = $product->variants()->orderBy('size_id')->get();
+        $this->assertSame(['20.0000', '25.0000'], $created->pluck('sale_price')->all());
+        $identities = $created->map->only(['id', 'sku', 'barcode'])->all();
+
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->callAction(TestAction::make('create')->table(), ['variants' => [$variants[0]]])
+            ->assertHasFormErrors();
+        $this->assertSame(2, $product->variants()->count());
+        $this->assertSame($identities, $product->variants()->orderBy('size_id')->get()->map->only(['id', 'sku', 'barcode'])->all());
+    }
+
+    public function test_grouped_variant_bulk_edit_updates_values_without_replacing_identities(): void
+    {
+        $this->admin();
+        $product = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $originalColor = Color::factory()->create(['is_active' => true]);
+        $replacementColor = Color::factory()->create(['is_active' => true]);
+        $sizes = Size::factory()->count(2)->create(['is_active' => true]);
+        $variants = $sizes->map(fn (Size $size): ProductVariant => ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $originalColor->id,
+            'size_id' => $size->id,
+            'is_active' => true,
+        ]));
+        $identities = $variants->map->only(['id', 'sku', 'barcode'])->all();
+
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->selectTableRecords($variants->modelKeys())
+            ->callAction(TestAction::make('editSelectedVariants')->table()->bulk(), [
+                'sale_price' => '42.5000',
+                'cost_price' => '21.2500',
+                'is_active' => 'keep',
+                'color_id' => $replacementColor->id,
+            ])->assertHasNoFormErrors();
+
+        $updated = $product->variants()->orderBy('size_id')->get();
+        $this->assertSame($identities, $updated->map->only(['id', 'sku', 'barcode'])->all());
+        $this->assertSame([$replacementColor->id], $updated->pluck('color_id')->unique()->values()->all());
+        $this->assertSame(['42.5000'], $updated->pluck('sale_price')->unique()->values()->all());
+        $this->assertSame(['21.2500'], $updated->pluck('cost_price')->unique()->values()->all());
+    }
+
     public function test_inline_price_mutations_require_variant_and_price_permissions_and_roll_back_product_changes(): void
     {
         [$actor] = $this->scoped(['products.view', 'products.update', 'products.variants.update']);
@@ -565,7 +677,7 @@ class ProductsManagementTest extends TestCase
         $this->assertDatabaseHas($table, ['variant_id' => $variant->id]);
     }
 
-    public function test_unused_variants_and_drafts_can_be_deleted_but_active_products_cannot(): void
+    public function test_unused_variants_and_products_can_be_deleted_regardless_of_status(): void
     {
         $actor = $this->admin();
         $variant = ProductVariant::factory()->create();
@@ -575,7 +687,8 @@ class ProductsManagementTest extends TestCase
         app(ProductCatalogManager::class)->delete($actor, $product);
         $this->assertDatabaseMissing('products', ['id' => $product->id]);
         $other = Product::factory()->create(['status' => 'active', 'is_active' => false]);
-        $this->reject(fn () => app(ProductCatalogManager::class)->delete($actor, $other));
+        app(ProductCatalogManager::class)->delete($actor, $other);
+        $this->assertDatabaseMissing('products', ['id' => $other->id]);
     }
 
     public function test_product_and_variant_lifecycle_preserves_stock_and_independent_states(): void
@@ -670,30 +783,61 @@ class ProductsManagementTest extends TestCase
         $this->assertSame(ProductStatus::Active, $bulkProduct->fresh()->status);
         $this->assertSame('المخزون', trans('product_lifecycle.stock_label', [], 'ar'));
 
-        $eligibleDraft = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
+        $eligibleActive = Product::factory()->create(['status' => 'active', 'is_active' => true]);
         $blockedDraft = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
         $blockedVariant = ProductVariant::factory()->create(['product_id' => $blockedDraft->id]);
         $this->stockBalance($blockedVariant, '2.0000', '0.0000', '2.0000');
-        Livewire::test(ListProducts::class)->set('activeTab', 'all')->selectTableRecords([$eligibleDraft->id, $blockedDraft->id])
+        Livewire::test(ListProducts::class)->set('activeTab', 'all')->selectTableRecords([$eligibleActive->id, $blockedDraft->id])
             ->callAction(TestAction::make('deleteSelected')->table()->bulk())
             ->assertNotified(__('product_lifecycle.bulk.result', ['successful' => 1, 'blocked' => 1]));
-        $this->assertDatabaseMissing('products', ['id' => $eligibleDraft->id]);
+        $this->assertDatabaseMissing('products', ['id' => $eligibleActive->id]);
         $this->assertDatabaseHas('products', ['id' => $blockedDraft->id]);
     }
 
-    public function test_permanent_deletion_accepts_only_unreferenced_drafts(): void
+    public function test_permanent_deletion_accepts_unused_records_in_every_lifecycle_state(): void
     {
         $actor = $this->admin();
         $lifecycle = app(ProductLifecycleManager::class);
-        $unused = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
-        ProductVariant::factory()->create(['product_id' => $unused->id]);
-        $this->assertTrue($lifecycle->deleteProduct($actor, $unused));
+        foreach ([['draft', false], ['active', true], ['archived', false]] as [$status, $isActive]) {
+            $unused = Product::factory()->create(['status' => $status, 'is_active' => $isActive]);
+            ProductVariant::factory()->create(['product_id' => $unused->id, 'is_active' => $isActive]);
+            $this->assertTrue($lifecycle->deleteProduct($actor, $unused));
+        }
+
+        foreach ([['active', true], ['archived', false]] as [$status, $isActive]) {
+            $product = Product::factory()->create(['status' => $status, 'is_active' => $isActive]);
+            $variant = ProductVariant::factory()->create(['product_id' => $product->id, 'is_active' => $isActive]);
+            $this->assertTrue($lifecycle->deleteVariant($actor, $variant));
+        }
 
         $used = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
         $variant = ProductVariant::factory()->create(['product_id' => $used->id]);
         $this->stockBalance($variant, '5.0000', '0.0000', '5.0000');
         $this->reject(fn () => $lifecycle->deleteProduct($actor, $used));
         $this->assertDatabaseHas('products', ['id' => $used->id]);
+    }
+
+    public function test_historical_stock_movement_blocks_deletion_after_current_stock_is_gone(): void
+    {
+        $actor = $this->admin();
+        $product = Product::factory()->create(['status' => 'archived', 'is_active' => false]);
+        $variant = ProductVariant::factory()->create(['product_id' => $product->id, 'is_active' => false]);
+        $location = Location::create(['name' => 'Historical stock branch', 'type' => 'branch', 'is_active' => true]);
+        StockMovement::create([
+            'variant_id' => $variant->id,
+            'location_id' => $location->id,
+            'type' => 'adjustment',
+            'quantity' => '1.0000',
+        ]);
+
+        $lifecycle = app(ProductLifecycleManager::class);
+        $this->assertDatabaseMissing('stock_balances', ['variant_id' => $variant->id]);
+        $this->reject(fn () => $lifecycle->deleteVariant($actor, $variant));
+        $this->reject(fn () => $lifecycle->deleteProduct($actor, $product));
+        $this->assertStringContainsString(
+            __('product_lifecycle.references.stock_movements'),
+            implode(' ', $lifecycle->productDeletionBlockers($product)),
+        );
     }
 
     public function test_product_and_variant_delete_actions_remain_visible_and_explain_blockers(): void
@@ -732,28 +876,47 @@ class ProductsManagementTest extends TestCase
         $this->assertDatabaseHas('product_variants', ['id' => $referencedVariant->id]);
 
         $activeProduct = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $activeVariant = ProductVariant::factory()->create(['product_id' => $activeProduct->id, 'is_active' => true]);
+        $activeProductImage = ProductImage::factory()->create(['product_id' => $activeProduct->id]);
+        $activeVariantImage = ProductImage::factory()->create([
+            'product_id' => $activeProduct->id,
+            'product_variant_id' => $activeVariant->id,
+        ]);
         Livewire::test(ListProducts::class)
             ->assertActionVisible(TestAction::make('permanentDelete')->table($activeProduct))
             ->callAction(TestAction::make('permanentDelete')->table($activeProduct))
-            ->assertNotified(__('product_lifecycle.delete_blocked'));
-        $this->assertStringContainsString(
-            __('product_lifecycle.blockers.active_product'),
-            implode(' ', app(ProductLifecycleManager::class)->productDeletionBlockers($activeProduct)),
-        );
+            ->assertNotified(__('product_lifecycle.deleted'));
+        $this->assertDatabaseMissing('products', ['id' => $activeProduct->id]);
+        $this->assertDatabaseMissing('product_variants', ['id' => $activeVariant->id]);
+        $this->assertDatabaseMissing('product_images', ['id' => $activeProductImage->id]);
+        $this->assertDatabaseMissing('product_images', ['id' => $activeVariantImage->id]);
+        $this->assertDatabaseHas('product_image_cleanup_tasks', ['disk' => $activeProductImage->disk, 'path' => $activeProductImage->path]);
+        $this->assertDatabaseHas('product_image_cleanup_tasks', ['disk' => $activeVariantImage->disk, 'path' => $activeVariantImage->path]);
 
         $archivedProduct = Product::factory()->create(['status' => 'archived', 'is_active' => false]);
+        $archivedVariant = ProductVariant::factory()->create(['product_id' => $archivedProduct->id, 'is_active' => false]);
         Livewire::test(ListProducts::class)->set('activeTab', 'all')
             ->assertActionVisible(TestAction::make('permanentDelete')->table($archivedProduct))
             ->callAction(TestAction::make('permanentDelete')->table($archivedProduct))
-            ->assertNotified(__('product_lifecycle.delete_blocked'));
-        Livewire::test(ViewProduct::class, ['record' => $archivedProduct->slug])
-            ->assertActionVisible('permanentDelete');
-        Livewire::test(EditProduct::class, ['record' => $archivedProduct->slug])
-            ->assertActionVisible('permanentDelete');
-        $this->assertStringContainsString(
-            __('product_lifecycle.blockers.archived_product'),
-            implode(' ', app(ProductLifecycleManager::class)->productDeletionBlockers($archivedProduct)),
-        );
+            ->assertNotified(__('product_lifecycle.deleted'));
+        $this->assertDatabaseMissing('products', ['id' => $archivedProduct->id]);
+        $this->assertDatabaseMissing('product_variants', ['id' => $archivedVariant->id]);
+
+        foreach ([true, false] as $isActive) {
+            $variantProduct = Product::factory()->create([
+                'status' => $isActive ? 'active' : 'archived',
+                'is_active' => $isActive,
+            ]);
+            $unusedVariant = ProductVariant::factory()->create([
+                'product_id' => $variantProduct->id,
+                'is_active' => $isActive,
+            ]);
+            Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $variantProduct, 'pageClass' => EditProduct::class])
+                ->assertActionVisible(TestAction::make('permanentDelete')->table($unusedVariant))
+                ->callAction(TestAction::make('permanentDelete')->table($unusedVariant))
+                ->assertNotified(__('product_lifecycle.deleted'));
+            $this->assertDatabaseMissing('product_variants', ['id' => $unusedVariant->id]);
+        }
 
         $structuralProduct = Product::factory()->create(['status' => 'draft', 'is_active' => false]);
         $structuralVariant = app(UnallocatedVariantService::class)->ensure(auth()->user(), $structuralProduct);

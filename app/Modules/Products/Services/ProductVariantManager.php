@@ -4,7 +4,6 @@ namespace App\Modules\Products\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
-use App\Modules\Products\Enums\ProductStatus;
 use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
@@ -32,7 +31,7 @@ class ProductVariantManager
                 abort(403);
             }
             $data = $this->validateData($actor, $data, $variant);
-            if ($product->has_fixed_selling_price) {
+            if ($product->has_fixed_selling_price && ! ($data['has_custom_sale_price'] ?? $variant->has_custom_sale_price)) {
                 if (array_key_exists('sale_price', $data)
                     && ! BigDecimal::of($data['sale_price'])->isEqualTo($variant->exists ? $variant->sale_price : $product->sale_price)) {
                     $this->invalid('sale_price', 'Edit the shared selling price on the product.');
@@ -95,7 +94,7 @@ class ProductVariantManager
         $access->authorize($actor, 'products.view');
         $access->authorize($actor, 'products.variants.'.($variant?->exists ? 'update' : 'create'));
         $variant ??= new ProductVariant;
-        foreach (['sale_price' => 'products.update_prices', 'cost_price' => 'products.update_reference_cost'] as $field => $permission) {
+        foreach (['sale_price' => 'products.update_prices', 'has_custom_sale_price' => 'products.update_prices', 'cost_price' => 'products.update_reference_cost'] as $field => $permission) {
             if (array_key_exists($field, $data) && (! $variant->exists || (string) $data[$field] !== (string) $variant->getAttribute($field))) {
                 $access->authorize($actor, $permission);
                 if ($field === 'cost_price') {
@@ -111,7 +110,7 @@ class ProductVariantManager
         if (array_key_exists('barcode', $data) && $data['barcode'] === '') {
             $data['barcode'] = null;
         }
-        $rules = ['sku' => ['sometimes', 'required', 'string', 'max:255', Rule::unique('product_variants', 'sku')->ignore($variant->id)], 'barcode' => ['nullable', 'string', 'max:255', Rule::unique('product_variants', 'barcode')->ignore($variant->id)], 'size_id' => ['nullable', 'integer', Rule::exists('sizes', 'id')], 'color_id' => ['nullable', 'integer', Rule::exists('colors', 'id')], 'sale_price' => ['sometimes', 'required', 'numeric', 'decimal:0,4', 'min:0', 'max:99999999999999.9999', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/'], 'cost_price' => ['nullable', 'numeric', 'decimal:0,4', 'min:0', 'max:99999999999999.9999', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/'], 'is_active' => ['sometimes', 'boolean']];
+        $rules = ['sku' => ['sometimes', 'required', 'string', 'max:255', Rule::unique('product_variants', 'sku')->ignore($variant->id)], 'barcode' => ['nullable', 'string', 'max:255', Rule::unique('product_variants', 'barcode')->ignore($variant->id)], 'size_id' => ['nullable', 'integer', Rule::exists('sizes', 'id')], 'color_id' => ['nullable', 'integer', Rule::exists('colors', 'id')], 'sale_price' => ['sometimes', 'required', 'numeric', 'decimal:0,4', 'min:0', 'max:99999999999999.9999', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/'], 'has_custom_sale_price' => ['sometimes', 'boolean'], 'cost_price' => ['nullable', 'numeric', 'decimal:0,4', 'min:0', 'max:99999999999999.9999', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/'], 'is_active' => ['sometimes', 'boolean']];
         $data = Validator::make(Arr::only($data, array_keys($rules)), $rules)->validate();
         foreach (['size_id' => Size::class, 'color_id' => Color::class] as $field => $class) {
             if (! empty($data[$field]) && $data[$field] != $variant->getAttribute($field) && ! $class::findOrFail($data[$field])->is_active) {
@@ -125,9 +124,7 @@ class ProductVariantManager
     public function canDelete(ProductVariant $variant): bool
     {
         return ! $variant->isUnallocated()
-            && $variant->product->status === ProductStatus::Draft
-            && ! app(ProductReferenceChecker::class)->variantIsReferenced($variant)
-            && (! $variant->product->is_active || $variant->product->variants()->whereKeyNot($variant->id)->where('is_active', true)->exists());
+            && ! app(ProductReferenceChecker::class)->variantIsReferenced($variant);
     }
 
     public function delete(User $actor, Product $product, ProductVariant $variant): bool

@@ -200,7 +200,7 @@ class ProductCatalogManager
     public function canDelete(Model $record): bool
     {
         return match ($record::class) {
-            Product::class => $record->status === ProductStatus::Draft && ! $this->productHasVariants($record),
+            Product::class => ! $this->productHasVariants($record),
             Brand::class => ! $record->products()->exists(),
             Category::class => ! $record->products()->exists() && ! $record->children()->exists() && (! RequestAuthorizationFacts::tableExists('inventory_valuation_settings') || ! DB::table('inventory_valuation_settings')->where('category_id', $record->id)->exists()),
             Size::class, Color::class => ! $record->variants()->exists(),

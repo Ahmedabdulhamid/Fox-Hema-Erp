@@ -747,13 +747,16 @@
                                                         $colorVariant = $colorVariants->firstWhere('size', $selectedVariant['size']) ?? $colorVariants->first();
                                                         $colorHex = $colorVariant['color_hex'] ?? null;
                                                         $hasColorHex = is_string($colorHex) && preg_match('/^#[0-9a-fA-F]{6}$/', $colorHex);
-                                                        $colorLabel = trim(preg_replace('/#[0-9a-fA-F]{3,8}\b/', '', $colorName)) ?: __('pos.fields.color');
+                                                        $colorLabel = trim($colorName) ?: __('pos.fields.color');
                                                     @endphp
-                                                    <button type="button" @class(['fox-pos-color-swatch', 'is-selected' => $selectedVariant['color'] === $colorVariant['color'], 'is-unset' => ! $hasColorHex])
+                                                    <button type="button" @class(['fox-pos-color-chip', 'is-selected' => $selectedVariant['color'] === $colorVariant['color']])
                                                         @if ($hasColorHex) style="--fox-swatch: {{ $colorHex }}" @endif
                                                         title="{{ $colorLabel }}" aria-label="{{ $colorLabel }}"
                                                         aria-pressed="{{ $selectedVariant['color'] === $colorVariant['color'] ? 'true' : 'false' }}"
-                                                        wire:click="selectVariant({{ $product['id'] }}, {{ $colorVariant['id'] }})"></button>
+                                                        wire:click="selectVariant({{ $product['id'] }}, {{ $colorVariant['id'] }})">
+                                                        <span @class(['fox-pos-color-chip-swatch', 'is-unset' => ! $hasColorHex]) aria-hidden="true"></span>
+                                                        <span>{{ $colorLabel }}</span>
+                                                    </button>
                                                 @endforeach
                                             </div>
                                         </div>

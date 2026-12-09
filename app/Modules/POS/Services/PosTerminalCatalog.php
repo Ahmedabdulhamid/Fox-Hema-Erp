@@ -188,7 +188,7 @@ class PosTerminalCatalog
 
         return app(ReadModelCache::class)->remember(
             'pos',
-            ['terminal_products', 'card_swatches_v2', $locationId, $filters, $page],
+            ['terminal_products', 'card_swatches_v3', $locationId, $filters, $page],
             fn (): array => $this->queryProductPage($locationId, $filters, $page),
             config('read_cache.report_ttl'),
         );

@@ -1,9 +1,9 @@
 @php
-    $displayPrice = $unified ? $sharedPrice : $field->getState();
-    $formattedPrice = \App\Models\MoneyFormatter::amount(is_numeric($displayPrice) ? (string) $displayPrice : null);
+    $displayPrice = $unified && ! $custom ? $sharedPrice : $field->getState();
+    $formattedPrice = \App\Models\QuantityFormatter::formatInput(is_numeric($displayPrice) ? (string) $displayPrice : null);
 @endphp
 
-@if ($unified)
+@if ($unified && ! $custom)
     <x-dynamic-component :component="$getFieldWrapperView()" :field="$field">
         <x-filament::input.wrapper :disabled="true">
             <x-filament::input

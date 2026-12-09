@@ -87,6 +87,7 @@ class ProductVariant extends Model
         'sku',
         'barcode',
         'sale_price',
+        'has_custom_sale_price',
         'cost_price',
         'is_active',
     ];
@@ -95,6 +96,7 @@ class ProductVariant extends Model
     {
         return [
             'sale_price' => 'decimal:4',
+            'has_custom_sale_price' => 'boolean',
             'cost_price' => 'decimal:4',
             'is_active' => 'boolean',
         ];

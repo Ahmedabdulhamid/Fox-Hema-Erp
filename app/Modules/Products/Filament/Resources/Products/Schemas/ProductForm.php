@@ -3,6 +3,7 @@
 namespace App\Modules\Products\Filament\Resources\Products\Schemas;
 
 use App\Filament\ReadModelCache;
+use App\Models\QuantityFormatter;
 use App\Modules\Products\Enums\ProductStatus;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Category;
@@ -69,6 +70,7 @@ class ProductForm
                             ->disabled(fn (): bool => ! app(ProductsAccess::class)->allows(auth()->user(), 'products.update_prices'))
                             ->dehydrated(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.update_prices')),
                         TextInput::make('sale_price')->label(__('Shared selling price'))->type('number')->inputMode('decimal')->minValue(0)->step('0.0001')->live(debounce: 300)
+                            ->formatStateUsing(fn (mixed $state): ?string => QuantityFormatter::formatInput($state))
                             ->rules(['numeric', 'decimal:0,4', 'regex:/^\d{1,14}(?:\.\d{1,4})?$/D'])
                             ->required(fn (Get $get): bool => (bool) $get('has_fixed_selling_price'))
                             ->visible(fn (Get $get): bool => (bool) $get('has_fixed_selling_price'))
@@ -82,8 +84,8 @@ class ProductForm
                 ]),
                 Tab::make(__('Variants'))->icon('heroicon-o-squares-2x2')->visible(fn (string $operation): bool => $operation === 'create')->schema([
                     Text::make(__('Variant creation is unavailable for your account.'))->visible(fn (): bool => ! app(ProductsAccess::class)->allows(auth()->user(), 'products.variants.create')),
-                    Repeater::make('variants')->label(__('Variants'))->schema(ProductVariantFields::make(duringProductCreation: true))
-                        ->columns(2)->defaultItems(0)->addActionLabel(__('Add variant'))->reorderable(false)
+                    Grid::make(['default' => 1])->columnSpanFull()->extraAttributes(['class' => 'fox-variant-tab'])
+                        ->schema(ProductVariantFields::matrix(duringProductCreation: true))
                         ->visible(fn (): bool => app(ProductsAccess::class)->allows(auth()->user(), 'products.variants.create')),
                 ]),
                 Tab::make(__('Taxes'))->icon('heroicon-o-receipt-percent')->schema([

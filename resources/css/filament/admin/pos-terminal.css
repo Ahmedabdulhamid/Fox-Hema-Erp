@@ -185,6 +185,11 @@
     [data-pos-terminal] .fox-pos-color-swatch.is-selected { outline: 2px solid var(--fox-action); outline-offset: 2px; box-shadow: inset 0 0 0 2px #ffffffb0; }
     [data-pos-terminal] .fox-pos-color-swatch.is-selected::after { content: ''; position: absolute; inset: -.2rem -.2rem auto auto; width: .5rem; height: .5rem; border: 1px solid var(--fox-button-text); border-radius: 50%; background: var(--fox-action); }
     [data-pos-terminal] .fox-pos-color-swatch.is-unset { background: repeating-linear-gradient(135deg, transparent 0 4px, #889ab040 4px 5px); }
+    [data-pos-terminal] .fox-pos-color-chip { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; min-height: 2rem; padding: .3rem .5rem; border: 1px solid var(--fox-border); border-radius: .55rem; background: var(--fox-canvas); color: var(--fox-ink); font-size: .7rem; line-height: 1.2; text-align: start; }
+    [data-pos-terminal] .fox-pos-color-chip > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+    [data-pos-terminal] .fox-pos-color-chip-swatch { flex: 0 0 .75rem; width: .75rem; height: .75rem; border: 1px solid #889ab0; border-radius: 50%; background: var(--fox-swatch); box-shadow: inset 0 0 0 1px #ffffff70; }
+    [data-pos-terminal] .fox-pos-color-chip-swatch.is-unset { background: repeating-linear-gradient(135deg, transparent 0 3px, #889ab040 3px 4px); }
+    [data-pos-terminal] .fox-pos-color-chip.is-selected { color: var(--fox-button-text); border-color: var(--fox-action); background: var(--fox-action); box-shadow: 0 0 0 1px var(--fox-action); }
     [data-pos-terminal] .fox-pos-product-price { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-block-start: auto; padding-block: .3rem; }
     [data-pos-terminal] .fox-pos-product-price strong { color: var(--fox-ink); font-size: 1rem; }
     [data-pos-terminal] .fox-pos-product-price span { font-size: .64rem; padding: .15rem .4rem; color: var(--fox-success); background: color-mix(in srgb, var(--fox-success) 13%, var(--fox-surface)); border-radius: 2rem; white-space: normal; }
@@ -319,6 +324,7 @@
     [data-pos-terminal] :is(button, select, input:not([type="checkbox"]), summary) { min-height: 2.75rem; }
     [data-pos-terminal] :is(.fox-pos-color-swatch, .fox-pos-card-sizes button, .fox-pos-quantity button) { min-width: 2.75rem; min-height: 2.75rem; }
     [data-pos-terminal] .fox-pos-color-swatch { flex-basis: 2.75rem; width: 2.75rem; height: 2.75rem; }
+    [data-pos-terminal] .fox-pos-color-chip { min-width: 0; min-height: 2rem; }
     [data-pos-terminal] :is(.fox-pos-product-image, .fox-pos-cart-item img) { max-width: 100%; }
     [data-pos-terminal] .fox-pos-receipt-launcher { display: contents; }
     [data-pos-terminal] .fox-pos-receipt-reopen {

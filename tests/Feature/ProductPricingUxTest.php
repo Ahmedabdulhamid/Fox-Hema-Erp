@@ -12,6 +12,7 @@ use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\POS\Models\PosDevice;
 use App\Modules\POS\Models\PosSession;
 use App\Modules\POS\Models\PosTransaction;
+use App\Modules\POS\Services\PosTerminalCatalog;
 use App\Modules\Products\Filament\Resources\Products\Pages\CreateProduct;
 use App\Modules\Products\Filament\Resources\Products\Pages\EditProduct;
 use App\Modules\Products\Filament\Resources\Products\RelationManagers\VariantsRelationManager;
@@ -25,6 +26,7 @@ use App\Modules\Products\Services\SellingPriceResolver;
 use App\Modules\Sales\Services\SalesOrderService;
 use DOMDocument;
 use DOMXPath;
+use Filament\Actions\ActionGroup;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Filament\Schemas\Components\Tabs\Tab;
@@ -111,6 +113,50 @@ class ProductPricingUxTest extends TestCase
             }
             $this->assertSame(1, substr_count($page->html(), 'id="form.has_fixed_selling_price"'));
         }
+    }
+
+    public function test_product_create_variant_builder_omits_shared_controls_and_toggles_custom_price_column(): void
+    {
+        $color = Color::factory()->create(['is_active' => true]);
+        $page = Livewire::test(CreateProduct::class);
+
+        foreach (['variant_sale_price', 'variant_cost_price', 'variant_is_active'] as $field) {
+            $page->assertFormFieldDoesNotExist($field);
+        }
+        $page->assertDontSee(__('product_lifecycle.apply_to_all'))
+            ->assertDontSee(__('product_lifecycle.custom_sale_price'));
+
+        $page->set('data.color_ids', [$color->id])
+            ->assertSet('data.variant_count', 1);
+
+        $page->set('data.has_fixed_selling_price', true)
+            ->assertSee(__('product_lifecycle.custom_sale_price'));
+    }
+
+    public function test_product_and_variant_price_inputs_strip_only_trailing_decimal_zeros(): void
+    {
+        $variant = $this->variant();
+        $variant->forceFill(['sale_price' => '2000.5000', 'cost_price' => '1200.0000', 'has_custom_sale_price' => true])->save();
+        $variant->product->update(['sale_price' => '3000.5000']);
+
+        Livewire::test(EditProduct::class, ['record' => $variant->product->getRouteKey()])
+            ->assertSet('data.sale_price', '3000.5');
+        $this->relation($variant->product)->mountTableAction('edit', $variant)
+            ->assertTableActionDataSet(['sale_price' => '2000.5', 'cost_price' => '1200']);
+
+        $this->assertSame('2000.5000', $variant->fresh()->sale_price);
+        $this->assertSame('1200.0000', $variant->fresh()->cost_price);
+    }
+
+    public function test_variant_header_actions_are_grouped_without_removing_actions(): void
+    {
+        $manager = $this->relation($this->variant()->product);
+        $headerActions = $manager->instance()->getTable()->getHeaderActions();
+
+        $this->assertCount(1, $headerActions);
+        $this->assertInstanceOf(ActionGroup::class, $headerActions[0]);
+        $this->assertSame(__('Actions'), $headerActions[0]->getLabel());
+        $this->assertCount(3, $headerActions[0]->getActions());
     }
 
     public function test_create_preview_reacts_to_shared_price_and_preserves_individual_prices_between_modes(): void
@@ -317,6 +363,32 @@ class ProductPricingUxTest extends TestCase
         $this->assertSame('12.345600', $create()->items()->first()->unit_price);
         $this->assertSame('12.3456', app(SellingPriceResolver::class)->resolve($variant->fresh()));
         $this->assertSame($before, $transaction->fresh()->salesOrder->items()->first()->getAttributes());
+    }
+
+    public function test_custom_override_survives_unified_price_changes_and_pos_uses_the_effective_price(): void
+    {
+        $variant = $this->variant();
+        $variant->product->forceFill(['status' => 'active', 'is_active' => true])->save();
+        $branch = Location::create(['name' => 'Override POS branch', 'type' => 'branch', 'is_active' => true]);
+        StockBalance::create(['variant_id' => $variant->id, 'location_id' => $branch->id, 'quantity_on_hand' => '10', 'quantity_available' => '10']);
+
+        app(ProductVariantManager::class)->save(auth()->user(), $variant->product, [
+            'has_custom_sale_price' => true,
+            'sale_price' => '45.6789',
+        ], $variant);
+        $variant->product->update(['sale_price' => '120.0000']);
+
+        $this->assertSame('45.6789', app(SellingPriceResolver::class)->resolve($variant->fresh()));
+        $catalog = app(PosTerminalCatalog::class)->productPage(auth()->user(), $branch->id, [], 1);
+        $catalogVariant = collect($catalog['items'])->firstWhere('id', $variant->product_id)['variants'][0];
+        $this->assertSame('45.6789', $catalogVariant['price']);
+
+        app(ProductVariantManager::class)->save(auth()->user(), $variant->product, [
+            'has_custom_sale_price' => false,
+        ], $variant->fresh());
+
+        $this->assertSame('120.0000', app(SellingPriceResolver::class)->resolve($variant->fresh()));
+        $this->assertSame('45.6789', $variant->fresh()->sale_price);
     }
 
     public function test_high_precision_shared_and_individual_prices_are_not_converted_to_floats(): void

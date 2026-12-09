@@ -143,7 +143,7 @@ class StockExplorerService
                 'category:id,name',
                 'images' => fn ($query) => $query->whereNull('product_variant_id')->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->limit(1),
                 'variants' => fn ($variants) => $variants
-                    ->select(['id', 'product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'is_active', 'unallocated_product_id'])
+                    ->select(['id', 'product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'has_custom_sale_price', 'is_active', 'unallocated_product_id'])
                     ->where('is_active', true)
                     ->whereNull('unallocated_product_id')
                     ->with(['size:id,name', 'color:id,name'])
@@ -245,7 +245,7 @@ class StockExplorerService
                     ->whereIn('location_id', $locationIds),
             ])
             ->orderBy('id')
-            ->get(['id', 'uuid', 'product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'is_active', 'unallocated_product_id']);
+            ->get(['id', 'uuid', 'product_id', 'size_id', 'color_id', 'sku', 'barcode', 'sale_price', 'has_custom_sale_price', 'is_active', 'unallocated_product_id']);
 
         $thresholds = DB::table('inventory_stock_policies')
             ->whereIn('variant_id', $variants->pluck('id')->all())

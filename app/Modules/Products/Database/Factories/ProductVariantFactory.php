@@ -13,6 +13,6 @@ class ProductVariantFactory extends Factory
 
     public function definition(): array
     {
-        return ['product_id' => Product::factory(), 'sku' => fake()->unique()->uuid(), 'barcode' => null, 'size_id' => null, 'color_id' => null, 'sale_price' => '0.0000', 'cost_price' => null, 'is_active' => true];
+        return ['product_id' => Product::factory(), 'sku' => fake()->unique()->uuid(), 'barcode' => null, 'size_id' => null, 'color_id' => null, 'sale_price' => '0.0000', 'has_custom_sale_price' => false, 'cost_price' => null, 'is_active' => true];
     }
 }

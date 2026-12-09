@@ -108,7 +108,7 @@ class ProductLifecycleManager
     public function productDeletionBlockers(Product $product): array
     {
         $product = Product::query()->findOrFail($product->id);
-        $blockers = $this->statusDeletionBlockers($product->status);
+        $blockers = [];
         $references = app(ProductReferenceChecker::class)->productReferences($product);
 
         if ($references !== []) {
@@ -132,7 +132,6 @@ class ProductLifecycleManager
         $blockers = $variant->isUnallocated()
             ? [__('product_lifecycle.blockers.structural_variant')]
             : [];
-        $blockers = [...$blockers, ...$this->statusDeletionBlockers($variant->product->status)];
         $references = app(ProductReferenceChecker::class)->variantReferences($variant);
 
         if ($references !== []) {
@@ -211,16 +210,6 @@ class ProductLifecycleManager
     private function invalidateCatalog(Product $product): void
     {
         app(ReadModelCache::class)->invalidateAfterCommit('catalog', $product->getConnection());
-    }
-
-    /** @return list<string> */
-    private function statusDeletionBlockers(ProductStatus $status): array
-    {
-        return match ($status) {
-            ProductStatus::Draft => [],
-            ProductStatus::Active => [__('product_lifecycle.blockers.active_product')],
-            ProductStatus::Archived => [__('product_lifecycle.blockers.archived_product')],
-        };
     }
 
     /** @param list<string> $references */
