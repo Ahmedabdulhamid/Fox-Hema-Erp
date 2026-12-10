@@ -46,6 +46,27 @@ class ProductImageOptimizationTest extends TestCase
         }
     }
 
+    public function test_large_orientation_six_jpeg_is_resized_before_rotation(): void
+    {
+        if (! function_exists('exif_read_data')) {
+            $this->markTestSkipped('The EXIF extension is required for orientation coverage.');
+        }
+        $product = Product::factory()->create();
+        $path = 'products/'.$product->id.'/'.Str::uuid().'.jpg';
+        $jpeg = $this->withExifOrientation($this->imageBytes('jpeg', 5712, 4284), 6);
+        Storage::disk('public')->put($path, $jpeg);
+        ProductImage::factory()->create(['product_id' => $product->id, 'path' => $path]);
+
+        $result = app(ProductImageDerivatives::class)->generate('public', $path);
+
+        $this->assertSame('processed', $result['status']);
+        foreach ([128 => [96, 128], 480 => [360, 480]] as $size => [$width, $height]) {
+            $derivative = app(ProductImageDerivatives::class)->optimizedPath($path, $size);
+            $metadata = getimagesize(Storage::disk('public')->path($derivative));
+            $this->assertSame([$width, $height], [$metadata[0], $metadata[1]]);
+        }
+    }
+
     public function test_shared_assignments_generate_one_derivative_set_and_cleanup_after_last_reference(): void
     {
         $product = Product::factory()->create();
@@ -112,5 +133,13 @@ class ProductImageOptimizationTest extends TestCase
         imagedestroy($image);
 
         return is_string($bytes) ? $bytes : '';
+    }
+
+    private function withExifOrientation(string $jpeg, int $orientation): string
+    {
+        $exif = hex2bin('FFE1002245786966000049492A000800000001001201030001000000'
+            .str_pad(dechex($orientation), 2, '0', STR_PAD_LEFT).'00000000000000');
+
+        return substr($jpeg, 0, 2).$exif.substr($jpeg, 2);
     }
 }

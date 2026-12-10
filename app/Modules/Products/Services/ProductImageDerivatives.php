@@ -71,13 +71,12 @@ class ProductImageDerivatives
             }
 
             try {
-                $source = $this->orient($source, $orientation);
                 $generated = 0;
                 foreach (self::SIZES as $size) {
                     if (in_array($size, $validDerivatives, true)) {
                         continue;
                     }
-                    $this->writeDerivative($storage, $path, $source, $size);
+                    $this->writeDerivative($storage, $path, $source, $size, $orientation);
                     $generated++;
                 }
             } finally {
@@ -135,7 +134,7 @@ class ProductImageDerivatives
         Storage::disk($disk)->delete(array_map(fn (int $size): string => $this->optimizedPath($path, $size), self::SIZES));
     }
 
-    private function writeDerivative(FilesystemAdapter $storage, string $path, \GdImage $source, int $size): void
+    private function writeDerivative(FilesystemAdapter $storage, string $path, \GdImage $source, int $size, int $orientation): void
     {
         $sourceWidth = imagesx($source);
         $sourceHeight = imagesy($source);
@@ -148,6 +147,9 @@ class ProductImageDerivatives
         $transparent = imagecolorallocatealpha($target, 0, 0, 0, 127);
         imagefilledrectangle($target, 0, 0, $width, $height, $transparent);
         imagecopyresampled($target, $source, 0, 0, 0, 0, $width, $height, $sourceWidth, $sourceHeight);
+        $target = $this->orient($target, $orientation);
+        $width = imagesx($target);
+        $height = imagesy($target);
 
         $absoluteTarget = $storage->path($this->optimizedPath($path, $size));
         app(SharedPrivateStorage::class)->directory($storage->path(''), dirname($this->optimizedPath($path, $size)), 'create');
@@ -209,13 +211,14 @@ class ProductImageDerivatives
     private function estimatedPeakBytes(int $width, int $height, int $sourceBytes, int $orientation): int
     {
         $decodedBytes = $width * $height * 4;
-        $rotationBytes = in_array($orientation, [3, 5, 6, 7, 8], true) ? $decodedBytes : 0;
         $largestTargetBytes = 480 * 480 * 4;
+        $smallRotationBytes = in_array($orientation, [3, 5, 6, 7, 8], true) ? $largestTargetBytes : 0;
 
         return (int) ceil(
-            ($decodedBytes + $rotationBytes) * 1.35
+            $decodedBytes * 1.35
             + $sourceBytes * 2
             + $largestTargetBytes * 3
+            + $smallRotationBytes
             + 8388608,
         );
     }
