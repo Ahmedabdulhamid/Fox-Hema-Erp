@@ -185,7 +185,7 @@ class StockExplorerService
                     'color' => $variant->color?->name,
                     'color_hex' => $variant->color?->hex_code,
                     'price' => app(SellingPriceResolver::class)->resolve($variant),
-                    'image' => app(CommercialMedia::class)->variantUrl($variant),
+                    'image' => app(CommercialMedia::class)->variantUrl($variant, 480),
                 ];
             })->all();
 
@@ -199,7 +199,7 @@ class StockExplorerService
                 'brand' => $product->brand?->name,
                 'category' => $product->category?->name,
                 'sku' => $product->default_sku,
-                'image' => app(CommercialMedia::class)->productUrl($product),
+                'image' => app(CommercialMedia::class)->productUrl($product, 480),
                 'price_min' => $minPrice,
                 'price_max' => $maxPrice,
                 'available_current' => (string) BigDecimal::of($currentAvailable)->toScale(4),
@@ -288,7 +288,7 @@ class StockExplorerService
                 'size' => $variant->size?->name,
                 'color' => $variant->color?->name,
                 'color_hex' => $variant->color?->hex_code,
-                'image' => app(CommercialMedia::class)->variantUrl($variant),
+                'image' => app(CommercialMedia::class)->variantUrl($variant, 480),
                 'price' => app(SellingPriceResolver::class)->resolve($variant),
                 'cells' => $cells,
                 'total_available' => (string) $variantTotalAvailable->toScale(4),

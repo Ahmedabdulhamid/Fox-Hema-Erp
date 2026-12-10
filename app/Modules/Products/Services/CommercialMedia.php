@@ -23,7 +23,7 @@ class CommercialMedia
             fn (): string => $disk->exists($path) ? $disk->url($path) : asset('images/product-placeholder.svg'));
     }
 
-    public function variantUrl(?ProductVariant $variant): string
+    public function variantUrl(?ProductVariant $variant, ?int $optimizedSize = null): string
     {
         if ($variant === null) {
             return asset('images/product-placeholder.svg');
@@ -69,12 +69,33 @@ class CommercialMedia
             ?? $this->firstAvailablePath($this->ordered($generalImages->where('is_primary', true)))
             ?? $this->firstAvailablePath($generalImages);
 
-        return $this->publicUrl($path, 'products/');
+        return $this->productImageUrl($path, $optimizedSize);
     }
 
-    public function productUrl(Product $product): string
+    public function productUrl(Product $product, ?int $optimizedSize = null): string
     {
-        return $this->publicUrl($this->productPath($product), 'products/');
+        return $this->productImageUrl($this->productPath($product), $optimizedSize);
+    }
+
+    public function productImagePath(?string $path, int $optimizedSize): ?string
+    {
+        if ($path === null) {
+            return null;
+        }
+
+        return RequestDisplayData::remember(
+            'commercial-media-optimized:'.json_encode([$path, $optimizedSize], JSON_THROW_ON_ERROR),
+            fn (): string => app(ProductImageDerivatives::class)->availablePath('public', $path, $optimizedSize) ?? $path,
+        );
+    }
+
+    private function productImageUrl(?string $path, ?int $optimizedSize): string
+    {
+        if ($optimizedSize !== null) {
+            $path = $this->productImagePath($path, $optimizedSize);
+        }
+
+        return $this->publicUrl($path, 'products/');
     }
 
     public function productPath(Product $product): ?string

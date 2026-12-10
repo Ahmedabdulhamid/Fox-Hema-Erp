@@ -923,11 +923,14 @@ async function thumbnailResponse(url) {
         }
         chunks.push(value);
     }
-    const objectUrl = URL.createObjectURL(new Blob(chunks, { type }));
+    const blob = new Blob(chunks, { type });
+    const objectUrl = URL.createObjectURL(blob);
     try {
         const image = new Image();
         image.src = objectUrl;
         await image.decode();
+        if (type.toLowerCase().startsWith('image/webp')
+            && Math.max(image.naturalWidth, image.naturalHeight) <= 480) return blob;
         const scale = Math.min(1, 480 / Math.max(image.naturalWidth, image.naturalHeight));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));

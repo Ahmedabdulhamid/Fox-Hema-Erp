@@ -5,6 +5,7 @@ namespace App\Modules\Products\Services;
 use App\Filament\ReadModelCache;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\Products\Jobs\GenerateProductImageDerivatives;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductImage;
@@ -13,6 +14,7 @@ use App\Support\SharedPrivateStorage;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -280,6 +282,7 @@ class ProductImageManager
                 app(ReadModelCache::class)->invalidateAfterCommit('catalog', $product->getConnection());
                 if ($newPath !== null) {
                     DB::table('product_image_cleanup_tasks')->where('disk', 'public')->where('path', $newPath)->delete();
+                    GenerateProductImageDerivatives::dispatch('public', $newPath)->afterCommit();
                 }
 
                 return $image;
@@ -414,7 +417,12 @@ class ProductImageManager
     public function cleanup(int $id): bool
     {
         try {
-            return DB::transaction(function () use ($id): bool {
+            $pending = DB::table('product_image_cleanup_tasks')->where('id', $id)->first(['disk', 'path']);
+            if ($pending === null) {
+                return true;
+            }
+
+            return Cache::lock('product-image-derivative:'.hash('sha256', $pending->disk.'|'.$pending->path), 180)->block(5, fn (): bool => DB::transaction(function () use ($id): bool {
                 ModuleRegistryLock::acquire();
                 DB::table('modules')->where('code', 'backup_restore')->lockForUpdate()->first();
                 $task = DB::table('product_image_cleanup_tasks')->where('id', $id)->lockForUpdate()->first();
@@ -444,10 +452,11 @@ class ProductImageManager
                 if ($disk->exists($task->path) && ! $disk->delete($task->path)) {
                     throw new \RuntimeException('Storage deletion failed.');
                 }
+                app(ProductImageDerivatives::class)->deleteDerivatives($task->disk, $task->path);
                 DB::table('product_image_cleanup_tasks')->where('id', $id)->delete();
 
                 return true;
-            });
+            }));
         } catch (Throwable $exception) {
             DB::table('product_image_cleanup_tasks')->where('id', $id)->increment('attempts', 1, ['updated_at' => now()]);
             Log::warning('Product image cleanup pending; review capture state and retained backup media metadata.', [

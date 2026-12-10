@@ -45,7 +45,11 @@ class ProductsTable
 
             return $query;
         })->columns([
-            ImageColumn::make('thumbnail')->label(__('Image'))->getStateUsing(fn (Product $record): ?string => app(CommercialMedia::class)->productPath($record))
+            ImageColumn::make('thumbnail')->label(__('Image'))->getStateUsing(function (Product $record): ?string {
+                $media = app(CommercialMedia::class);
+
+                return $media->productImagePath($media->productPath($record), 128);
+            })
                 ->disk('public')->defaultImageUrl(asset('images/product-placeholder.svg'))->imageSize(48),
             TextColumn::make('name')->label(__('Name'))->searchable(query: function (Builder $query, string $search): Builder {
                 return $query->where(function (Builder $query) use ($search): void {

@@ -328,7 +328,7 @@ class PosTerminalCatalog
                 'barcode' => $variant->barcode,
                 'size' => $variant->size?->name,
                 'color' => $variant->color?->name,
-                'image' => app(CommercialMedia::class)->variantUrl($variant),
+                'image' => app(CommercialMedia::class)->variantUrl($variant, 480),
                 'quantity' => $details['quantity'],
                 'unit_price' => $details['unit_price'],
                 'subtotal' => $details['subtotal'],
@@ -480,7 +480,7 @@ class PosTerminalCatalog
                     ? app(CommercialMedia::class)->publicUrl($product->brand->icon, 'brands/icons/')
                     : null,
                 'category' => $product->category?->name,
-                'image' => app(CommercialMedia::class)->productUrl($product),
+                'image' => app(CommercialMedia::class)->productUrl($product, 480),
                 'variants' => $product->variants->map(function (ProductVariant $variant) use ($product, &$variantModelsById, $includeVariantModels): array {
                     $variant->setRelation('product', $product);
                     if ($includeVariantModels) {
@@ -497,7 +497,7 @@ class PosTerminalCatalog
                         'barcode' => $variant->barcode,
                         'price' => app(SellingPriceResolver::class)->resolve($variant),
                         'available' => $variant->stockBalances->first()?->quantity_available ?? '0.0000',
-                        'image' => app(CommercialMedia::class)->variantUrl($variant),
+                        'image' => app(CommercialMedia::class)->variantUrl($variant, 480),
                     ];
                 })->all(),
                 'discounts' => array_values($discountsByProduct[(int) $product->id] ?? []),
