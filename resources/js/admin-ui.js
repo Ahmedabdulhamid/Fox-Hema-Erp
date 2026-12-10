@@ -31,6 +31,10 @@ async function initializeAdminPresentation() {
                 initializers.push(import('./admin-tooltips.js').then(({ initializeAdminTooltips }) => initializeAdminTooltips()));
             }
 
+            if (layout.querySelector('.allocation-grid-card')) {
+                initializers.push(import('./admin-size-allocation.js').then(({ initializeAllocationColorGroups }) => initializeAllocationColorGroups()));
+            }
+
             await Promise.all(initializers);
         } while (rerunRequested);
     } finally {

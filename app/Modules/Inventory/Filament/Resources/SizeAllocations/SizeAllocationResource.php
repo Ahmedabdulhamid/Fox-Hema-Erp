@@ -133,7 +133,11 @@ class SizeAllocationResource extends Resource
             View::make('components.size-allocation-stock')->viewData($context),
             Grid::make(['default' => 1, 'lg' => 12])->extraAttributes(['class' => 'allocation-workspace'])->schema([
                 Section::make(__('Allocate quantities by size'))->description(__('Select existing colors and sizes, then enter whole-piece quantities for each combination.'))
-                    ->extraAttributes(['class' => 'allocation-grid-card'])->columnSpan(['default' => 1, 'lg' => 8])->schema([
+                    ->extraAttributes([
+                        'class' => 'allocation-grid-card',
+                        'data-allocation-size-label' => __('Size'),
+                        'data-allocation-sizes-label' => __('Sizes'),
+                    ])->columnSpan(['default' => 1, 'lg' => 8])->schema([
                         Repeater::make('items')->hiddenLabel()->defaultItems(0)->minItems(1)->maxItems(99)->reorderable(false)->live()->addable(false)->deletable(false)
                             ->rules([fn (Get $get, ?SizeAllocation $record): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get, $record, $presentation): void {
                                 $state = $get('') ?? [];
@@ -150,7 +154,7 @@ class SizeAllocationResource extends Resource
                                 Hidden::make('variant_id')->nullable()->hidden()->dehydratedWhenHidden(),
                                 Hidden::make('size_id')->required()->hidden()->dehydratedWhenHidden(),
                                 Hidden::make('color_id')->nullable()->hidden()->dehydratedWhenHidden(),
-                                TextEntry::make('size_display')->hiddenLabel()->state('variant')->formatStateUsing(fn (Get $get, ?SizeAllocation $record) => view('components.allocation-variant', ['variant' => self::presentationVariants($get, $record)->get($get('variant_id')), 'colorName' => $get('color_label'), 'sizeName' => $get('size_label')])),
+                                TextEntry::make('size_display')->hiddenLabel()->state('variant')->formatStateUsing(fn (Get $get, ?SizeAllocation $record) => view('components.allocation-variant', ['variant' => self::presentationVariants($get, $record)->get($get('variant_id')), 'colorId' => $get('color_id'), 'colorName' => $get('color_label'), 'sizeName' => $get('size_label')])),
                                 TextInput::make('quantity')->hiddenLabel()->required()->type('number')->step('1')->integer()->minValue(0)
                                     ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(debounce: 300)
                                     ->rules(['regex:/^\d{1,14}(?:\.0{1,4})?$/D'])
