@@ -31,6 +31,6 @@
     <div class="fox-smart-status-notes"><button wire:click="chooseStatus('missing')">{{ __('Missing balance') }}: {{ $summary['missing'] }}</button><button wire:click="chooseStatus('unknown')">{{ __('Missing receipt history') }}: {{ $summary['unknown'] }}</button><span>{{ __('Status cards count variant-location pairs. Sales are posted deliveries less posted returns in the selected period.') }}</span></div>
     <section class="fox-inventory-panel">
         <header><div><h2>{{ __('Product inventory') }}</h2><p>{{ __('Select a product to explore its color and size matrix.') }}</p>@if ($performance === 'best' || $performance === 'least')<small>{{ __($performance === 'best' ? 'Best Selling' : 'Least Selling') }} · {{ __('Net units sold') }}</small>@elseif ($availability === 'low')<small>{{ __('Available: low to high') }}</small>@endif</div><label class="fox-smart-sort">{{ __('Sort by') }}<x-filament::input.wrapper><x-filament::input.select wire:model.live="sort">@foreach (['sku' => 'SKU', 'available_asc' => 'Available: low to high', 'available_desc' => 'Available: high to low', 'sold' => 'Net units sold', 'sold_asc' => 'Least Selling', 'last_sale' => 'Last sale'] as $key => $label)<option value="{{ $key }}">{{ __($label) }}</option>@endforeach</x-filament::input.select></x-filament::input.wrapper></label></header>
-        @include('inventory.product-groups', ['groups' => $inventory['rows'], 'kind' => 'insights'])
+        @include('inventory.overview-groups', ['groups' => $inventory['rows']])
     </section>
 </x-filament-panels::page>

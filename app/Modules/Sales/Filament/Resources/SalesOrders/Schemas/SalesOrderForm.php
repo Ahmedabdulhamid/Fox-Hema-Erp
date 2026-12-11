@@ -22,6 +22,7 @@ use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\Group;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
@@ -54,21 +55,44 @@ class SalesOrderForm
                         ]),
                     ]),
                     Section::make(__('Sales order items'))->icon('heroicon-o-shopping-bag')->columnSpanFull()->schema([
+                        Group::make()->columns(['default' => 1, 'sm' => 3])->extraAttributes(['class' => 'fox-order-bulk-entry'])->schema([
+                            TextInput::make('bulk_quantity')->label(__('Quantity per variant'))->numeric()->minValue(1)->step(1)->dehydrated(false),
+                            TextInput::make('bulk_unit_price')->label(__('Sale price per variant'))->numeric()->minValue(0)->step('0.0001')->suffix('EGP')->dehydrated(false),
+                            Actions::make([
+                                Action::make('applyBulkSalesValues')->label(__('Apply to all selected variants'))->icon('heroicon-o-check')->color('primary')
+                                    ->action(function (Get $get, Set $set): void {
+                                        $items = $get('items') ?? [];
+                                        $quantity = $get('bulk_quantity');
+                                        $price = $get('bulk_unit_price');
+                                        foreach ($items as $index => $item) {
+                                            if (filled($quantity)) {
+                                                $set('items.'.$index.'.quantity', (string) $quantity);
+                                            }
+                                            if (filled($price)) {
+                                                $set('items.'.$index.'.unit_price', (string) $price);
+                                            }
+                                        }
+                                    }),
+                            ])->alignEnd(),
+                        ]),
                         Repeater::make('items')->label(__('Order lines'))->defaultItems(1)->minItems(1)->maxItems(200)
                             ->mutateDehydratedStateUsing(fn (?array $state): array => $state ?? [])
                             ->addActionLabel(__('Add order line'))->reorderable(false)->live(onBlur: true)->compact()
                             ->extraAttributes(['class' => 'fox-order-items'])
-                            ->hiddenLabel()->collapsible()->itemLabel(__('Order line'))->itemNumbers()
+                            ->hiddenLabel()->collapsible()->itemLabel(fn (array $state): string => filled($state['color_name'] ?? null)
+                                ? (string) $state['color_name'].' · '.($state['description'] ?? __('Variant'))
+                                : __('Order line'))->itemNumbers()
                             ->columns(['default' => 1, 'md' => 2])
                             ->addAction(fn (Action $action): Action => $action->icon('heroicon-o-plus')->color('primary'))
                             ->deleteAction(fn (Action $action): Action => $action->icon('heroicon-o-trash')->color('danger'))
                             ->schema([
                                 Group::make()->columnSpanFull()->extraAttributes(['class' => 'fox-order-product'])->schema([
                                     Hidden::make('id'),
+                                    Hidden::make('color_name')->dehydrated(false),
                                     Hidden::make('description'),
                                     Hidden::make('available_quantity')->dehydrated(false),
                                     ProductLinePreview::make(self::class, 'variant_id', fn (Get $get, array $ids): Collection => self::displayVariants($get('../../items') ?? [], $get('../../location_id'))->only($ids)->loadMissing(['images', 'product.images', 'product.brand']), null, 'components.commercial-product-cell'),
-                                    Section::make(__('Select product'))->compact()->collapsible()->collapsed(fn (Get $get): bool => filled($get('product_id')))
+                                    Section::make(__('Select product'))->compact()->collapsible()
                                         ->extraAttributes(['class' => 'fox-line-catalog-picker'])->schema([
                                             CommercialSelectors::brand(fn (Get $get) => app(SalesProductSelection::class)->products(auth()->user(), $get('../../location_id'))),
                                             CommercialSelectors::brandPreview(),
@@ -85,33 +109,59 @@ class SalesOrderForm
                                                 })
                                                 ->afterStateUpdated(function (Set $set): void {
                                                     $set('variant_id', null);
+                                                    $set('color_ids', []);
+                                                    $set('variant_ids', []);
                                                     $set('description', null);
                                                     $set('available_quantity', null);
                                                     $set('unit_price', '0');
                                                     $set('discount_id', null);
                                                     $set('tax_ids', []);
                                                 }),
+                                            Select::make('color_ids')->label(__('Colors'))->multiple()->searchable()->preload()->live()->dehydrated(false)
+                                                ->visible(fn (Get $get): bool => filled($get('product_id')))
+                                                ->options(fn (Get $get): array => app(SalesProductSelection::class)->colorOptions(auth()->user(), $get('../../location_id'), $get('product_id')))
+                                                ->afterStateUpdated(function (Get $get, Set $set, ?array $state): void {
+                                                    $set('variant_ids', array_keys(self::variantOptionsForColors($get, $state ?? [])));
+                                                }),
+                                            Select::make('variant_ids')->label(fn (): string => app()->getLocale() === 'ar' ? 'المقاسات والمتغيرات' : __('Sizes and variants'))->multiple()->searchable()->preload()->live()->dehydrated(false)
+                                                ->visible(fn (Get $get): bool => filled($get('product_id')) && filled($get('color_ids')))
+                                                ->options(fn (Get $get): array => self::variantOptionsForColors($get, $get('color_ids') ?? []))
+                                                ->afterStateUpdated(function (Get $get, Set $set, ?array $state): void {
+                                                    $selected = array_values(array_unique(array_map('intval', $state ?? [])));
+                                                    if ($selected === []) {
+                                                        return;
+                                                    }
+                                                    $items = $get('../../items') ?? [];
+                                                    $productId = (int) $get('product_id');
+                                                    $target = null;
+                                                    foreach ($items as $index => $item) {
+                                                        if ((int) ($item['product_id'] ?? 0) === $productId && blank($item['variant_id'] ?? null)) {
+                                                            $target = $index;
+                                                            break;
+                                                        }
+                                                        if ((int) ($item['product_id'] ?? 0) === $productId) {
+                                                            $target ??= (int) $index;
+                                                        }
+                                                    }
+                                                    if ($target === null) {
+                                                        return;
+                                                    }
+                                                    $template = $items[$target];
+                                                    $existing = array_values(array_filter(array_map('intval', array_column($items, 'variant_id'))));
+                                                    if (blank($items[$target]['variant_id'] ?? null)) {
+                                                        $items[$target] = self::prepareVariantLine($items[$target], $selected[0], $get('../../location_id'));
+                                                        $existing[] = $selected[0];
+                                                    }
+                                                    foreach (array_values(array_diff($selected, $existing)) as $variantId) {
+                                                        $items[] = self::prepareVariantLine($template, $variantId, $get('../../location_id'));
+                                                    }
+                                                    $items[$target]['color_name'] ??= self::variantColorName((int) $items[$target]['variant_id']);
+                                                    $set('../../items', $items);
+                                                }),
                                         ]),
                                 ]),
                                 Group::make()->columnSpanFull()->columns(['default' => 1, 'md' => 2])->extraAttributes(['class' => 'fox-order-variant'])->schema([
-                                    Select::make('variant_id')->wrapOptionLabels()->label(__('Variant'))->required()->searchable()->preload()->live()->columnSpanFull()
-                                        ->options(fn (Get $get): array => self::variantOptions($get))
-                                        ->getSearchResultsUsing(fn (Get $get, string $search): array => app(SalesProductSelection::class)->variantOptions(auth()->user(), $get('../../location_id'), $get('product_id'), $search))
-                                        ->getOptionLabelUsing(function (Get $get, $value): ?string {
-                                            $selection = app(SalesProductSelection::class);
-                                            $variant = self::variant($get);
-
-                                            return $variant === null ? null : $selection->label($variant);
-                                        })
-                                        ->afterStateUpdated(function (Get $get, Set $set): void {
-                                            $variant = app(SalesProductSelection::class)->variants(auth()->user(), $get('../../location_id'))->where('product_id', $get('product_id'))->with(['product', 'size', 'color'])->find($get('variant_id'));
-                                            $set('unit_price', $variant === null ? '0' : app(SellingPriceResolver::class)->resolve($variant));
-                                            $set('description', $variant === null ? null : Str::limit($variant->displayName(), 255, ''));
-                                            $set('available_quantity', $variant?->sales_available_quantity ?? '0.0000');
-                                            $discounts = $variant === null ? collect() : $variant->product->discounts;
-                                            $set('discount_id', null);
-                                            $set('tax_ids', array_keys(self::taxOptions($get)));
-                                        }),
+                                    Hidden::make('variant_id')->required(),
                                 ]),
                                 TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Quantity'))->required()->default('1')
                                     ->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')
@@ -165,6 +215,39 @@ class SalesOrderForm
 
         return RequestDisplayData::remember('sales-form-product-options:'.json_encode([$query->toSql(), $query->getBindings(), $get('brand_id')], JSON_THROW_ON_ERROR),
             fn (): array => $selection->productOptions(auth()->user(), $get('../../location_id'), '', $get('brand_id')));
+    }
+
+    private static function variantOptionsForColors(Get $get, array $colorIds): array
+    {
+        $ids = array_keys(app(SalesProductSelection::class)->variantOptionsForColors(
+            auth()->user(), $get('../../location_id'), $get('product_id'), $colorIds,
+        ));
+
+        return ProductVariant::query()->whereIn('id', $ids)->with(['color', 'size'])->orderBy('color_id')->orderBy('size_id')->orderBy('id')
+            ->get()->mapWithKeys(fn (ProductVariant $variant): array => [$variant->id => collect([$variant->color?->name, $variant->size?->name])->filter()->implode(' — ')])->all();
+    }
+
+    private static function variantColorName(int $variantId): ?string
+    {
+        return ProductVariant::query()->whereKey($variantId)->with('color')->first()?->color?->name;
+    }
+
+    private static function prepareVariantLine(array $line, int $variantId, ?int $locationId): array
+    {
+        $variant = app(SalesProductSelection::class)->variants(auth()->user(), $locationId, false, [$variantId])
+            ->whereKey($variantId)->with(['product', 'size', 'color'])->first();
+        if ($variant === null) {
+            return $line;
+        }
+
+        $line['variant_id'] = $variantId;
+        $line['unit_price'] = app(SellingPriceResolver::class)->resolve($variant);
+        $line['description'] = Str::limit($variant->displayName(), 255, '');
+        $line['available_quantity'] = $variant->sales_available_quantity ?? '0.0000';
+        $line['discount_id'] = null;
+        $line['color_name'] = $variant->color?->name;
+
+        return $line;
     }
 
     private static function variantOptions(Get $get): array

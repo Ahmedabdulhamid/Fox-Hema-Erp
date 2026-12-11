@@ -285,11 +285,11 @@ class InventoryUnifiedInterfaceTest extends TestCase
         $this->assertSame(2, (int) $group->variant_count);
         $this->assertSame(42.0, (float) $group->incoming);
         $this->assertSame(14.0, (float) $group->outgoing);
-        $this->assertCount(2, $group->variants);
 
         $presenter = app(InventoryMovementPresentation::class);
         $query = $page->instance()->getFilteredTableQuery();
         $history = $presenter->history($query, $this->actor, $this->variant->product_id, $this->location->id);
+        $this->assertCount(2, $history['variants']);
         $this->assertSame(28, $history['movements']->total());
         $this->assertCount(25, $history['movements']->items());
         $this->assertSame(28.0, (float) $history['summary']->net);

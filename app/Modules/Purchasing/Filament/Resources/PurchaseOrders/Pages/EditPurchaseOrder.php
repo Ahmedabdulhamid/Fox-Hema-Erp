@@ -3,6 +3,7 @@
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages;
 
 use App\Filament\ActionMenu;
+use App\Filament\ProductGroupStateAdapter;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
@@ -26,6 +27,7 @@ class EditPurchaseOrder extends EditRecord
     {
         $this->revision = app(PurchaseOrderService::class)->revision($this->record);
         $data['items'] = $this->formItems($this->record);
+        $data['product_groups'] = ProductGroupStateAdapter::groupLines($data['items']);
 
         return $data;
     }
@@ -36,8 +38,17 @@ class EditPurchaseOrder extends EditRecord
         $this->revision = app(PurchaseOrderService::class)->revision($record);
         $this->record = $record;
         $this->data['items'] = $this->formItems($record);
+        $this->data['product_groups'] = ProductGroupStateAdapter::groupLines($this->data['items']);
 
         return $record;
+    }
+
+    protected function mutateFormDataBeforeSave(array $data): array
+    {
+        $data['items'] = ProductGroupStateAdapter::flattenGroups($data['product_groups'] ?? []);
+        unset($data['product_groups']);
+
+        return $data;
     }
 
     private function formItems(Model $record): array

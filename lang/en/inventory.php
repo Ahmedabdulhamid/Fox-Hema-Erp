@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'overview' => [
+        'details' => 'More details',
+        'matching_variants' => 'Matching variants',
+        'records_per_page' => 'Results per page',
+    ],
     'adjustments' => [
         'validation' => [
             'reason_required' => 'An adjustment requires an explicit reason.',

@@ -33,7 +33,7 @@ class InventoryMovementPresentation
     }
 
     /** @return LengthAwarePaginator<int, \stdClass> */
-    public function products(Builder $query, User $actor, int $page = 1, string $sort = 'latest', int $perPage = 25, string $pageName = 'page'): LengthAwarePaginator
+    public function products(Builder $query, User $actor, int $page = 1, string $sort = 'latest', int $perPage = 10, string $pageName = 'page'): LengthAwarePaginator
     {
         $source = $this->scoped($query, $actor)->reorder()->setEagerLoads([])
             ->join('product_variants as movement_variant', 'movement_variant.id', '=', 'stock_movements.variant_id')
@@ -45,18 +45,13 @@ class InventoryMovementPresentation
             'incoming' => ['incoming', 'desc'], 'outgoing' => ['outgoing', 'desc'], 'oldest' => ['latest_at', 'asc'], default => ['latest_at', 'desc'],
         };
         $rows = $groups->orderBy($column, $direction)->orderBy('product_id')->orderBy('location_id')
-            ->paginate(in_array($perPage, [10, 25, 50, 100], true) ? $perPage : 25, ['*'], $pageName, max(1, $page))->onEachSide(1);
-        $visibleRows = DB::query()->fromSub($source->toBase(), 'visible_movements')
-            ->whereIn('product_id', $rows->pluck('product_id'))->whereIn('location_id', $rows->pluck('location_id'))
-            ->select(['product_id', 'location_id', 'variant_id'])->distinct()->get();
-        $variants = ProductVariant::whereIn('id', $visibleRows->pluck('variant_id'))
-            ->with(['product.images', 'product.brand', 'images', 'color', 'size'])->get()->keyBy('id');
+            ->paginate(in_array($perPage, [10, 25, 50], true) ? $perPage : 10, ['*'], $pageName, max(1, $page))->onEachSide(1);
+        $variants = ProductVariant::whereIn('id', $rows->pluck('id'))
+            ->with(['product.images', 'product.brand', 'images'])->get()->keyBy('id');
         $locations = Location::whereIn('id', $rows->pluck('location_id'))->pluck('name', 'id');
         foreach ($rows as $row) {
             $row->variant = $variants->get($row->id);
             $row->location_name = $locations->get($row->location_id);
-            $matchingIds = $visibleRows->where('product_id', $row->product_id)->where('location_id', $row->location_id)->pluck('variant_id');
-            $row->variants = $variants->only($matchingIds->all())->values();
         }
 
         return $rows;

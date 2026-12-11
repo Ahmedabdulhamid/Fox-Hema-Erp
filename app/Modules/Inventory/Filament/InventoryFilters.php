@@ -30,7 +30,7 @@ class InventoryFilters
             ->filtersTriggerAction(fn (Action $action): Action => $action->button()->icon('heroicon-o-funnel')->label(__('Filters')))
             ->filtersApplyAction(fn (Action $action): Action => $action->icon('heroicon-o-funnel')->label(__('Apply Filters')))
             ->filtersResetAction(fn (Action $action): Action => $action->button()->icon('heroicon-o-arrow-path')->label(__('Reset Filters'))->color('gray'))
-            ->deferFilters()->paginationPageOptions([10, 25, 50, 100])->defaultPaginationPageOption(25)
+            ->deferFilters()->paginationPageOptions([10, 25, 50])->defaultPaginationPageOption(10)
             ->emptyStateIcon('heroicon-o-archive-box')->emptyStateHeading(__('No matching inventory records'))
             ->emptyStateDescription(__('Try another location or adjust your filters. No stock quantities have been changed.'));
     }

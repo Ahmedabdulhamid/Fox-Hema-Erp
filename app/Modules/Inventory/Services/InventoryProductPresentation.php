@@ -51,7 +51,7 @@ class InventoryProductPresentation
      *
      * @return LengthAwarePaginator<int, \stdClass>
      */
-    public function paginate(Builder $query, string $kind, int $page = 1, string $pageName = 'page', string $sort = 'sku', bool $groupLocations = true, string $secondarySort = 'sku'): LengthAwarePaginator
+    public function paginate(Builder $query, string $kind, int $page = 1, string $pageName = 'page', string $sort = 'sku', bool $groupLocations = true, string $secondarySort = 'sku', int $perPage = 25): LengthAwarePaginator
     {
         abort_unless(in_array($kind, ['insights', 'balances', 'quarantine'], true), 422);
         $actor = auth()->user();
@@ -98,7 +98,7 @@ class InventoryProductPresentation
             };
             $groups->orderBy($secondaryColumn, $secondaryDirection);
         }
-        $rows = $groups->orderBy('product_id')->orderBy('location_id')->paginate(25, ['*'], $pageName, $page)->onEachSide(0);
+        $rows = $groups->orderBy('product_id')->orderBy('location_id')->paginate(in_array($perPage, [10, 25, 50], true) ? $perPage : 25, ['*'], $pageName, $page)->onEachSide(1);
         $variants = ProductVariant::whereIn('id', $rows->pluck('id'))->with(['product.images', 'product.brand', 'images'])->get()->keyBy('id');
         $locations = Location::whereIn('id', $rows->pluck('location_id'))->pluck('name', 'id');
         $pools = collect();

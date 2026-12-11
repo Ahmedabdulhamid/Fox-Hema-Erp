@@ -152,6 +152,44 @@ class InventoryInsightsTest extends TestCase
         $this->assertSame(0, $service->query($this->actor, ['brand' => Brand::factory()->create()->id])->count());
     }
 
+    public function test_overview_paginates_product_locations_after_aggregation_and_keeps_full_summary(): void
+    {
+        foreach (range(1, 12) as $number) {
+            $variant = ProductVariant::factory()->create();
+            $variant->product->update(['name' => 'Overview item '.str_pad((string) $number, 2, '0', STR_PAD_LEFT)]);
+            if ($number !== 12) {
+                StockBalance::create([
+                    'variant_id' => $variant->id,
+                    'location_id' => $this->location->id,
+                    'quantity_on_hand' => $number === 11 ? '0' : '1',
+                    'quantity_reserved' => '0',
+                    'quantity_available' => $number === 11 ? '0' : '1',
+                ]);
+            }
+        }
+
+        $page = Livewire::test(InventoryOverview::class)->set('search', 'Overview item');
+        $first = $page->instance()->inventory();
+        $this->assertSame(12, $first['rows']->total());
+        $this->assertCount(10, $first['rows']);
+        $this->assertSame(10.0, (float) $first['summary']['on_hand']);
+        $page->call('setPage', 2);
+        $second = $page->instance()->inventory();
+        $this->assertSame(12, $second['rows']->total());
+        $this->assertCount(2, $second['rows']);
+        $this->assertSame(10.0, (float) $second['summary']['on_hand']);
+
+        $page->set('perPage', 25);
+        $this->assertSame(1, $page->instance()->getPage());
+        $this->assertCount(12, $page->instance()->inventory()['rows']);
+
+        $page->set('search', 'Overview item 12');
+        $filtered = $page->instance()->inventory();
+        $this->assertSame(1, $filtered['rows']->total());
+        $this->assertNull($filtered['rows']->first()->quantity_on_hand);
+        $this->assertSame(0.0, (float) $filtered['summary']['on_hand']);
+    }
+
     public function test_cost_permission_controls_both_loaded_valuation_and_rendered_details(): void
     {
         StockBalance::create(['variant_id' => $this->variant->id, 'location_id' => $this->location->id, 'quantity_on_hand' => '3', 'quantity_available' => '3']);

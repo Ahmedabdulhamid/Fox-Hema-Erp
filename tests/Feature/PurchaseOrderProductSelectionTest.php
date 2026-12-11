@@ -9,6 +9,7 @@ use App\Modules\AccessManagement\Models\Role;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\LocationContext;
 use App\Modules\Inventory\Models\StockBalance;
+use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
@@ -16,6 +17,7 @@ use App\Modules\Products\Models\Size;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages\CreatePurchaseOrder;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages\EditPurchaseOrder;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages\ViewPurchaseOrder;
+use App\Modules\Purchasing\Filament\Resources\PurchaseReceipts\Pages\EditPurchaseReceipt;
 use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Models\Supplier;
 use App\Modules\Purchasing\Services\PurchaseOrderProductSelection;
@@ -86,6 +88,75 @@ class PurchaseOrderProductSelectionTest extends TestCase
         $this->assertSame($source->id, $second->items->first()->variant_id);
         $this->assertSame(1, ProductVariant::where('unallocated_product_id', $this->sized->product_id)->count());
         Livewire::test(ViewPurchaseOrder::class, ['record' => $order->uuid])->assertSee('Sizes Not Yet Allocated');
+    }
+
+    public function test_grouped_purchase_order_accepts_the_selected_brand_when_saving_a_draft(): void
+    {
+        $brand = Brand::factory()->create();
+        $this->sized->product->update(['brand_id' => $brand->id]);
+
+        $page = Livewire::test(CreatePurchaseOrder::class)->fillForm([
+            'supplier_id' => $this->supplier->id,
+            'location_id' => $this->location->id,
+            'order_date' => today()->toDateString(),
+            'product_groups' => [[
+                'brand_id' => $brand->id,
+                'product_id' => $this->sized->product_id,
+                'receiving_mode' => 'known',
+                'color_ids' => [],
+                'variant_ids' => [$this->sized->id],
+                'variants' => [[
+                    'variant_id' => $this->sized->id,
+                    'quantity' => '1',
+                    'unit_price' => '200',
+                ]],
+            ]],
+        ]);
+        $page->call('create')->assertHasNoFormErrors();
+
+        $order = PurchaseOrder::firstOrFail();
+        $this->assertSame('draft', $order->status);
+        $this->assertSame($this->sized->id, (int) $order->items()->value('variant_id'));
+    }
+
+    public function test_receipt_product_color_and_size_filters_enable_in_dependency_order(): void
+    {
+        $black = Color::factory()->create(['name' => 'Receipt Black']);
+        $red = Color::factory()->create(['name' => 'Receipt Red']);
+        $this->sized->update(['color_id' => $black->id]);
+        $redVariant = ProductVariant::factory()->create([
+            'product_id' => $this->sized->product_id,
+            'color_id' => $red->id,
+            'size_id' => Size::factory()->create(['name' => '44'])->id,
+        ]);
+        $orders = app(PurchaseOrderService::class);
+        $order = $orders->create($this->actor, [
+            'supplier_id' => $this->supplier->id,
+            'location_id' => $this->location->id,
+            'order_date' => today()->toDateString(),
+            'items' => [
+                ['variant_id' => $this->sized->id, 'quantity' => '10', 'unit_price' => '200'],
+                ['variant_id' => $redVariant->id, 'quantity' => '10', 'unit_price' => '200'],
+            ],
+        ], (string) Str::uuid7());
+        $order = $orders->confirm($this->actor, $order, $orders->revision($order));
+        $receipt = $order->receipts()->where('status', 'draft')->firstOrFail();
+
+        Livewire::test(EditPurchaseReceipt::class, ['record' => $receipt->uuid])
+            ->assertFormFieldIsVisible('receipt_product_id')
+            ->assertFormFieldIsVisible('receipt_color_ids')
+            ->assertFormFieldIsVisible('receipt_variant_ids')
+            ->assertFormFieldIsEnabled('receipt_product_id')
+            ->assertFormFieldIsDisabled('receipt_color_ids')
+            ->assertFormFieldIsDisabled('receipt_variant_ids')
+            ->set('data.receipt_product_id', $this->sized->product_id)
+            ->assertFormFieldIsEnabled('receipt_color_ids')
+            ->assertFormFieldIsDisabled('receipt_variant_ids')
+            ->assertFormFieldExists('receipt_color_ids', fn (Select $field): bool => array_keys($field->getOptions()) === [$black->id, $red->id])
+            ->set('data.receipt_color_ids', [$black->id])
+            ->assertFormFieldIsEnabled('receipt_variant_ids')
+            ->assertFormFieldExists('receipt_variant_ids', fn (Select $field): bool => array_keys($field->getOptions()) === [$this->sized->id])
+            ->assertSet('data.receipt_variant_ids', [$this->sized->id]);
     }
 
     public function test_active_product_without_variants_is_eligible_for_first_unallocated_purchase(): void

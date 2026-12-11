@@ -205,6 +205,46 @@ class ProductExportTest extends TestCase
         $this->assertContains([__('product_export.missing_images', ['count' => 1], 'en')], $sheets['Instructions']);
     }
 
+    public function test_archived_products_and_inactive_variants_round_trip_through_employee_excel(): void
+    {
+        $product = Product::factory()->create(['name' => 'Archived Product', 'status' => 'archived', 'is_active' => false]);
+        ProductVariant::factory()->create(['product_id' => $product->id, 'is_active' => false]);
+
+        $this->export();
+        $sheets = $this->sheets($this->directory.'/part-0001/products.xlsx');
+        $this->assertSame('Archived', $sheets['Products'][1][4]);
+        $this->assertSame('Inactive', $sheets['Variants'][1][5]);
+
+        $import = app(ProductImportManager::class)->submit($this->actor, new UploadedFile($this->directory.'/part-0001/products.xlsx', 'products.xlsx', test: true));
+        app(ProductImportProcessor::class)->run($import->id);
+        $this->assertSame('ready', $import->fresh()->status, json_encode($import->fresh()->errors));
+        $this->assertSame('valid', $import->entries()->sole()->status, json_encode($import->entries()->sole()->errors));
+        app(ProductImportManager::class)->start($this->actor, $import);
+        app(ProductImportProcessor::class)->run($import->id);
+
+        $copy = Product::whereKeyNot($product->id)->sole();
+        $this->assertSame('archived', $copy->status->value);
+        $this->assertFalse($copy->is_active);
+        $this->assertFalse($copy->variants()->sole()->is_active);
+    }
+
+    public function test_mixed_product_statuses_export_together(): void
+    {
+        foreach ([
+            ['name' => 'Active Product', 'status' => 'active', 'is_active' => true],
+            ['name' => 'Draft Product', 'status' => 'draft', 'is_active' => false],
+            ['name' => 'Archived Product', 'status' => 'archived', 'is_active' => false],
+        ] as $attributes) {
+            $product = Product::factory()->create($attributes);
+            ProductVariant::factory()->create(['product_id' => $product->id, 'is_active' => $attributes['status'] === 'active']);
+        }
+
+        $this->export();
+        $sheets = $this->sheets($this->directory.'/part-0001/products.xlsx');
+
+        $this->assertSame(['Active', 'Draft', 'Archived'], array_column(array_slice($sheets['Products'], 1), 4));
+    }
+
     public function test_large_exports_split_at_import_limits_and_duplicate_names_remain_separate(): void
     {
         config(['product-import.products' => 2]);

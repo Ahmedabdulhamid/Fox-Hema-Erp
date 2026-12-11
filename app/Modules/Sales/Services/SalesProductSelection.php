@@ -68,6 +68,22 @@ class SalesProductSelection
             ->orderBy('id')->limit(50)->get()->mapWithKeys(fn (ProductVariant $variant): array => [$variant->id => $this->label($variant)])->all();
     }
 
+    /** @return array<int, string> */
+    public function colorOptions(?User $actor, ?int $locationId, mixed $productId): array
+    {
+        return $this->variants($actor, $locationId)->where('product_id', $productId)
+            ->whereNotNull('color_id')->with('color')->get()->pluck('color.name', 'color.id')->all();
+    }
+
+    /** @return array<int, string> */
+    public function variantOptionsForColors(?User $actor, ?int $locationId, mixed $productId, array $colorIds): array
+    {
+        return $this->variants($actor, $locationId)->where('product_id', $productId)
+            ->when($colorIds !== [], fn (Builder $query) => $query->whereIn('color_id', $colorIds))
+            ->with(['size', 'color'])->orderBy('color_id')->orderBy('size_id')->orderBy('id')->get()
+            ->mapWithKeys(fn (ProductVariant $variant): array => [$variant->id => $variant->displayName()])->all();
+    }
+
     public function label(ProductVariant $variant): string
     {
         return $variant->displayName().' · '.$variant->sku.' · '.__('Available quantity').': '.QuantityFormatter::format($variant->sales_available_quantity ?? '0.0000');

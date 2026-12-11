@@ -23,6 +23,7 @@ use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
@@ -37,7 +38,9 @@ class VendorBillForm
     public static function configure(Schema $schema): Schema
     {
         return $schema->components([
-            Section::make(__('Supplier invoice'))->columns(2)->schema([
+            Grid::make(['default' => 1, 'xl' => 4])->columnSpanFull()->schema([
+                Grid::make(1)->columnSpan(['default' => 1, 'xl' => 3])->schema([
+            Section::make(__('purchasing.vendor_bills.ui.invoice_information'))->columns(['default' => 1, 'md' => 2, '2xl' => 4])->schema([
                 Select::make('purchase_order_id')->label(__('Purchase Order'))->required()->searchable()->live()
                     ->disabled(fn (string $operation): bool => $operation === 'edit')->dehydrated()
                     ->options(fn (): array => app(DocumentSelectors::class)->orders(auth()->user(), 'purchase'))
@@ -73,6 +76,8 @@ class VendorBillForm
                 TextInput::make('bill_number')->label(__('Supplier invoice reference'))->nullable()->maxLength(255)
                     ->helperText(__('Optional external reference used to reconcile the supplier invoice.')),
                 DatePicker::make('bill_date')->label(__('Bill date'))->default(now())->required(),
+            ]),
+            Section::make(__('purchasing.vendor_bills.ui.additional_information'))->columns(['default' => 1, 'md' => 2])->schema([
                 DatePicker::make('due_date')->label(__('Due date'))->afterOrEqual('bill_date'),
                 Select::make('settlement_terms')->label(__('Commercial settlement terms'))
                     ->options(['cash' => __('Cash'), 'credit' => __('Credit'), 'mixed' => __('Mixed')])->live()
@@ -81,9 +86,9 @@ class VendorBillForm
                 Textarea::make('notes')->label(__('Notes'))->maxLength(16000)->columnSpanFull(),
                 Text::make(__('Draft bills do not reserve quantities. Posting checks the saved allocations.'))->columnSpanFull(),
             ]),
-            Section::make(__('Receipt matching'))->schema([
+            Section::make(__('purchasing.vendor_bills.ui.invoice_items'))->schema([
                 Repeater::make('items')->label(__('Bill lines'))->minItems(1)->maxItems(200)->defaultItems(0)
-                    ->addable(false)->reorderable(false)->columns(3)->schema([
+                    ->addable(false)->reorderable(false)->columns(['default' => 1, 'md' => 2, '2xl' => 6])->schema([
                         Hidden::make('variant_id')->required(),
                         ProductLinePreview::make(self::class, 'variant_id', function (Get $get, array $ids): Collection {
                             $order = self::authorizedOrder($get('../../purchase_order_id'));
@@ -91,7 +96,7 @@ class VendorBillForm
                             return $order === null ? collect() : $order->items()->whereIn('variant_id', $ids)
                                 ->with(['variant.images', 'variant.product.images', 'variant.product.brand', 'variant.color', 'variant.size'])->get()->keyBy('variant_id');
                         }),
-                        TextInput::make('description')->label(__('Product / Variant'))->required()->maxLength(255)->columnSpanFull(),
+                        TextInput::make('description')->label(__('purchasing.vendor_bills.ui.product_variant'))->required()->maxLength(255)->columnSpan(['default' => 1, 'md' => 2, '2xl' => 2]),
                         TextInput::make('quantity')->label(__('Quantity to bill'))->required()->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')->live(onBlur: true)
                             ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
                             ->afterStateUpdated(function ($state, Get $get, Set $set): void {
@@ -122,7 +127,7 @@ class VendorBillForm
                                 ? __('purchasing.vendor_bills.confirmed_terms_tax_helper')
                                 : __('purchasing.vendor_bills.historical_pricing_helper')),
                         Text::make(fn (Get $get): string => self::preview($get))->columnSpanFull(),
-                        Repeater::make('allocations')->label(__('Receipt allocations'))->minItems(1)->maxItems(200)->addable(false)->reorderable(false)->deletable(false)->columnSpanFull()->schema([
+                        Repeater::make('allocations')->label(__('Receipt allocations'))->minItems(1)->maxItems(200)->addable(false)->reorderable(false)->deletable(false)->collapsible()->collapsed()->columnSpanFull()->schema([
                             Hidden::make('purchase_receipt_item_id')->required(),
                             Text::make(fn (Get $get): string => self::receiptSummary($get))->columnSpanFull(),
                             TextInput::make('quantity')->label(__('Matched quantity'))->required()->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')->live(onBlur: true)
@@ -131,7 +136,36 @@ class VendorBillForm
                     ]),
                 Text::make(fn (Get $get): string => self::preview($get, true)),
             ]),
+                ]),
+                Section::make(__('purchasing.vendor_bills.ui.invoice_summary'))->columnSpan(['default' => 1, 'xl' => 1])->schema([
+                    Text::make(fn (Get $get): string => __('purchasing.vendor_bills.ui.summary_lines').': '.count($get('items') ?? [])),
+                    Text::make(fn (Get $get): string => __('purchasing.vendor_bills.ui.summary_quantity').': '.self::summary($get, 'quantity')),
+                    Text::make(fn (Get $get): string => __('purchasing.vendor_bills.ui.summary_subtotal').': '.self::summary($get, 'subtotal')),
+                    Text::make(fn (Get $get): string => __('purchasing.vendor_bills.ui.summary_discounts').': '.self::summary($get, 'discount')),
+                    Text::make(fn (Get $get): string => __('purchasing.vendor_bills.ui.summary_taxes').': '.self::summary($get, 'tax')),
+                    Text::make(fn (Get $get): string => __('purchasing.vendor_bills.ui.summary_total').': '.self::summary($get, 'total'))
+                        ->extraAttributes(['class' => 'rounded-xl bg-teal-50 px-4 py-3 text-teal-800']),
+                ]),
+            ]),
         ]);
+    }
+
+    private static function summary(Get $get, string $key): string
+    {
+        try {
+            $calculator = app(PurchaseOrderCalculator::class);
+            $lines = array_map(fn (array $line): array => $calculator->line($line), array_values($get('items') ?? []));
+            if ($key === 'quantity') {
+                return QuantityFormatter::format((string) array_reduce($lines, fn (BigDecimal $sum, array $line): BigDecimal => $sum->plus($line['quantity']), BigDecimal::zero()));
+            }
+
+            $totals = $calculator->totals($lines);
+            $totalKey = ['subtotal' => 'subtotal', 'discount' => 'discount_amount', 'tax' => 'tax_amount', 'total' => 'total_amount'][$key];
+
+            return MoneyFormatter::format($totals[$totalKey]);
+        } catch (ValidationException $exception) {
+            return $key === 'quantity' ? QuantityFormatter::format('0') : MoneyFormatter::format('0');
+        }
     }
 
     /** @param array<string, mixed> $data @return array<string, mixed> */

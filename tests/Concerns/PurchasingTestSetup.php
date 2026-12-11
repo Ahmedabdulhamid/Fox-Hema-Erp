@@ -2,6 +2,7 @@
 
 namespace Tests\Concerns;
 
+use App\Modules\AccessManagement\Services\DocumentNumberService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use LogicException;
@@ -35,6 +36,7 @@ trait PurchasingTestSetup
         }
         $options = $mysql ? ['--force' => true] : ['--path' => $paths, '--force' => true];
         $this->artisan('migrate', $options)->assertExitCode(0);
+        app(DocumentNumberService::class)->resetInstalledCache();
         if ($mysql) {
             Schema::withoutForeignKeyConstraints(function () use ($database): void {
                 foreach (Schema::getTableListing($database, false) as $table) {

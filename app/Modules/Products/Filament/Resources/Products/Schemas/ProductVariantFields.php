@@ -230,6 +230,13 @@ class ProductVariantFields
             $colors,
             $sizes,
             Hidden::make('variant_count')->default(0)->dehydrated(false),
+            View::make('products.variant-bulk-pricing')->viewData(fn ($livewire, Get $get): array => [
+                'variants' => (array) $get('variants'),
+                'statePath' => $duringProductCreation ? 'data.variants' : 'variantEditorData.variants',
+                'canViewReferenceCost' => $canViewReferenceCost,
+                'canUpdatePrices' => $access->allows(auth()->user(), 'products.update_prices'),
+                'unifiedPricing' => $duringProductCreation ? (bool) $get('../../has_fixed_selling_price') : $livewire->usesUnifiedPrice(),
+            ])->columnSpanFull(),
         ];
         $variantRepeater = Repeater::make('variants')->label(fn (Get $get): HtmlString => new HtmlString(
             e(__($isEditMode ? 'product_lifecycle.variants_to_edit' : ($existingCombinationKeys === [] ? 'product_lifecycle.review_variants' : 'product_lifecycle.variant_add.new_combinations'))).'<span class="fox-variant-count" aria-label="'.e(__('product_lifecycle.variant_add.new_combinations')).'">'.(int) ($get('variant_count') ?? 0).'</span>',

@@ -31,6 +31,29 @@ class PurchaseOrderProductSelection
                 || $product->variants()->where(fn (Builder $query) => $query->whereNotNull('size_id')->orWhereNotNull('unallocated_product_id'))->exists());
     }
 
+    /** @return array<int, string> */
+    public function colorOptions(?User $actor, mixed $productId): array
+    {
+        $product = $this->products($actor)->whereKey($productId)->first();
+
+        return $product?->variants()->where('is_active', true)->whereNull('unallocated_product_id')
+            ->whereNotNull('color_id')->with('color')->get()->pluck('color.name', 'color.id')->all() ?? [];
+    }
+
+    /** @return array<int, string> */
+    public function variantOptionsForColors(?User $actor, mixed $productId, array $colorIds): array
+    {
+        $product = $this->products($actor)->whereKey($productId)->first();
+        if ($product === null) {
+            return [];
+        }
+
+        return $product->variants()->where('is_active', true)->whereNull('unallocated_product_id')
+            ->when($colorIds !== [], fn ($query) => $query->whereIn('color_id', $colorIds))
+            ->with(['color', 'size'])->orderBy('color_id')->orderBy('size_id')->orderBy('id')->get()
+            ->mapWithKeys(fn (ProductVariant $variant): array => [$variant->id => $variant->displayName()])->all();
+    }
+
     /** Resolve form metadata inside the purchase order transaction before persisting inventory identity. */
     public function resolve(User $actor, array $line, string $prefix): int
     {

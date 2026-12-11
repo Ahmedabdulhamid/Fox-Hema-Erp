@@ -29,11 +29,17 @@ class EditPurchaseReceipt extends EditRecord
         $data['supplier_name'] = $this->record->purchaseOrder->supplier->name;
         $data['destination'] = $this->record->location->name;
         $data['received_at'] = $this->record->received_at?->format('Y-m-d H:i:s');
+        $data['bulk_color_id'] = 'all';
         $this->record->loadMissing(['items.purchaseOrderItem.variant.product', 'items.purchaseOrderItem.variant.color', 'items.purchaseOrderItem.variant.size']);
         $data['items'] = $this->record->items->sortBy('id')->values()->map(function ($item) use ($received): array {
             $line = $item->purchaseOrderItem;
 
-            return ['id' => $item->id, 'variant_label' => $line->variant->displayName(),
+            return ['id' => $item->id, 'variant_id' => $line->variant_id, 'product_id' => $line->variant->product_id,
+                'product_name' => $line->variant->product?->name, 'variant_label' => $line->variant->displayName(),
+                'color_id' => $line->variant->color_id,
+                'color_name' => $line->variant->color?->name,
+                'color_hex' => $line->variant->color?->hex_code,
+                'size_name' => $line->variant->size?->name,
                 'ordered' => $line->quantity, 'expected' => $item->expected_quantity,
                 'previously_received' => $received[$line->id] ?? '0.0000',
                 'remaining' => (string) BigDecimal::of($line->quantity)->minus($received[$line->id] ?? '0')->toScale(4),

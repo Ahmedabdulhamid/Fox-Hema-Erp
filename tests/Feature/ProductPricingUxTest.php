@@ -150,6 +150,31 @@ class ProductPricingUxTest extends TestCase
             ->assertSee(__('product_lifecycle.custom_sale_price'));
     }
 
+    public function test_variant_matrix_exposes_compact_color_bulk_pricing_groups_on_create_and_edit(): void
+    {
+        $color = Color::factory()->create(['name' => 'Navy', 'hex_code' => '#123456', 'is_active' => true]);
+        $sizes = Size::factory()->count(2)->create(['is_active' => true]);
+        $create = Livewire::test(CreateProduct::class)
+            ->set('data.color_ids', [$color->id])
+            ->set('data.size_ids', $sizes->modelKeys());
+
+        $create->assertSee(__('product_lifecycle.bulk_variant_pricing'))
+            ->assertSee('Navy')
+            ->assertSee(__('product_lifecycle.bulk_apply_color'));
+
+        $product = Product::factory()->create(['has_fixed_selling_price' => false]);
+        $product->variants()->createMany($sizes->map(fn (Size $size): array => [
+            'size_id' => $size->id,
+            'color_id' => $color->id,
+            'sku' => 'SKU-'.$size->id,
+            'sale_price' => '10.0000',
+            'is_active' => true,
+        ])->all());
+        $this->relation($product)->assertSee(__('product_lifecycle.bulk_variant_pricing'))
+            ->assertSee('Navy')
+            ->assertSee(__('product_lifecycle.bulk_apply_color'));
+    }
+
     public function test_product_and_variant_price_inputs_strip_only_trailing_decimal_zeros(): void
     {
         $variant = $this->variant();

@@ -24,7 +24,7 @@ class ListStockMovements extends InventoryListRecords
 
     public string $movementSort = 'latest';
 
-    public int $movementPerPage = 25;
+    public int $movementPerPage = 10;
 
     public int $movementHistoryPage = 1;
 
@@ -53,7 +53,26 @@ class ListStockMovements extends InventoryListRecords
 
     public function updatedMovementPerPage(): void
     {
+        if (! in_array($this->movementPerPage, [10, 25, 50], true)) {
+            $this->movementPerPage = 10;
+        }
+
         $this->resetPage($this->getTablePaginationPageName());
+    }
+
+    public function setMovementPage(int $page): void
+    {
+        $this->setPage(max(1, $page), $this->getTablePaginationPageName());
+    }
+
+    public function previousMovementPage(): void
+    {
+        $this->previousPage($this->getTablePaginationPageName());
+    }
+
+    public function nextMovementPage(): void
+    {
+        $this->nextPage($this->getTablePaginationPageName());
     }
 
     public function movementHistoryPage(int $page): void

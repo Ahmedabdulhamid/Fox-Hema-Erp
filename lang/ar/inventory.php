@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'overview' => [
+        'details' => 'تفاصيل إضافية',
+        'matching_variants' => 'المتغيرات المطابقة',
+        'records_per_page' => 'عدد النتائج في الصفحة',
+    ],
     'adjustments' => [
         'validation' => [
             'reason_required' => 'يتطلب تعديل المخزون سببًا واضحًا.',

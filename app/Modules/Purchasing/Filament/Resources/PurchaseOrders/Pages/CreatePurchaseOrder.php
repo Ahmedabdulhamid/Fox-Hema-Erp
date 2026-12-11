@@ -3,6 +3,7 @@
 namespace App\Modules\Purchasing\Filament\Resources\PurchaseOrders\Pages;
 
 use App\Filament\ActionMenu;
+use App\Filament\ProductGroupStateAdapter;
 use App\Modules\Products\Filament\ProductMutation;
 use App\Modules\Purchasing\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Modules\Purchasing\Services\PurchaseOrderService;
@@ -30,6 +31,16 @@ class CreatePurchaseOrder extends CreateRecord
     protected function handleRecordCreation(array $data): Model
     {
         return ProductMutation::run(fn () => app(PurchaseOrderService::class)->create(auth()->user(), $data, $this->submissionId), 'data');
+    }
+
+    protected function mutateFormDataBeforeCreate(array $data): array
+    {
+        $data['items'] = filled($data['product_groups'] ?? [])
+            ? ProductGroupStateAdapter::flattenGroups($data['product_groups'])
+            : ($data['items'] ?? []);
+        unset($data['product_groups']);
+
+        return $data;
     }
 
     protected function getCreateFormAction(): Action

@@ -39,6 +39,17 @@
 .fox-order-form .fox-order-line-notes .fi-section-header-heading { color: var(--fox-muted); font-size: .72rem; font-weight: 500; }
 .fox-order-form .fox-order-line-notes .fi-section-header-icon { padding: 0; width: 1rem; height: 1rem; background: transparent; color: var(--fox-muted); }
 .fox-order-form .fox-order-line-notes .fi-section-content { padding: .5rem .65rem .65rem; }
+.fox-order-form .fox-product-groups > .fi-fo-repeater-item { border: 1px solid color-mix(in srgb, var(--fox-action) 20%, var(--fox-border)); background: linear-gradient(180deg, color-mix(in srgb, var(--fox-primary-soft) 45%, white), white 8rem); box-shadow: 0 .5rem 1.5rem rgb(15 23 42 / .05); }
+.fox-order-form .fox-product-groups > .fi-fo-repeater-item > .fi-fo-repeater-item-content { padding: 1.25rem; }
+.fox-order-form .fox-product-groups .fox-order-bulk-entry { padding: .9rem 1rem; border: 1px solid color-mix(in srgb, var(--fox-action) 24%, var(--fox-border)); border-radius: .8rem; background: linear-gradient(135deg, color-mix(in srgb, var(--fox-primary-soft) 78%, white), color-mix(in srgb, var(--fox-primary-soft) 35%, white)); }
+.fox-order-form .fox-order-bulk-entry .fi-fo-field-label-content { color: var(--fox-primary-dark); font-weight: 700; }
+.fox-receipt-bulk-entry { border: 1px solid color-mix(in srgb, var(--fox-action) 24%, var(--fox-border)); border-radius: .8rem; background: linear-gradient(135deg, color-mix(in srgb, var(--fox-primary-soft) 78%, white), color-mix(in srgb, var(--fox-primary-soft) 35%, white)); box-shadow: none; }
+.fox-receipt-bulk-entry .fi-section-header { padding: .8rem 1rem .25rem; border-block-end: 0; }
+.fox-receipt-bulk-entry .fi-section-header-heading, .fox-receipt-bulk-entry .fi-fo-field-label-content { color: var(--fox-primary-dark); font-weight: 700; }
+.fox-receipt-bulk-entry .fi-section-content { padding: .25rem 1rem 1rem; }
+.fox-receipt-bulk-entry .fi-input-wrp { border-color: var(--fox-input-border); background: var(--fox-surface); }
+.fox-receipt-bulk-entry .fi-input-wrp:hover { border-color: var(--fox-input-hover); }
+.fox-receipt-bulk-entry .fi-input-wrp:focus-within { border-color: var(--fox-input-focus); }
 .fox-order-aside { min-width: 0; }
 .fox-order-form .fox-commercial-summary { font-size: .8rem; }
 .fox-order-form .fox-commercial-summary > div { padding: .65rem 0; border-color: var(--fox-border); }

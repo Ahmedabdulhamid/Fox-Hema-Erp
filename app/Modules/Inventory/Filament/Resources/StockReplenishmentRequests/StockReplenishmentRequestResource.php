@@ -221,7 +221,7 @@ class StockReplenishmentRequestResource extends Resource
                 ...static::workflowActions(),
             ]))->recordActionsPosition(RecordActionsPosition::BeforeColumns)
             ->recordUrl(fn (StockReplenishmentRequest $record): ?string => static::canView($record) ? static::getUrl('view', ['record' => $record]) : null)
-            ->toolbarActions([])->defaultSort('requested_at', 'desc')->paginationPageOptions([25, 50, 100]);
+            ->toolbarActions([])->defaultSort('requested_at', 'desc');
     }
 
     /** @return array<Action> */

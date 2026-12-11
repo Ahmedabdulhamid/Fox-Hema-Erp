@@ -51,6 +51,9 @@ class InventoryOverview extends Page
     public string $search = '';
 
     #[Url]
+    public int $perPage = 10;
+
+    #[Url]
     public string $from = '';
 
     #[Url]
@@ -173,6 +176,12 @@ class InventoryOverview extends Page
         $this->validate($this->filterRules());
     }
 
+    public function updatedPerPage(): void
+    {
+        $this->perPage = in_array($this->perPage, [10, 25, 50], true) ? $this->perPage : 10;
+        $this->resetPage();
+    }
+
     public function updatedDraftLocation(): void
     {
         $this->draftBrand = '';
@@ -270,7 +279,7 @@ class InventoryOverview extends Page
             default => $this->availability === 'low' ? 'available_asc' : ($this->sort === 'sku' && $this->status === 'best' ? 'sold' : $this->sort),
         };
 
-        return ['summary' => $insights->summary($query), 'rows' => app(InventoryProductPresentation::class)->paginate($rows, 'insights', $this->getPage(), sort: $sort, groupLocations: false, secondarySort: $this->availability === 'low' ? 'available_asc' : $this->sort)];
+        return ['summary' => $insights->summary($query), 'rows' => app(InventoryProductPresentation::class)->paginate($rows, 'insights', $this->getPage(), sort: $sort, groupLocations: true, secondarySort: $this->availability === 'low' ? 'available_asc' : $this->sort, perPage: $this->perPage)];
     }
 
     #[Computed]

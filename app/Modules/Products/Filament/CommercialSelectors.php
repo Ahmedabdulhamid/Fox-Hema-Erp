@@ -30,13 +30,20 @@ class CommercialSelectors
         return Select::make('brand_id')->label(__('Brand'))->searchable()->preload()->live()->dehydrated(false)
             ->placeholder(__('All brands'))
             ->options(function (Get $get) use ($query, $cacheOptions): array {
-                $brands = $query($get)->orderBy('name')->limit(50);
+                $currentBrandId = $get('brand_id');
+                $brands = $query($get)
+                    ->when(filled($currentBrandId), fn (Builder $brands): Builder => $brands->orWhereKey($currentBrandId))
+                    ->orderBy('name')->limit(50);
 
                 return RequestDisplayData::remember('commercial-brand-options:'.json_encode([$brands->toSql(), $brands->getBindings()], JSON_THROW_ON_ERROR),
                     fn (): array => $cacheOptions ? app(ReadModelCache::class)->options('catalog', $brands) : $brands->pluck('name', 'id')->all());
             })
             ->getSearchResultsUsing(function (Get $get, string $search) use ($query, $cacheOptions): array {
-                $brands = $query($get)->where('name', 'like', '%'.trim($search).'%')->orderBy('name')->limit(50);
+                $currentBrandId = $get('brand_id');
+                $brands = $query($get)
+                    ->where('name', 'like', '%'.trim($search).'%')
+                    ->when(filled($currentBrandId), fn (Builder $brands): Builder => $brands->orWhereKey($currentBrandId))
+                    ->orderBy('name')->limit(50);
 
                 return $cacheOptions ? app(ReadModelCache::class)->options('catalog', $brands) : $brands->pluck('name', 'id')->all();
             })
@@ -61,7 +68,10 @@ class CommercialSelectors
 
     private static function selectedBrands(Get $get): Collection
     {
-        $ids = array_values(array_unique(array_filter(array_column($get('../../items') ?? [], 'brand_id'),
+        $ids = array_values(array_unique(array_filter(array_merge(
+            array_column($get('../../items') ?? [], 'brand_id'),
+            array_column($get('../../product_groups') ?? [], 'brand_id'),
+        ),
             fn ($id): bool => is_scalar($id) && filled($id))));
 
         return RequestDisplayData::remember('commercial-selected-brands:'.json_encode($ids, JSON_THROW_ON_ERROR),

@@ -73,7 +73,7 @@ class StockBalanceResource extends Resource
             TextColumn::make('updated_at')->toggleable(isToggledHiddenByDefault: true)->label(__('Last updated'))->dateTime()->sortable(),
         ])->filters([
             ...InventoryFilters::catalog(InventoryPermissions::BALANCES, 'balances'),
-        ])->defaultSort('updated_at', 'desc')->paginationPageOptions([25, 50, 100])
+        ])->defaultSort('updated_at', 'desc')
             ->recordUrl(null)->recordActions(ActionMenu::forTable([
                 Action::make('productInventory')->label(__('View Details'))->button()->color('gray')->icon('heroicon-o-arrow-top-right-on-square')->size('sm')->extraAttributes(['class' => 'fox-inventory-details-action'])->modalSubmitAction(false)->slideOver()->modalWidth('5xl')
                     ->mountUsing(function (StockBalance $record, InventoryListRecords $livewire): void {

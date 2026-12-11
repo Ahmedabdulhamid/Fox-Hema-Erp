@@ -23,6 +23,7 @@ use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\Group;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Text;
@@ -49,8 +50,8 @@ class PurchaseOrderForm
 
                             DatePicker::make('order_date')->label(__('Order date'))->default(today())->required(),
                         ]),
-                        Section::make(__('Supplier information'))->icon('heroicon-o-user-circle')->columns(['default' => 1, 'sm' => 2])->schema([
-                            Select::make('supplier_id')->label(__('Supplier'))->required()->searchable()->live()
+                        Section::make(__('Supplier information'))->icon('heroicon-o-user-circle')->columns(['default' => 1])->schema([
+                            Select::make('supplier_id')->label(__('Supplier'))->required()->searchable()->live()->columnSpanFull()
                                 ->preload()->options(fn (): array => self::supplierOptions())
                                 ->searchPrompt(__('Search suppliers by name'))
                                 ->getSearchResultsUsing(fn (string $search): array => self::supplierOptions($search))
@@ -63,9 +64,103 @@ class PurchaseOrderForm
                         ]),
                     ]),
                     Section::make(__('Purchase Order items'))->icon('heroicon-o-shopping-bag')->columnSpanFull()->description(__('Ordered quantities only. Saving or confirming does not receive stock.'))->schema([
-                        Repeater::make('items')->label(__('Order lines'))->defaultItems(1)->maxItems(200)->reorderable(false)->live(onBlur: true)->compact()
+                        Repeater::make('product_groups')->label(__('Products'))->defaultItems(0)->maxItems(50)->reorderable(false)->collapsible()
+                            ->extraAttributes(['class' => 'fox-product-groups'])->addActionLabel(__('purchasing.add_product'))
+                            ->schema([
+                                Hidden::make('id'),
+                                Group::make()->columns(['default' => 1, 'md' => 2])->columnSpanFull()->schema([
+                                    CommercialSelectors::brand(fn (Get $get) => app(PurchaseOrderProductSelection::class)->products(auth()->user()), cacheOptions: true),
+                                    Select::make('product_id')->label(__('Product'))->required()->searchable()->preload()->live()
+                                        ->options(fn (Get $get): array => self::productOptions('', $get('brand_id')))
+                                        ->getSearchResultsUsing(fn (Get $get, string $search): array => self::productOptions($search, $get('brand_id')))
+                                        ->getOptionLabelUsing(fn ($value): ?string => self::productOptions('', null)[$value] ?? null)
+                                        ->afterStateUpdated(function (Get $get, Set $set): void {
+                                            $product = self::selectedProduct($get);
+                                            $set('brand_id', $product?->brand_id);
+                                            $hasVariants = $product !== null && (bool) $product->form_has_variants;
+                                            $set('receiving_mode', $hasVariants ? 'known' : 'standard');
+                                            $set('color_ids', []);
+                                            $set('variant_ids', []);
+                                            $set('variants', []);
+                                        }),
+                                    Select::make('receiving_mode')->label(__('Receiving mode'))->required()->live()
+                                        ->options(fn (Get $get): array => self::managesSizesForForm(self::selectedProduct($get))
+                                            ? ['unknown' => __('Unknown sizes'), 'known' => __('Known sizes')]
+                                            : ['standard' => __('Standard')]),
+                                    TextInput::make('quantity')->label(__('Quantity'))->numeric()->integer()->minValue(1)->default('1')
+                                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
+                                        ->visible(fn (Get $get): bool => $get('receiving_mode') !== 'known'),
+                                    TextInput::make('unit_price')->label(__('Purchase price'))->type('number')->step('0.000001')->rule('numeric')->minValue(0)->suffix('EGP')
+                                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))
+                                        ->visible(fn (Get $get): bool => $get('receiving_mode') !== 'known'),
+                                ]),
+                                Group::make()->columns(['default' => 1, 'md' => 2])->columnSpanFull()->schema([
+                                    Select::make('color_ids')->label(__('Colors'))->multiple()->searchable()->preload()->live()
+                                        ->visible(fn (Get $get): bool => filled($get('product_id')) && $get('receiving_mode') === 'known')
+                                        ->options(fn (Get $get): array => app(PurchaseOrderProductSelection::class)->colorOptions(auth()->user(), $get('product_id')))
+                                        ->afterStateUpdated(function (Get $get, Set $set, ?array $state): void {
+                                            $variantIds = array_keys(self::variantOptionsForGroup($get, $state ?? []));
+                                            $set('variant_ids', $variantIds);
+                                            self::syncGroupVariants($get, $set, $variantIds);
+                                        }),
+                                    Select::make('variant_ids')->label(__('purchasing.sizes_and_variants'))->multiple()->searchable()->preload()->live()
+                                        ->visible(fn (Get $get): bool => filled($get('product_id')) && $get('receiving_mode') === 'known' && filled($get('color_ids')))
+                                        ->options(fn (Get $get): array => self::variantOptionsForGroup($get, $get('color_ids') ?? []))
+                                        ->afterStateUpdated(function (Get $get, Set $set, ?array $state): void {
+                                            self::syncGroupVariants($get, $set, $state ?? []);
+                                        }),
+                                ]),
+                                Group::make()->columns(['default' => 1, 'md' => 3])->columnSpanFull()->extraAttributes(['class' => 'fox-order-bulk-entry'])->visible(fn (Get $get): bool => $get('receiving_mode') === 'known')->schema([
+                                    TextInput::make('bulk_quantity')->label(__('purchasing.quantity_per_variant'))->numeric()->integer()->minValue(1)->step(1)
+                                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->dehydrated(false),
+                                    TextInput::make('bulk_unit_price')->label(__('purchasing.purchase_price_per_variant'))->type('number')->step('0.0001')->rule('numeric')->minValue(0)->suffix('EGP')
+                                        ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->dehydrated(false),
+                                    Select::make('bulk_color_id')->label(__('purchasing.apply_to_color'))->options(fn (Get $get): array => ['' => __('purchasing.all_colors')] + collect($get('variants') ?? [])->mapWithKeys(fn (array $line): array => [(string) ($line['color_id'] ?? '') => (string) ($line['color_name'] ?? '')])->filter(fn ($label, $id): bool => filled($id) && filled($label))->all())->dehydrated(false),
+                                    Actions::make([
+                                        Action::make('applyBulkGroupValues')->label(__('purchasing.apply_to_selected_variants'))->icon('heroicon-o-check')->action(function (Get $get, Set $set): void {
+                                            $colorId = $get('bulk_color_id');
+                                            $quantity = $get('bulk_quantity');
+                                            $price = $get('bulk_unit_price');
+                                            $variants = $get('variants') ?? [];
+                                            foreach ($variants as $index => $variant) {
+                                                if (filled($colorId) && (string) ($variant['color_id'] ?? '') !== (string) $colorId) {
+                                                    continue;
+                                                }
+                                                if (filled($quantity)) {
+                                                    $variants[$index]['quantity'] = (string) $quantity;
+                                                }
+                                                if (filled($price)) {
+                                                    $variants[$index]['unit_price'] = (string) $price;
+                                                }
+                                            }
+                                            $set('variants', $variants);
+                                        }),
+                                    ])->columnSpanFull(),
+                                ]),
+                                Repeater::make('variants')->label(__('Variants'))->defaultItems(0)->compact()->reorderable(false)->addable(false)->deletable(true)->collapsible()
+                                    ->columns(['default' => 1, 'sm' => 4])->columnSpanFull()->extraAttributes(['class' => 'fox-order-variant-table'])->schema([
+                                        Hidden::make('id'),
+                                        Hidden::make('variant_id')->required(),
+                                        Hidden::make('color_id'),
+                                        TextInput::make('color_name')->label(__('Color'))->disabled()->dehydrated(false),
+                                        TextInput::make('size_name')->label(__('Size'))->disabled()->dehydrated(false),
+                                        TextInput::make('quantity')->label(__('purchasing.quantity_per_variant'))->numeric()->integer()->minValue(1)->required()
+                                            ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
+                                        TextInput::make('unit_price')->label(__('purchasing.purchase_price_per_variant'))->type('number')->step('0.000001')->rule('numeric')->minValue(0)->suffix('EGP')->required()
+                                            ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state)),
+                                        Group::make()->columns(['default' => 1, 'sm' => 2])->columnSpanFull()->schema([
+                                            CommercialSelectors::definition('discounts', 'purchases', cacheOptions: true)->wrapOptionLabels(),
+                                            CommercialSelectors::definition('taxes', 'purchases', cacheOptions: true)->wrapOptionLabels(),
+                                        ]),
+                                        Textarea::make('notes')->label(__('Line notes'))->rows(2)->columnSpanFull(),
+                                    ]),
+                            ]),
+                        Repeater::make('items')->label(__('Order lines'))->defaultItems(1)->maxItems(200)->hidden()->dehydrated(false)
+                            ->reorderable(false)->live(onBlur: true)->compact()
                             ->extraAttributes(['class' => 'fox-order-items'])
-                            ->hiddenLabel()->collapsible()->itemLabel(__('Order line'))->itemNumbers()
+                            ->hiddenLabel()->collapsible()->itemLabel(fn (array $state): string => filled($state['color_name'] ?? null)
+                                ? (string) $state['color_name'].' · '.($state['variant_label'] ?? __('Variant'))
+                                : __('Order line'))->itemNumbers()
                             ->columns(['default' => 1, 'md' => 2])
                             ->addAction(fn (Action $action): Action => $action->icon('heroicon-o-plus')->color('primary'))
                             ->deleteAction(fn (Action $action): Action => $action->icon('heroicon-o-trash')->color('danger'))
@@ -74,7 +169,7 @@ class PurchaseOrderForm
                                 Group::make()->columnSpanFull()->extraAttributes(['class' => 'fox-order-product'])->schema([
                                     Hidden::make('id'),
                                     ProductLinePreview::make(self::class, 'variant_id', fn (Get $get, array $ids): Collection => self::displayVariants($get('../../items') ?? [], false)->only($ids)->loadMissing(['images', 'product.images', 'product.brand']), null, 'components.commercial-product-cell'),
-                                    Section::make(__('Select product'))->compact()->collapsible()->collapsed(fn (Get $get): bool => filled($get('product_id')))
+                                    Section::make(__('Select product'))->compact()->collapsible()
                                         ->extraAttributes(['class' => 'fox-line-catalog-picker'])->schema([
                                             CommercialSelectors::brand(fn (Get $get) => app(PurchaseOrderProductSelection::class)->products(auth()->user()), cacheOptions: true),
                                             CommercialSelectors::brandPreview(),
@@ -104,13 +199,58 @@ class PurchaseOrderForm
                                         ->afterStateUpdated(fn (Get $get, Set $set) => self::resetVariant($get, $set)),
                                     Text::make(__('Unknown sizes will be received as unallocated pieces. Choose colors and sizes during allocation; stock moves only when posted.'))->visible(fn (Get $get): bool => $get('receiving_mode') === 'unknown'),
                                     Select::make('variant_id')->wrapOptionLabels()->label(__('Variant'))->required(fn (Get $get): bool => $get('receiving_mode') !== 'unknown')->searchable()->live()->columnSpanFull()
-                                        ->visible(fn (Get $get): bool => filled($get('product_id')) && $get('receiving_mode') !== 'unknown')
+                                        ->visible(fn (Get $get): bool => filled($get('product_id')) && $get('receiving_mode') !== 'known')
                                         ->dehydratedWhenHidden()
                                         ->preload()->options(fn (Get $get): array => self::variantOptions($get))
                                         ->searchPrompt(__('Search products by name, SKU, color or size'))
                                         ->getSearchResultsUsing(fn (Get $get, string $search): array => self::variantOptions($get, $search))
                                         ->getOptionLabelUsing(fn (Get $get, $value): ?string => self::selectedVariant($get, $value)?->displayName())
                                         ->afterStateUpdated(fn (Get $get, Set $set) => $set('tax_ids', array_keys(self::taxOptions($get)))),
+                                    Select::make('color_ids')->label(__('Colors'))->multiple()->searchable()->preload()->live()->dehydrated(false)
+                                        ->visible(fn (Get $get): bool => filled($get('product_id')) && $get('receiving_mode') === 'known')
+                                        ->options(fn (Get $get): array => app(PurchaseOrderProductSelection::class)->colorOptions(auth()->user(), $get('product_id')))
+                                        ->afterStateUpdated(function (Get $get, Set $set, ?array $state): void {
+                                            $set('variant_ids', array_keys(self::variantOptionsForColors($get, $state ?? [])));
+                                        }),
+                                    Select::make('variant_ids')->label(fn (): string => app()->getLocale() === 'ar' ? 'المقاسات والمتغيرات' : __('Sizes and variants'))->multiple()->searchable()->preload()->live()->dehydrated(false)
+                                        ->visible(fn (Get $get): bool => filled($get('product_id')) && $get('receiving_mode') === 'known' && filled($get('color_ids')))
+                                        ->options(fn (Get $get): array => self::variantOptionsForColors($get, $get('color_ids') ?? []))
+                                        ->afterStateUpdated(function (Get $get, Set $set, ?array $state): void {
+                                            $selected = array_values(array_unique(array_map('intval', $state ?? [])));
+                                            if ($selected === []) {
+                                                return;
+                                            }
+                                            $items = $get('../../items') ?? [];
+                                            $productId = (int) $get('product_id');
+                                            $target = null;
+                                            foreach ($items as $index => $item) {
+                                                if ((int) ($item['product_id'] ?? 0) === $productId && blank($item['variant_id'] ?? null)) {
+                                                    $target = $index;
+                                                    break;
+                                                }
+                                                if ((int) ($item['product_id'] ?? 0) === $productId) {
+                                                    $target ??= (int) $index;
+                                                }
+                                            }
+                                            if ($target === null) {
+                                                return;
+                                            }
+                                            $template = $items[$target];
+                                            $existing = array_values(array_filter(array_map('intval', array_column($items, 'variant_id'))));
+                                            if (blank($items[$target]['variant_id'] ?? null)) {
+                                                $items[$target]['variant_id'] = $selected[0];
+                                                $set('variant_id', $selected[0]);
+                                                $existing[] = $selected[0];
+                                            }
+                                            foreach (array_values(array_diff($selected, $existing)) as $variantId) {
+                                                $line = $template;
+                                                $line['variant_id'] = $variantId;
+                                                $line['color_name'] = self::variantColorName($variantId);
+                                                $items[] = $line;
+                                            }
+                                            $items[$target]['color_name'] ??= self::variantColorName((int) $items[$target]['variant_id']);
+                                            $set('../../items', $items);
+                                        }),
                                 ]),
                                 TextInput::make('quantity')->prefixIcon('heroicon-o-cube')->label(__('Ordered quantity'))->required()->default('1')
                                     ->type('number')->step('1')->integer()->minValue(1)->inputMode('numeric')
@@ -185,11 +325,70 @@ class PurchaseOrderForm
             fn (): array => app(ReadModelCache::class)->options('catalog', $query));
     }
 
+    private static function variantOptionsForColors(Get $get, array $colorIds): array
+    {
+        $ids = array_keys(app(PurchaseOrderProductSelection::class)->variantOptionsForColors(
+            auth()->user(), $get('product_id'), $colorIds,
+        ));
+
+        return ProductVariant::query()->whereIn('id', $ids)->with(['color', 'size'])->orderBy('color_id')->orderBy('size_id')->orderBy('id')
+            ->get()->mapWithKeys(fn (ProductVariant $variant): array => [$variant->id => collect([$variant->color?->name, $variant->size?->name])->filter()->implode(' — ')])->all();
+    }
+
+    private static function variantOptionsForGroup(Get $get, array $colorIds): array
+    {
+        $productId = $get('product_id');
+        if (blank($productId)) {
+            return [];
+        }
+
+        return ProductVariant::query()->where('product_id', $productId)->where('is_active', true)
+            ->whereNull('unallocated_product_id')->when($colorIds !== [], fn ($query) => $query->whereIn('color_id', $colorIds))
+            ->with(['color', 'size'])->orderBy('color_id')->orderBy('size_id')->orderBy('id')
+            ->get()->mapWithKeys(fn (ProductVariant $variant): array => [$variant->id => collect([$variant->color?->name, $variant->size?->name])->filter()->implode(' - ') ?: __('Variant')])->all();
+    }
+
+    private static function syncGroupVariants(Get $get, Set $set, array $variantIds): void
+    {
+        $ids = array_values(array_unique(array_map('intval', $variantIds)));
+        if ($ids === []) {
+            $set('variants', []);
+
+            return;
+        }
+
+        $existing = collect($get('variants') ?? [])->keyBy(fn (array $line): int => (int) ($line['variant_id'] ?? 0));
+        $variants = ProductVariant::query()->whereIn('id', $ids)->with(['color', 'size'])->get()->keyBy('id');
+
+        $set('variants', collect($ids)->map(function (int $variantId) use ($existing, $variants): array {
+            $variant = $variants->get($variantId);
+            $current = $existing->get($variantId, []);
+
+            return [
+                ...$current,
+                'variant_id' => $variantId,
+                'color_id' => $variant?->color_id,
+                'color_name' => $variant?->color?->name,
+                'size_name' => $variant?->size?->name,
+                'quantity' => $current['quantity'] ?? '1',
+                'unit_price' => $current['unit_price'] ?? '0',
+            ];
+        })->all());
+    }
+
+    private static function variantColorName(int $variantId): ?string
+    {
+        return ProductVariant::query()->whereKey($variantId)->with('color')->first()?->color?->name;
+    }
+
     private static function selectedProduct(Get $get, bool $activeOnly = true): ?Product
     {
         $query = app(PurchaseOrderProductSelection::class)->products(auth()->user(), $activeOnly);
 
-        $ids = array_values(array_unique(array_column($get('../../items') ?? [], 'product_id')));
+        $ids = array_values(array_unique(array_filter(array_column($get('../../items') ?? [], 'product_id'))));
+        if ($ids === [] && filled($get('product_id'))) {
+            $ids = [(int) $get('product_id')];
+        }
         $products = RequestDisplayData::remember('purchase-form-products:'.json_encode([$activeOnly, $ids], JSON_THROW_ON_ERROR),
             fn (): Collection => $query->whereKey($ids)->withExists([
                 'variants as form_manages_sizes' => fn ($query) => $query->whereNotNull('size_id')->orWhereNotNull('unallocated_product_id'),
@@ -208,6 +407,8 @@ class PurchaseOrderForm
     private static function resetVariant(Get $get, Set $set): void
     {
         $set('variant_id', null);
+        $set('color_ids', []);
+        $set('variant_ids', []);
         $set('discount_id', null);
         $set('tax_ids', []);
         $product = self::selectedProduct($get);
