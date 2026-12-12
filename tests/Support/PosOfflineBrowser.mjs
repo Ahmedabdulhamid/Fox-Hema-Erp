@@ -243,8 +243,9 @@ async function removeBrowserProfile(profile) {
     }
 }
 
-function terminalPage(scope, sync, context = `test-${Object.values(scope).join(':')}`, returnSync = false) {
+function terminalPage(scope, sync, context = `test-${Object.values(scope).join(':')}`, returnSync = false, returnSources = []) {
     const scopeJson = JSON.stringify(scope);
+    const returnSourcesJson = JSON.stringify(returnSources);
     const syncUrl = sync ? 'data-pos-sync-url="/sync"' : '';
     const returnSyncUrl = returnSync ? 'data-pos-return-sync-url="/return-sync"' : '';
 
@@ -286,7 +287,15 @@ function terminalPage(scope, sync, context = `test-${Object.values(scope).join('
                             page, last_page: 1,
                         },
                         payment_methods: [{ id: 11, name: 'Cash', type: 'cash' }],
+                        return_authorization: ${returnSources.length > 0
+        ? "{ can_create_returns: true, expires_at: new Date(Date.now() + 3600000).toISOString(), token: 'test-return-token' }"
+        : 'null'},
                     };
+                },
+                async offlineReturnSources(_clientTransactionIds, afterId) {
+                    const sales = ${returnSourcesJson}.filter((sale) => sale.id > afterId);
+                    const page = sales.slice(0, 100);
+                    return { scope, sales: page, next_after_id: sales.length > 100 ? page.at(-1).id : null };
                 },
             };
             globalThis.testWire = wire;
@@ -294,6 +303,139 @@ function terminalPage(scope, sync, context = `test-${Object.values(scope).join('
             globalThis.testReady = true;
         </script>`;
 }
+
+test('offline return selector searches and paginates every cached invoice', { timeout: 90000 }, async () => {
+    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const returnSources = Array.from({ length: 23 }, (_, index) => {
+        const number = index + 1;
+        const invoice = String(number).padStart(3, '0');
+
+        return {
+            id: number,
+            client_transaction_id: `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`,
+            created_at: new Date(Date.UTC(2026, 0, 24 - number)).toISOString(),
+            scope,
+            status: 'completed',
+            quote: { total_amount: '10.0000' },
+            result: {
+                invoice_number: `INV-${invoice}`,
+                return_lines: [{
+                    sales_delivery_item_id: number,
+                    sales_invoice_item_id: number,
+                    variant_id: 9,
+                    quantity: '1.0000',
+                    remaining: number === 23 ? '0.0000' : '1.0000',
+                    refundable_per_unit: '10.0000',
+                    product_name: 'Test shirt',
+                    sku: 'SHIRT-1-M',
+                }],
+            },
+        };
+    });
+    const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    const numericFormat = await readFile(new URL('../../resources/js/numeric-format.js', import.meta.url));
+    const page = terminalPage(scope, false, undefined, false, returnSources);
+    const server = createServer((request, response) => {
+        if (request.url === '/pos-offline.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' });
+            response.end(source);
+            return;
+        }
+        if (request.url === '/numeric-format.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' });
+            response.end(numericFormat);
+            return;
+        }
+        if (request.url?.startsWith('/images/')) {
+            response.writeHead(200, { 'Content-Type': 'image/png' });
+            response.end(pixelImage);
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/outbox') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ outbox_id: envelope.outbox_id, status: outboxStatus(envelope.action) }));
+            });
+            return;
+        }
+        response.writeHead(200, { 'Content-Type': 'text/html' });
+        response.end(page);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-return-selector-'));
+    let browser;
+
+    try {
+        browser = await launchBrowser(profile);
+        await browser.navigate(`http://127.0.0.1:${server.address().port}/terminal`);
+        await browser.wait('globalThis.testReady === true', 'return invoices loaded');
+        assert.equal(await browser.evaluate("document.querySelector('[data-pos-local]').hidden"), true);
+
+        await browser.setOffline(true);
+        await browser.wait('navigator.onLine === false && document.querySelector("[data-pos-local]").hidden === false',
+            'offline return selector shown');
+        await browser.evaluate(`document.querySelector('.fox-pos-return-source-search').focus()`);
+        assert.equal(await browser.evaluate(`document.querySelectorAll('[data-return-source-option]').length`), 20);
+        await browser.evaluate(`Array.from(document.querySelectorAll('.fox-pos-return-source-pagination button'))
+            .find((button) => button.textContent === 'Next page').click()`);
+        assert.equal(await browser.evaluate(`document.querySelectorAll('[data-return-source-option]').length`), 3);
+        assert.equal(await browser.evaluate(`document.querySelector('[data-return-source-option$="000000000023"]').disabled`), true);
+
+        await browser.evaluate(`(() => {
+            const search = document.querySelector('.fox-pos-return-source-search');
+            search.value = 'INV-021';
+            search.dispatchEvent(new Event('input'));
+        })()`);
+        assert.equal(await browser.evaluate(`document.querySelectorAll('[data-return-source-option]').length`), 1);
+        assert.equal(await browser.evaluate(`document.querySelector('[data-return-source-option]').textContent.includes('INV-021')`), true);
+        await browser.evaluate(`document.querySelector('[data-return-source-option]').click()`);
+        assert.equal(await browser.evaluate(`document.querySelector('.fox-pos-return-source-search').value.includes('INV-021')`), true);
+        await browser.evaluate(`(() => {
+            const search = document.querySelector('.fox-pos-return-source-search');
+            search.focus();
+            search.value = 'INV-022';
+            search.dispatchEvent(new Event('input'));
+            search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+            document.activeElement.click();
+        })()`);
+        assert.equal(await browser.evaluate(`document.querySelector('.fox-pos-return-source-search').value.includes('INV-022')`), true);
+        assert.equal(await browser.evaluate(`document.querySelector('[data-local-return-complete]').disabled`), false);
+        await browser.evaluate(`(() => {
+            document.querySelector('.fox-pos-return-reason').value = 'Wrong size';
+            document.querySelector('[data-local-return-complete]').click();
+        })()`);
+        assert.equal(await browser.evaluate(`document.querySelector('[data-pos-return-notification]').getAttribute('role')`), 'alert');
+        assert.equal(await browser.evaluate(`document.querySelector('[data-pos-return-notification]').textContent`),
+            'Select at least one item before saving the return.');
+
+        await browser.evaluate(`(() => {
+            document.querySelector('[data-local-return-items] input[type="checkbox"]').click();
+            document.querySelector('[data-local-return-complete]').click();
+        })()`);
+        await browser.wait(
+            `document.querySelector('[data-pos-return-notification]')?.textContent.includes('Return saved locally')`,
+            'offline return success notification',
+        );
+        assert.equal(await browser.evaluate(`document.querySelector('[data-pos-return-notification]').getAttribute('role')`), 'status');
+        assert.equal(await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos', 10);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const transaction = request.result.transaction('offline_returns_v1', 'readonly');
+                const query = transaction.objectStore('offline_returns_v1').count();
+                query.onsuccess = () => resolve(query.result);
+                query.onerror = () => reject(query.error);
+            };
+        })`), 1);
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await removeBrowserProfile(profile);
+    }
+});
 
 function offlineShellPage(scope, context = `test-${Object.values(scope).join(':')}`) {
     const scopeJson = JSON.stringify(scope);
@@ -1227,9 +1369,9 @@ test('offline identity changes deny stale scopes without deleting the owners pen
         assert.equal(await browser.evaluate(`document.querySelector('[data-local-sales]').textContent.includes('Could not synchronize')`), true);
         assert.equal(await browser.evaluate(`document.querySelector('[data-local-sales] .fox-pos-retry-controls button')?.textContent`), 'Correct details and retry');
         assert.equal(await browser.evaluate(`document.querySelectorAll('[data-local-return-history] [data-return-state="queued"]').length`), 1);
-        const blockedStatus = await browser.evaluate(`document.querySelector('[data-local-status]').textContent`);
-        assert.ok(blockedStatus.includes('need review in Synchronization'), blockedStatus);
-        assert.deepEqual(outboxActions, ['register', 'verify']);
+        const recoveredStatus = await browser.evaluate(`document.querySelector('[data-local-status]').textContent`);
+        assert.ok(recoveredStatus.includes('Offline catalog') || recoveredStatus.includes('Offline access was refreshed safely'), recoveredStatus);
+        assert.deepEqual(outboxActions, ['register', 'verify', 'register']);
         assert.equal(await browser.evaluate(`new Promise((resolve) => {
             const r = indexedDB.open('fox-hema-pos'); r.onsuccess = () => {
                 const q = r.result.transaction('offline_sales_v1', 'readonly').objectStore('offline_sales_v1').getAll();
@@ -1239,18 +1381,19 @@ test('offline identity changes deny stale scopes without deleting the owners pen
         assert.equal(await browser.evaluate(`new Promise((resolve) => {
             const r = indexedDB.open('fox-hema-pos'); r.onsuccess = () => {
                 const q = r.result.transaction('offline_catalog_v1', 'readonly').objectStore('offline_catalog_v1').getAll();
-                q.onsuccess = () => resolve(q.result[0].offline_outbox.recovery_blocked === true);
+                q.onsuccess = () => resolve(q.result[0].offline_outbox.registered === true
+                    && q.result[0].offline_outbox.historical_recovery_required === true);
             };
-        })`), true, 'The stale outbox must stay attached to unresolved evidence');
+        })`), true, 'The replacement outbox must be registered without rewriting unresolved evidence');
         await browser.evaluate(`document.querySelector('[data-local-refresh]').click()`);
-        await waitForOutboxActions(3);
-        assert.ok(await browser.evaluate(`document.querySelector('[data-local-status]').textContent.includes('need review in Synchronization')`));
-        assert.deepEqual(outboxActions, ['register', 'verify', 'verify'], 'Manual recovery verifies the saved outbox without registering a replacement');
-        assert.ok(outboxIds.every((id) => id === outboxIds[0]), 'Recovery must keep the original outbox ID');
+        await waitForOutboxActions(4);
+        assert.ok(await browser.evaluate(`document.querySelector('[data-local-products] .fox-pos-product-card') !== null`));
+        assert.deepEqual(outboxActions, ['register', 'verify', 'register', 'verify'], 'Manual recovery verifies the replacement outbox');
+        assert.notEqual(outboxIds[2], outboxIds[0], 'New sales must use a new outbox ID');
         serverForgotOutbox = false;
         await browser.evaluate(`document.querySelector('[data-local-refresh]').click()`);
         await browser.wait(`document.querySelector('[data-pos-terminal]').dataset.posCatalogReady === 'true'`, 'catalog recovery after outbox verification');
-        assert.deepEqual(outboxActions, ['register', 'verify', 'verify', 'verify']);
+        assert.deepEqual(outboxActions, ['register', 'verify', 'register', 'verify', 'verify']);
         const recovered = await browser.evaluate(`new Promise((resolve, reject) => {
             const request = indexedDB.open('fox-hema-pos');
             request.onerror = () => reject(request.error);

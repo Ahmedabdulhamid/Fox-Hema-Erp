@@ -80,6 +80,9 @@ class PosTerminal extends Page
     #[Locked]
     public string $clientTransactionId = '';
 
+    #[Locked]
+    public ?string $completedClientTransactionId = null;
+
     /** @var array<string, mixed> */
     #[Locked]
     public array $branding = [];
@@ -1453,6 +1456,7 @@ class PosTerminal extends Page
     private function completeCheckout(PosTransaction $transaction): void
     {
         $this->receiptUuid = $transaction->uuid;
+        $this->completedClientTransactionId = $this->clientTransactionId;
         $this->checkoutOutcomeResolved = true;
         $this->resetValidation();
         $this->showCheckout = false;
@@ -1500,12 +1504,23 @@ class PosTerminal extends Page
         $this->triggerImplicitIslandRender('cart-errors');
         $this->receiptUuid = null;
         $this->clientTransactionId = (string) Str::uuid7();
+        $this->completedClientTransactionId = null;
         $this->lastCheckoutPayloadHash = null;
         $this->checkoutOutcomeResolved = true;
         $this->customerId = null;
         $this->customerName = null;
         $this->customerPhone = null;
         $this->customerSearch = '';
+    }
+
+    public function closeCompletedReceipt(): void
+    {
+        if ($this->checkoutOutcomeResolved && $this->completedClientTransactionId !== null
+            && $this->completedClientTransactionId === $this->clientTransactionId) {
+            $this->clientTransactionId = (string) Str::uuid7();
+            $this->lastCheckoutPayloadHash = null;
+            $this->completedClientTransactionId = null;
+        }
     }
 
     public function openReceipt(string $uuid): void

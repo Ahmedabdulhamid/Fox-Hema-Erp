@@ -135,7 +135,7 @@
                     class="fox-pos-drawer fox-pos-receipt-drawer"
                     x-ref="receiptDialog"
                     wire:ignore.self
-                    x-on:close="receiptOpen = false"
+                    x-on:close="receiptOpen = false; if (navigator.onLine) $wire.closeCompletedReceipt()"
                     x-on:click="if ($event.target === $el) $el.close()"
                     aria-labelledby="pos-receipt-panel-heading"
                 >
@@ -377,6 +377,11 @@
             <aside class="fox-pos-cart" aria-labelledby="pos-cart-heading">
                 @island(name: 'cart', always: true)
                 <div class="fox-pos-cart-sale">
+                    @if ($this->cartQuote['items'] !== [])
+                        <button type="button" class="fox-pos-mobile-cart-shortcut" x-data="{ cartVisible: false }" x-init="new IntersectionObserver(([entry]) => cartVisible = entry.isIntersecting, { threshold: 0.1 }).observe($el.closest('.fox-pos-cart'))" x-show="!cartVisible" x-on:click="$el.closest('.fox-pos-cart').scrollIntoView({ behavior: 'smooth', block: 'start' })">
+                            {{ __('pos.cart.title') }} · {{ collect($this->cartQuote['items'])->sum(fn (array $item): int => (int) $item['quantity']) }} · {{ \App\Models\MoneyFormatter::amount($this->cartQuote['total_amount']) }} {{ __('pos.currency') }}
+                        </button>
+                    @endif
                     <div class="fox-pos-section-heading">
                         <h2 id="pos-cart-heading">@svg('heroicon-o-shopping-cart') {{ __('pos.cart.title') }} <span>({{ count($this->cartQuote['items']) }})</span></h2>
                         <button class="fox-pos-clear" type="button" wire:click="clearCart" @disabled($this->cart === [])>

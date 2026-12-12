@@ -30,11 +30,16 @@ self.addEventListener('install', (event) => {
             }
             await cache.put(shellKey, new Response(configuration.shell, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
             if (!await complete(cache)) throw new Error('Incomplete POS shell');
+            await self.skipWaiting();
         } catch (error) {
             await caches.delete(cacheName);
             throw error;
         }
     })());
+});
+
+self.addEventListener('activate', (event) => {
+    event.waitUntil(self.clients.claim());
 });
 
 // Browser lifecycle activation only. Old caches remain available for existing clients; business storage is never touched.
