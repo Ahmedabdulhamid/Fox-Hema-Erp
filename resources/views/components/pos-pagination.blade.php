@@ -18,7 +18,7 @@
             ->filter(fn (int $candidate): bool => $candidate === 1 || $candidate === $lastPage || abs($candidate - $page) <= 1)
             ->values();
     @endphp
-    <div class="fox-pos-pagination-wrap" data-pos-pagination-scroll-trigger>
+    <div class="fox-pos-pagination-wrap" x-on:click="if ($event.target.closest('button:not(:disabled):not(.is-selected)')) $el.closest('[data-pos-pagination-scroll-target]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })">
         <p class="fox-pos-pagination-summary">{{ __('pos.pagination.range', ['from' => $from, 'to' => $to, 'total' => $total]) }}</p>
         <nav class="fox-pos-pagination" aria-label="{{ $ariaLabel }}">
             <button class="fox-pos-pagination-nav" type="button" wire:click="{{ $property ? '$set(\''.$property.'\', '.max(1, $page - 1).')' : $previousAction }}" @disabled($page <= 1) aria-label="{{ __('pos.pagination.previous') }}">
@@ -39,14 +39,3 @@
     </div>
 @endif
 
-@once
-    <script>
-        document.addEventListener('livewire:init', () => {
-            Livewire.hook('morph.updated', ({ el }) => {
-                const trigger = el.querySelector?.('[data-pos-pagination-scroll-trigger]');
-                const target = trigger?.closest('[data-pos-pagination-scroll-target]');
-                if (trigger && target) requestAnimationFrame(() => target.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-            });
-        }, { once: true });
-    </script>
-@endonce

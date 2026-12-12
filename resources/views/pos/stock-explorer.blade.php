@@ -34,7 +34,8 @@
 
         @include('pos.terminal-navigation', ['navigationEnabled' => true, 'activeDestination' => 'stock-explorer'])
 
-        <main class="fox-pos-stock-explorer" aria-labelledby="pos-stock-explorer-heading">
+        <main class="fox-pos-stock-explorer" aria-labelledby="pos-stock-explorer-heading"
+            x-on:click="if ($event.target.closest('.fox-pos-pagination button:not(:disabled):not(.is-selected)')) $el.scrollTo({ top: 0, behavior: 'smooth' })">
             <header class="fox-pos-stock-explorer-header">
                 <div>
                     <p>{{ __('pos.stock_explorer.subtitle') }}</p>
