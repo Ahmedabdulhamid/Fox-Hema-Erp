@@ -637,7 +637,7 @@
             </aside>
 
             @island(name: 'catalog', always: true)
-            <main class="fox-pos-catalog" aria-label="{{ __('pos.catalog.title') }}">
+            <main class="fox-pos-catalog" aria-label="{{ __('pos.catalog.title') }}" data-pos-pagination-scroll-target>
                 <nav class="fox-pos-categories" aria-label="{{ __('pos.catalog.categories') }}">
                     <button class="{{ $this->categoryId === null ? 'is-selected' : '' }}" type="button" wire:click="$set('categoryId', null)">
                         @svg('heroicon-o-squares-2x2')

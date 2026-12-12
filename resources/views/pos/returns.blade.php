@@ -88,7 +88,7 @@
             </section>
 
             <div class="fox-pos-returns-grid">
-                <section class="fox-pos-returns-results" aria-labelledby="pos-returns-results-heading">
+                <section class="fox-pos-returns-results" aria-labelledby="pos-returns-results-heading" data-pos-pagination-scroll-target>
                     <header>
                         <h3 id="pos-returns-results-heading">{{ __('pos.invoice_search.title') }}</h3>
                         <span>{{ __('pos.invoice_search.results_count', ['count' => $this->invoiceSearchResults->total()]) }}</span>

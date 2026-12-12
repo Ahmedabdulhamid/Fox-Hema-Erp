@@ -84,7 +84,7 @@
             @if ($this->results['items'] === [])
                 <div class="fox-pos-stock-explorer-empty">@svg('heroicon-o-magnifying-glass')<strong>{{ __('pos.stock_explorer.no_results') }}</strong><span>{{ __('pos.stock_explorer.no_results_hint') }}</span></div>
             @else
-                <div @class(['fox-pos-stock-explorer-grid' => $this->viewMode === 'grid', 'fox-pos-stock-explorer-list' => $this->viewMode === 'list'])>
+                <div data-pos-pagination-scroll-target @class(['fox-pos-stock-explorer-grid' => $this->viewMode === 'grid', 'fox-pos-stock-explorer-list' => $this->viewMode === 'list'])>
                     @foreach ($this->results['items'] as $product)
                         <article @class(['fox-pos-stock-explorer-card' => $this->viewMode === 'grid', 'fox-pos-stock-explorer-list-row' => $this->viewMode === 'list']) wire:key="stock-product-{{ $product['id'] }}">
                             <img src="{{ $product['image'] ?: asset('images/product-placeholder.svg') }}" alt="{{ $product['name'] }}" loading="lazy">

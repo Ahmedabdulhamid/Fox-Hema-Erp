@@ -56,7 +56,7 @@ class CommercialMedia
                 : (int) $imageColorId === (int) $variant->color_id;
         });
         $sharedKeys = $sameColorImages->groupBy(fn (ProductImage $image): string => $image->disk.'|'.$image->path)
-            ->filter(fn (Collection $assignments): bool => $assignments->contains(fn (ProductImage $image): bool => $image->is_color_shared)
+            ->filter(fn (Collection $assignments): bool => $assignments->contains(fn (ProductImage $image): bool => (bool) $image->is_color_shared)
                 || $assignments->pluck('product_variant_id')->unique()->count() > 1)
             ->keys()->flip();
         $customImages = $sameColorImages->where('product_variant_id', $variant->id)

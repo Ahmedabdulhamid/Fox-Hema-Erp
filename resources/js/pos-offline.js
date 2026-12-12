@@ -1891,8 +1891,10 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             const searchable = `${product.name} ${product.sku ?? ''} ${product.brand ?? ''} ${product.category ?? ''} ${variants.map((variant) => `${variant.label} ${variant.sku ?? ''} ${variant.barcode ?? ''}`).join(' ')}`.toLocaleLowerCase();
             if (!variants.length || (term && !searchable.includes(term))) return [];
 
-            return [{ product, variants }];
-        });
+            const prioritizedVariants = variants.slice().sort((left, right) =>
+                Number(decimalUnits(right.available ?? '0') > 0n) - Number(decimalUnits(left.available ?? '0') > 0n));
+            return [{ product, variants: prioritizedVariants, isAvailable: prioritizedVariants.some((variant) => decimalUnits(variant.available ?? '0') > 0n) }];
+        }).sort((left, right) => Number(right.isAvailable) - Number(left.isAvailable));
         elements.productCount.textContent = labels.productsCount.replace(':count', formatNumeric(visibleProducts.length));
         const lastPage = Math.max(1, Math.ceil(visibleProducts.length / 10));
         productPage = Math.min(productPage, lastPage);
@@ -1915,6 +1917,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 button.addEventListener('click', () => {
                     productPage = page;
                     renderProducts();
+                     requestAnimationFrame(() => elements.products.scrollIntoView({ behavior: 'smooth', block: 'start' }));
                 });
                 return button;
             };

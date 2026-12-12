@@ -457,6 +457,7 @@ class PosTerminalCatalog
                     ])->orderBy('id');
                 },
             ])
+            ->orderByRaw('CASE WHEN EXISTS (SELECT 1 FROM stock_balances AS available_stock WHERE available_stock.variant_id IN (SELECT eligible_variants.id FROM product_variants AS eligible_variants WHERE eligible_variants.product_id = products.id AND eligible_variants.is_active = 1 AND eligible_variants.unallocated_product_id IS NULL) AND available_stock.location_id = ? AND available_stock.quantity_available > 0) THEN 0 ELSE 1 END', [$locationId])
             ->orderBy('products.name')
             ->orderBy('products.id');
         $paginator = $query->paginate($perPage, [
@@ -481,7 +482,7 @@ class PosTerminalCatalog
                     : null,
                 'category' => $product->category?->name,
                 'image' => app(CommercialMedia::class)->productUrl($product, 480),
-                'variants' => $product->variants->map(function (ProductVariant $variant) use ($product, &$variantModelsById, $includeVariantModels): array {
+                'variants' => $product->variants->sortBy(fn (ProductVariant $variant): int => (float) ($variant->stockBalances->first()?->quantity_available ?? 0) > 0 ? 0 : 1)->values()->map(function (ProductVariant $variant) use ($product, &$variantModelsById, $includeVariantModels): array {
                     $variant->setRelation('product', $product);
                     if ($includeVariantModels) {
                         $variantModelsById[(int) $variant->id] = $variant;
