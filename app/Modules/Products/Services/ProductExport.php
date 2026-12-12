@@ -8,7 +8,6 @@ use App\Modules\Products\Filament\Resources\Products\ProductResource;
 use App\Modules\Products\Jobs\RunProductExport;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductExport as ExportRecord;
-use App\Modules\Products\Models\ProductImage;
 use App\Support\SharedPrivateStorage;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -17,10 +16,10 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
 use ZipArchive;
@@ -153,7 +152,7 @@ class ProductExport
         $referenceRows = max([1, ...array_map('count', $references)]);
         $canViewCost = app(ProductsAccess::class)->referenceCost($actor);
         $query = (clone $query)->whereIn('products.id', ProductResource::getEloquentQuery()->select('products.id'))
-            ->setEagerLoads([])->with(['brand', 'category', 'taxes', 'discounts', 'images', 'variants.color', 'variants.size']);
+            ->setEagerLoads([])->with(['brand', 'category', 'taxes', 'discounts', 'variants.color', 'variants.size']);
         if (! $canViewCost) {
             $query->with(['variants' => fn (HasMany $variants): HasMany => $variants->select([
                 'id', 'product_id', 'color_id', 'size_id', 'sale_price', 'is_active', 'unallocated_product_id',
@@ -183,7 +182,7 @@ class ProductExport
             $opened = true;
             $data = $files = $names = [];
             $part = 1;
-            $imageBytes = $textBytes = $missing = 0;
+            $textBytes = 0;
             foreach ($query->reorder('products.id')->lazyById(25, 'products.id', 'id') as $product) {
                 if (Gate::forUser($actor)->denies('view', $product)) {
                     continue;
@@ -192,31 +191,6 @@ class ProductExport
                     throw new RuntimeException('Cannot write export manifest.');
                 }
                 $productData = $this->productRows($product, $references, $canViewCost, $locale);
-                $productFiles = [];
-                $productMissing = 0;
-                foreach ($product->images as $image) {
-                    $file = $this->imageFile($image, $directory);
-                    if ($file === null) {
-                        $productMissing++;
-
-                        continue;
-                    }
-                    $variant = $image->product_variant_id === null ? null : $product->variants->firstWhere('id', $image->product_variant_id);
-                    if ($image->product_variant_id !== null && $variant === null) {
-                        $this->incompatible($product, $locale);
-                    }
-                    $productData['Images'][] = [
-                        'product_name' => $product->name,
-                        'color' => $this->reference($variant?->color, 'colors', $references, $product, $locale),
-                        'size' => $this->reference($variant?->size, 'sizes', $references, $product, $locale),
-                        'upload_name' => $file['name'],
-                        'is_primary' => $this->value('boolean', (string) (int) $image->is_primary, $product, $locale),
-                        'sort_order' => (string) $image->sort_order, 'alt_text' => (string) $image->alt_text,
-                        'image_scope' => $this->value('scope', $variant === null ? 'product' : 'variant', $product, $locale),
-                    ];
-                    $productFiles[] = $file;
-                }
-                $productBytes = array_sum(array_column($productFiles, 'bytes'));
                 foreach ($productData as $rows) {
                     foreach ($rows as $row) {
                         foreach ($row as $value) {
@@ -229,37 +203,24 @@ class ProductExport
                 $productTextBytes = strlen(json_encode($productData, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
                 $normalizedName = app(ProductImportProductIdentifiers::class)->normalizeName($product->name);
                 if ($data !== [] && (isset($names[$normalizedName]) || $this->exceedsLimits($data, $productData, $referenceRows)
-                    || $imageBytes + $productBytes > config('product-import.image_total_bytes') || $textBytes + $productTextBytes > self::MAX_BATCH_BYTES)) {
-                    $this->addWorkbook($actor, $zip, $directory, $part++, $data, $files, $missing, $canViewCost, $locale, $references);
-                    $data = $files = $names = [];
-                    $imageBytes = $textBytes = $missing = 0;
+                    || $textBytes + $productTextBytes > self::MAX_BATCH_BYTES)) {
+                    $this->addWorkbook($actor, $zip, $directory, $part++, $data, $canViewCost, $locale, $references);
+                    $data = $names = [];
+                    $textBytes = 0;
                 }
-                if ($this->exceedsLimits([], $productData, $referenceRows) || $productBytes > config('product-import.image_total_bytes')
+                if ($this->exceedsLimits([], $productData, $referenceRows)
                     || count($productData['Variants'] ?? []) > config('product-import.variants_per_product')
-                    || count($productFiles) > config('product-import.images_per_product')) {
+                ) {
                     $this->incompatible($product, $locale);
-                }
-                foreach ($productFiles as $index => $file) {
-                    $name = $file['name'];
-                    while (isset($files[mb_strtolower($name)])) {
-                        $name = $file['id'].'-'.$name;
-                    }
-                    if (mb_strlen($name) > 255) {
-                        $this->incompatible($product, $locale);
-                    }
-                    $productData['Images'][$index]['upload_name'] = $name;
-                    $files[mb_strtolower($name)] = [...$file, 'name' => $name];
                 }
                 foreach ($productData as $sheet => $rows) {
                     $data[$sheet] = [...($data[$sheet] ?? []), ...$rows];
                 }
                 $names[$normalizedName] = true;
-                $imageBytes += $productBytes;
                 $textBytes += $productTextBytes;
-                $missing += $productMissing;
             }
             if ($data !== [] || $part === 1) {
-                $this->addWorkbook($actor, $zip, $directory, $part, $data, $files, $missing, $canViewCost, $locale, $references);
+                $this->addWorkbook($actor, $zip, $directory, $part, $data, $canViewCost, $locale, $references);
             }
             if (! $zip->close()) {
                 throw new RuntimeException('Cannot finish export archive.');
@@ -346,52 +307,6 @@ class ProductExport
         throw ValidationException::withMessages(['export' => __('product_export.incompatible', ['name' => $product->name], $locale)]);
     }
 
-    /** @return array{id: int, path: string, name: string, bytes: int}|null */
-    private function imageFile(ProductImage $image, string $directory): ?array
-    {
-        if ($image->disk !== 'public' || ! preg_match('~\Aproducts/(?!.*(?:\.\.|[\\\\\x00-\x1F])).+\.(?:png|jpe?g|webp)\z~iD', $image->path)) {
-            throw ValidationException::withMessages(['export' => __('product_export.invalid_image')]);
-        }
-        $disk = Storage::disk('public');
-        if (! $disk->exists($image->path)) {
-            return null;
-        }
-        if (config('filesystems.disks.public.driver') === 'local') {
-            $root = realpath($disk->path('products'));
-            $sourcePath = realpath($disk->path($image->path));
-            if ($root === false || $sourcePath === false || ! str_starts_with($sourcePath, $root.DIRECTORY_SEPARATOR)) {
-                throw ValidationException::withMessages(['export' => __('product_export.invalid_image')]);
-            }
-        }
-        $source = $disk->readStream($image->path);
-        if ($source === null || $source === false) {
-            return null;
-        }
-        $path = $directory.'/image-'.$image->id;
-        $target = fopen($path, 'wb');
-        if ($target === false) {
-            fclose($source);
-            throw new RuntimeException('Cannot stage export image.');
-        }
-        try {
-            $bytes = stream_copy_to_stream($source, $target, (int) config('product-import.image_bytes') + 1);
-        } finally {
-            fclose($source);
-            fclose($target);
-        }
-        if ($bytes === false || $bytes > config('product-import.image_bytes')) {
-            throw ValidationException::withMessages(['export' => __('product_export.invalid_image')]);
-        }
-        $info = @getimagesize($path);
-        if ($info === false || ! in_array($info['mime'], ['image/jpeg', 'image/png', 'image/webp'], true)
-            || $info[0] > config('product-import.image_dimension') || $info[1] > config('product-import.image_dimension')
-            || config('product-import.image_pixels') < $info[0] * $info[1]) {
-            throw ValidationException::withMessages(['export' => __('product_export.invalid_image')]);
-        }
-
-        return ['id' => $image->id, 'path' => $path, 'name' => basename($image->path), 'bytes' => $bytes];
-    }
-
     private function exceedsLimits(array $data, array $next, int $referenceRows): bool
     {
         foreach (['Products' => 'products', 'Variants' => 'variants', 'Images' => 'images'] as $sheet => $limit) {
@@ -405,7 +320,7 @@ class ProductExport
         return $rows > self::MAX_BATCH_ROWS || $rows + $referenceRows + 20 > config('product-import.rows');
     }
 
-    private function addWorkbook(User $actor, ZipArchive $zip, string $directory, int $part, array $data, array $files, int $missing, bool $canViewCost, string $locale, array $references): void
+    private function addWorkbook(User $actor, ZipArchive $zip, string $directory, int $part, array $data, bool $canViewCost, string $locale, array $references): void
     {
         $folder = sprintf('part-%04d', $part);
         $path = $directory.'/'.$folder.'.xlsx';
@@ -416,18 +331,10 @@ class ProductExport
         if (! $canViewCost) {
             $instructions[] = __('product_export.costs_omitted', [], $locale);
         }
-        if ($missing > 0) {
-            $instructions[] = __('product_export.missing_images', ['count' => $missing], $locale);
-        }
         app(ProductImportEmployeeTemplate::class)->writeExport($actor, $path, $data, $locale, $instructions, $references);
         app(ProductImportWorkbook::class)->inspect($path);
         if (! $zip->addFile($path, $folder.'/products.xlsx')) {
             throw new RuntimeException('Cannot add export workbook.');
-        }
-        foreach ($files as $file) {
-            if (! $zip->addFile($file['path'], $folder.'/images/'.$file['name'])) {
-                throw new RuntimeException('Cannot add export image.');
-            }
         }
     }
 }

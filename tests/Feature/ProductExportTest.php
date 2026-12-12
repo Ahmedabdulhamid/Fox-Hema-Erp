@@ -164,13 +164,9 @@ class ProductExportTest extends TestCase
         $this->assertSame('75.4321', $sheets['Variants'][1][4]);
         $this->assertSame('', $sheets['Variants'][2][3]);
         $this->assertSame('250.5000', $sheets['Products'][2][6]);
-        $this->assertNotSame($sheets['Images'][1][3], $sheets['Images'][2][3]);
-        $uploads = [];
-        foreach (array_slice($sheets['Images'], 1) as $row) {
-            $this->assertSame($bytes, $files['part-0001/images/'.$row[3]]);
-            $uploads[] = new UploadedFile($this->directory.'/part-0001/images/'.$row[3], $row[3], test: true);
-        }
-        $import = app(ProductImportManager::class)->submit($this->actor, new UploadedFile($workbook, 'products.xlsx', test: true), $uploads);
+        $this->assertCount(1, $sheets['Images']);
+        $this->assertCount(1, $files);
+        $import = app(ProductImportManager::class)->submit($this->actor, new UploadedFile($workbook, 'products.xlsx', test: true));
         app(ProductImportProcessor::class)->run($import->id);
         $this->assertSame('ready', $import->fresh()->status, json_encode($import->fresh()->errors));
         foreach ($import->entries as $entry) {
@@ -189,12 +185,10 @@ class ProductExportTest extends TestCase
         $this->assertSame('75.4321', $copy->variants()->sole()->cost_price);
         $this->assertSame([$tax->id], $copy->taxes()->pluck('taxes.id')->all());
         $this->assertSame([$discount->id], $copy->discounts()->pluck('discounts.id')->all());
-        $this->assertSame(1, $copy->images()->whereNull('product_variant_id')->count());
-        $this->assertSame(1, $copy->images()->where('product_variant_id', $copy->variants()->sole()->id)->count());
-        $this->assertSame([3, 3], $copy->images()->pluck('sort_order')->all());
+        $this->assertCount(0, $copy->images);
     }
 
-    public function test_missing_images_are_omitted_and_reported_without_broken_references(): void
+    public function test_images_are_excluded_without_validating_or_reporting_image_files(): void
     {
         $product = Product::factory()->create();
         ProductImage::factory()->create(['product_id' => $product->id]);
@@ -202,7 +196,7 @@ class ProductExportTest extends TestCase
         $sheets = $this->sheets($this->directory.'/part-0001/products.xlsx');
         $this->assertCount(1, $files);
         $this->assertCount(1, $sheets['Images']);
-        $this->assertContains([__('product_export.missing_images', ['count' => 1], 'en')], $sheets['Instructions']);
+        $this->assertCount(2, $sheets['Instructions']);
     }
 
     public function test_archived_products_and_inactive_variants_round_trip_through_employee_excel(): void
