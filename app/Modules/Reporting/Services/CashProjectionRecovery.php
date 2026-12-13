@@ -48,8 +48,8 @@ class CashProjectionRecovery extends SalesProjectionRecovery
             'credits' => $returns->join('sales_credit_notes as c', 'c.sales_return_id', '=', 'r.id')->selectRaw('c.id,s.location_id AS scope_id,DATE(c.posted_at) AS report_date'),
             'openings' => DB::table('pos_sessions')->selectRaw('id,location_id AS scope_id,DATE(opened_at) AS report_date'),
             'closings' => DB::table('pos_sessions')->selectRaw('id,location_id AS scope_id,DATE(closed_at) AS report_date'),
-            'refunds' => DB::table('payment_refunds as r')->join('pos_sessions as s', 's.id', '=', 'r.pos_session_id')->selectRaw('r.id,s.location_id AS scope_id,DATE(r.posted_at) AS report_date'),
-            'refund_recoveries' => DB::table('payment_refunds as r')->join('pos_sessions as s', 's.id', '=', 'r.pos_session_id')->join('treasury_operations as o', 'o.id', '=', 'r.recovery_operation_id')->selectRaw('r.id,s.location_id AS scope_id,DATE(o.posted_at) AS report_date'),
+            'refunds' => DB::table('payment_refunds as r')->join('pos_sessions as s', 's.id', '=', DB::raw('COALESCE(r.execution_pos_session_id,r.pos_session_id)'))->selectRaw('r.id,s.location_id AS scope_id,DATE(r.posted_at) AS report_date'),
+            'refund_recoveries' => DB::table('payment_refunds as r')->join('pos_sessions as s', 's.id', '=', DB::raw('COALESCE(r.execution_pos_session_id,r.pos_session_id)'))->join('treasury_operations as o', 'o.id', '=', 'r.recovery_operation_id')->selectRaw('r.id,s.location_id AS scope_id,DATE(o.posted_at) AS report_date'),
             'partitions' => $partitions,
         ];
     }

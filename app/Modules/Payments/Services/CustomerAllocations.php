@@ -7,6 +7,7 @@ use App\Modules\Payments\Models\CustomerInvoiceAccount;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentAllocation;
 use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Services\PosAccess;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Services\SalesAccess;
@@ -17,9 +18,9 @@ use Illuminate\Support\Facades\Validator;
 
 class CustomerAllocations
 {
-    public function allocate(User $actor, Payment $payment, SalesInvoice $invoice, mixed $amount, string $key, ?PosContext $posContext = null): PaymentAllocation
+    public function allocate(User $actor, Payment $payment, SalesInvoice $invoice, mixed $amount, string $key, ?PosContext $posContext = null, ?PosReturnContext $returnContext = null): PaymentAllocation
     {
-        return DB::transaction(function () use ($actor, $payment, $invoice, $amount, $key, $posContext): PaymentAllocation {
+        return DB::transaction(function () use ($actor, $payment, $invoice, $amount, $key, $posContext, $returnContext): PaymentAllocation {
             $access = app(CustomerAccess::class);
             $access->lock();
             $access->key($key);
@@ -29,8 +30,14 @@ class CustomerAllocations
                 app(PosAccess::class)->payment($actor, $payment);
                 app(PosAccess::class)->invoice($actor, $posContext, $invoice);
             }
-            $access->operation($actor, PaymentsPermissions::ALLOCATE, (int) $payment->location_id, $posContext);
-            app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
+            if ($returnContext === null) {
+                $access->operation($actor, PaymentsPermissions::ALLOCATE, (int) $payment->location_id, $posContext);
+                app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
+            } else {
+                abort_unless(CustomerRefunds::isProcessingPosReturn($returnContext, $actor, $payment), 403);
+                $credit = $returnContext->validateRefundPayment($actor, $payment);
+                abort_unless((int) $credit->sales_invoice_id === (int) $invoice->id, 403);
+            }
             $amount = app(PaymentMoney::class)->normalize($amount, 'EGP');
             $hash = app(PaymentFingerprint::class)->make('payments', 'allocate', ['payment_id' => $payment->id, 'invoice_id' => $invoice->id, 'amount' => $amount, 'actor_id' => $actor->id]);
             $existing = PaymentAllocation::where('operation_key', $key)->lockForUpdate()->first();
@@ -50,8 +57,8 @@ class CustomerAllocations
             }
             app(CustomerTreasury::class)->receipt($payment);
             $financials = app(CustomerFinancials::class);
-            if (BigDecimal::of($amount)->isGreaterThan($financials->available($payment, $actor, true, $posContext))
-                || BigDecimal::of($amount)->isGreaterThan($financials->invoice($actor, $invoice, true, $posContext)['outstanding'])) {
+            if (BigDecimal::of($amount)->isGreaterThan($financials->available($payment, $actor, true, $posContext, $returnContext))
+                || BigDecimal::of($amount)->isGreaterThan($financials->invoice($actor, $invoice, true, $posContext, $returnContext, $payment)['outstanding'])) {
                 $access->invalid('amount', 'Allocation exceeds the available receipt or invoice outstanding amount.');
             }
 
@@ -59,16 +66,22 @@ class CustomerAllocations
         }, 3);
     }
 
-    public function release(User $actor, PaymentAllocation $allocation, string $key, string $reason): PaymentAllocation
+    public function release(User $actor, PaymentAllocation $allocation, string $key, string $reason, ?PosReturnContext $returnContext = null): PaymentAllocation
     {
-        return DB::transaction(function () use ($actor, $allocation, $key, $reason): PaymentAllocation {
+        return DB::transaction(function () use ($actor, $allocation, $key, $reason, $returnContext): PaymentAllocation {
             $access = app(CustomerAccess::class);
             $access->lock();
             $access->key($key);
             $allocation = PaymentAllocation::whereKey($allocation->id)->lockForUpdate()->firstOrFail();
             $payment = Payment::whereKey($allocation->payment_id)->lockForUpdate()->firstOrFail();
-            $access->operation($actor, PaymentsPermissions::ALLOCATIONS_RELEASE, (int) $payment->location_id);
-            app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $allocation->invoice->location_id);
+            if ($returnContext === null) {
+                $access->operation($actor, PaymentsPermissions::ALLOCATIONS_RELEASE, (int) $payment->location_id);
+                app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $allocation->invoice->location_id);
+            } else {
+                abort_unless(CustomerRefunds::isProcessingPosReturn($returnContext, $actor, $payment), 403);
+                $credit = $returnContext->validateRefundPayment($actor, $payment);
+                abort_unless((int) $allocation->sales_invoice_id === (int) $credit->sales_invoice_id, 403);
+            }
             Validator::make(['reason' => $reason], ['reason' => ['required', 'string', 'max:16000']], [], __('payments.validation_attributes'))->validate();
             $hash = app(PaymentFingerprint::class)->make('payments', 'release', ['allocation_id' => $allocation->id, 'reason' => $reason, 'actor_id' => $actor->id]);
             if ($allocation->released_at !== null) {

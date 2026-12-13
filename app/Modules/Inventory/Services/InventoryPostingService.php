@@ -4,6 +4,7 @@ namespace App\Modules\Inventory\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
+use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Inventory\Data\StockPostingCommand;
 use App\Modules\Inventory\Data\SystemPostingContext;
@@ -17,6 +18,7 @@ use App\Modules\InventoryCosting\Services\SalesReturnValuationService;
 use App\Modules\InventoryCosting\Services\StockIssueValuationService;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
 use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Purchasing\Models\PurchaseReceiptItem;
 use App\Modules\Purchasing\Services\PurchaseReceiptService;
@@ -38,9 +40,9 @@ use InvalidArgumentException;
 
 class InventoryPostingService
 {
-    public function post(StockPostingCommand $command, User|SystemPostingContext $actor, ?PosContext $posContext = null): StockMovement
+    public function post(StockPostingCommand $command, User|SystemPostingContext $actor, ?PosContext $posContext = null, ?PosReturnContext $returnContext = null): StockMovement
     {
-        return $this->postMany([$command], $actor, $posContext)[0];
+        return $this->postMany([$command], $actor, $posContext, $returnContext)[0];
     }
 
     /**
@@ -52,7 +54,7 @@ class InventoryPostingService
      * @param  list<StockPostingCommand>  $commands
      * @return list<StockMovement> Results in input order.
      */
-    public function postMany(array $commands, User|SystemPostingContext $actor, ?PosContext $posContext = null): array
+    public function postMany(array $commands, User|SystemPostingContext $actor, ?PosContext $posContext = null, ?PosReturnContext $returnContext = null): array
     {
         if ($commands === [] || count($commands) > 200 || ! array_is_list($commands)) {
             throw new InvalidArgumentException('Supply between one and 200 posting commands as a list.');
@@ -74,11 +76,22 @@ class InventoryPostingService
         // Roll back before replaying a global key won concurrently at another balance.
         for ($attempt = 1; $attempt <= 3; $attempt++) {
             try {
-                return $connection->transaction(function () use ($prepared, $actor, $commands, $posContext): array {
+                return $connection->transaction(function () use ($prepared, $actor, $commands, $posContext, $returnContext): array {
                     ModuleRegistryLock::acquire();
                     $results = [];
                     foreach ($prepared as $index => $payload) {
-                        app(InventoryAccess::class)->authorizePosting($actor, $payload['location_id'], $posContext, $posContext === null ? null : $commands[$index]);
+                        if ($returnContext !== null) {
+                            $command = $commands[$index];
+                            if (! $actor instanceof User || $posContext !== null || ! $command->reference instanceof SalesReturnCostAllocation
+                                || ! app(SalesReturnValuationService::class)->authorizesCommand($command, $actor)) {
+                                $this->invalid('valuation', 'POS return context requires an authorized return valuation command.');
+                            }
+                            $returnContext->validateReturn($actor, $command->reference->salesReturn);
+                            abort_unless(app(ModuleAccess::class)->isActive('inventory')
+                                && app(ModuleAccess::class)->isPermissionMappedToModule('inventory', InventoryPermissions::POST), 403);
+                        } else {
+                            app(InventoryAccess::class)->authorizePosting($actor, $payload['location_id'], $posContext, $posContext === null ? null : $commands[$index]);
+                        }
                         if (! ProductVariant::whereKey($payload['variant_id'])->exists()) {
                             $this->invalid('variant', 'The product variant no longer exists.');
                         }

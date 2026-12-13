@@ -21,6 +21,19 @@ class PosInvoiceSearch
      */
     public function search(User $actor, array $filters, int $page = 1): LengthAwarePaginator
     {
+        return $this->searchInvoices($actor, $filters, $page);
+    }
+
+    public function searchForPosReturns(User $actor, array $filters, int $page = 1): LengthAwarePaginator
+    {
+        $locationId = (int) getPermissionsTeamId();
+        app(PosAccess::class)->authorize($actor, PosPermissions::RETURNS, $locationId);
+
+        return $this->searchInvoices($actor, $filters, $page, $locationId);
+    }
+
+    private function searchInvoices(User $actor, array $filters, int $page, ?int $posLocationId = null): LengthAwarePaginator
+    {
         Validator::make($filters + ['page' => $page], [
             'search' => ['nullable', 'string', 'max:120'],
             'from' => ['nullable', 'date_format:Y-m-d'],
@@ -30,9 +43,13 @@ class PosInvoiceSearch
             'page' => ['required', 'integer', 'min:1', 'max:1000000'],
         ])->validate();
         $access = app(SalesAccess::class);
-        $access->authorize($actor, SalesPermissions::INVOICES_VIEW);
+        if ($posLocationId === null) {
+            $access->authorize($actor, SalesPermissions::INVOICES_VIEW);
+        }
 
-        $query = $access->scopeInvoices(SalesInvoice::query(), $actor)
+        $query = ($posLocationId === null
+            ? $access->scopeInvoices(SalesInvoice::query(), $actor)
+            : $this->posReturnInvoices($actor, $posLocationId))
             ->where('sales_invoices.status', 'posted')
             ->with([
                 'location:id,name',
@@ -54,7 +71,11 @@ class PosInvoiceSearch
 
         if (filled($filters['location_id'] ?? null)) {
             $locationId = (int) $filters['location_id'];
-            $access->authorize($actor, SalesPermissions::INVOICES_VIEW, $locationId);
+            if ($posLocationId === null) {
+                $access->authorize($actor, SalesPermissions::INVOICES_VIEW, $locationId);
+            } else {
+                abort_unless($locationId === $posLocationId, 403);
+            }
             $query->where('sales_invoices.location_id', $locationId);
         }
         if (filled($filters['search'] ?? null)) {
@@ -166,5 +187,29 @@ class PosInvoiceSearch
         }
 
         return $record;
+    }
+
+    public function findForPosReturns(User $actor, int $invoiceId): array
+    {
+        $locationId = (int) getPermissionsTeamId();
+        app(PosAccess::class)->authorize($actor, PosPermissions::RETURNS, $locationId);
+        $invoice = $this->posReturnInvoices($actor, $locationId)->whereKey($invoiceId)->firstOrFail();
+        $result = $this->searchForPosReturns($actor, ['search' => $invoice->invoice_number, 'location_id' => $locationId]);
+        $record = collect($result->items())->firstWhere('id', $invoiceId);
+        if ($record === null) {
+            throw (new ModelNotFoundException)->setModel(SalesInvoice::class, [$invoiceId]);
+        }
+
+        return $record;
+    }
+
+    public function posReturnInvoices(User $actor, int $locationId): Builder
+    {
+        app(PosAccess::class)->authorize($actor, PosPermissions::RETURNS, $locationId);
+
+        return SalesInvoice::query()->where('sales_invoices.location_id', $locationId)
+            ->where('sales_invoices.status', 'posted')->whereNull('sales_invoices.cancelled_at')
+            ->whereHas('posTransaction', fn (Builder $query) => $query->where('transaction_type', 'sale')
+                ->where('sync_status', 'completed')->where('location_id', $locationId));
     }
 }

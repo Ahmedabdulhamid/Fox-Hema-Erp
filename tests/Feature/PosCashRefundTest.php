@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\ModuleRegistry;
 use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
@@ -81,6 +82,7 @@ class PosCashRefundTest extends TestCase
         }
         $this->app['migrator']->path(base_path('tests/Fixtures/Migrations'));
         $this->artisan('migrate', ['--force' => true, '--no-interaction' => true])->assertExitCode(0);
+        $this->app->forgetInstance(DocumentNumberService::class);
         app(ModuleRegistry::class)->register();
         Module::whereIn('code', ['pos', 'payments', 'sales', 'treasury', 'inventory', 'inventory_costing', 'products', 'purchasing', 'taxes', 'discounts'])
             ->update(['is_active' => true]);

@@ -8,12 +8,14 @@ use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\Inventory\Data\StockPostingCommand;
 use App\Modules\Inventory\Enums\StockMovementType;
 use App\Modules\Inventory\Services\InventoryAccess;
+use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Inventory\Services\InventoryPostingService;
 use App\Modules\InventoryCosting\Models\FifoLayer;
 use App\Modules\InventoryCosting\Models\InventoryCostEntry;
 use App\Modules\InventoryCosting\Models\InventoryCostState;
 use App\Modules\InventoryCosting\Models\InventoryStandardCost;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Models\SalesReturnCostAllocation;
 use App\Modules\Sales\Services\SalesAccess;
@@ -39,15 +41,21 @@ class SalesReturnValuationService
             && ($this->authorizedCommands[spl_object_id($command)] ?? null) === $command;
     }
 
-    public function post(SalesReturn $return, User $actor, CarbonInterface $postedAt): void
+    public function post(SalesReturn $return, User $actor, CarbonInterface $postedAt, ?PosReturnContext $posContext = null): void
     {
         if (DB::transactionLevel() === 0 || $return->status !== 'approved' || $this->authorizedCommands !== []
             || $return->costAllocations()->exists()) {
             throw new \LogicException('Return valuation requires the unchanged approved document transaction.');
         }
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_POST, (int) $return->location_id);
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_VIEW, (int) $return->location_id);
-        app(InventoryAccess::class)->authorizePosting($actor, (int) $return->location_id);
+        if ($posContext === null) {
+            app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_POST, (int) $return->location_id);
+            app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_VIEW, (int) $return->location_id);
+            app(InventoryAccess::class)->authorizePosting($actor, (int) $return->location_id);
+        } else {
+            $posContext->validateReturn($actor, $return);
+            abort_unless(app(ModuleAccess::class)->isActive('inventory')
+                && app(ModuleAccess::class)->isPermissionMappedToModule('inventory', InventoryPermissions::POST), 403);
+        }
         abort_unless(app(ModuleAccess::class)->isActive('inventory_costing'), 403);
         app(SalesReturnApprovalService::class)->verifyApproved($return);
         $items = $return->items()->with(['variant.product', 'salesDeliveryItem.stockMovement.inventoryCostEntry.fifoLayerConsumptions.fifoLayer'])->orderBy('id')->get();
@@ -133,7 +141,7 @@ class SalesReturnValuationService
                     $this->actorId = (int) $actor->id;
                     $this->authorizedCommands[spl_object_id($command)] = $command;
                     try {
-                        $movement = app(InventoryPostingService::class)->post($command, $actor);
+                        $movement = app(InventoryPostingService::class)->post($command, $actor, returnContext: $posContext);
                     } finally {
                         $this->actorId = null;
                         $this->authorizedCommands = [];

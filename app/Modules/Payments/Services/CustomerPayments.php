@@ -114,7 +114,7 @@ class CustomerPayments
                 $access->invalid('customer_id', 'The customer is inactive.');
             }
             if ($data['treasury_account_id'] !== null) {
-                app(CustomerTreasury::class)->account($actor, $data['treasury_account_id'], $location, $data['payment_method_id'], $data['external_reference']);
+                app(CustomerTreasury::class)->account($actor, $data['treasury_account_id'], $location, $data['payment_method_id'], $data['external_reference'], posContext: $posContext);
             } elseif ($posContext !== null) {
                 app(PaymentMethods::class)->resolve($data['payment_method_id'], $data['external_reference']);
             }

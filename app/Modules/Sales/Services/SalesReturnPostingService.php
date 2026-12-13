@@ -11,6 +11,7 @@ use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryPostingService;
 use App\Modules\InventoryCosting\Services\SalesReturnValuationService;
 use App\Modules\InventoryCosting\Services\StockIssueValuationService;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\Reporting\Services\ProfitabilityInvalidation;
 use App\Modules\Sales\Models\SalesInvoiceDeliveryMatch;
 use App\Modules\Sales\Models\SalesReturn;
@@ -26,11 +27,13 @@ class SalesReturnPostingService
         private readonly SalesReturnQuantityService $quantities, private readonly SalesReturnValuationService $valuation,
         private readonly SalesReturnInvoiceReconciliation $invoices) {}
 
-    public function post(User $actor, SalesReturn $return, string $revision): SalesReturn
+    public function post(User $actor, SalesReturn $return, string $revision, ?PosReturnContext $posContext = null): SalesReturn
     {
-        return DB::transaction(function () use ($actor, $return, $revision): SalesReturn {
-            [$order, $return] = $this->returns->lock($actor, $return, SalesPermissions::RETURNS_POST);
-            app(InventoryAccess::class)->authorizePosting($actor, (int) $return->location_id);
+        return DB::transaction(function () use ($actor, $return, $revision, $posContext): SalesReturn {
+            [$order, $return] = $this->returns->lock($actor, $return, SalesPermissions::RETURNS_POST, $posContext);
+            if ($posContext === null) {
+                app(InventoryAccess::class)->authorizePosting($actor, (int) $return->location_id);
+            }
             abort_unless(app(ModuleAccess::class)->isActive('inventory_costing'), 403);
             $this->returns->validateSources($order, $return);
             if ($return->status === 'posted') {
@@ -52,7 +55,7 @@ class SalesReturnPostingService
             $this->quantities->quantities($items->pluck('sales_delivery_item_id')->unique()->all());
             $postedAt = now();
             $this->invoices->post($order, $return);
-            $this->valuation->post($return, $actor, $postedAt);
+            $this->valuation->post($return, $actor, $postedAt, $posContext);
             $consumed = DB::table('sales_return_quantity_claims')->where('sales_return_id', $return->id)->where('status', 'active')
                 ->update(['status' => 'consumed', 'updated_at' => $postedAt]);
             if ($consumed !== $items->count()) {

@@ -33,6 +33,7 @@ class RoleTemplateCatalog
                 'permissions' => [
                     PosPermissions::VIEW,
                     PosPermissions::CHECKOUT,
+                    PosPermissions::RETURNS,
                     PosPermissions::SHIFTS_OPEN,
                     PosPermissions::SHIFTS_CLOSE,
                 ],
@@ -43,7 +44,6 @@ class RoleTemplateCatalog
                     PosPermissions::SHIFTS_APPROVE,
                     PosPermissions::DEVICES_MANAGE,
                     PosPermissions::CASH_MOVEMENTS,
-                    PosPermissions::RETURNS,
                 ],
                 'location_types' => ['branch'],
             ],

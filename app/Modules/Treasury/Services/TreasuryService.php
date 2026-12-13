@@ -5,6 +5,7 @@ namespace App\Modules\Treasury\Services;
 use App\Modules\AccessManagement\Models\Module;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\AuditLogger;
+use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Payments\Data\PostedPaymentReference;
 use App\Modules\Payments\Models\Payment;
@@ -17,6 +18,7 @@ use App\Modules\Payments\Services\PaymentMoney;
 use App\Modules\Payments\Services\PaymentsAccess;
 use App\Modules\Payments\Services\PaymentsPermissions;
 use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Models\PosCashMovement;
 use App\Modules\POS\Models\PosSession;
 use App\Modules\POS\Services\PosAccess;
@@ -70,6 +72,21 @@ class TreasuryService
             ])]])->validate();
 
             return $this->draft($actor, $data, $operationKey);
+        }, 3);
+    }
+
+    public function disbursePosRefund(User $actor, PaymentRefund $refund, PosReturnContext $context): TreasuryOperation
+    {
+        return DB::transaction(function () use ($actor, $refund, $context): TreasuryOperation {
+            $this->lockRegistry();
+            $refund = PaymentRefund::whereKey($refund->id)->lockForUpdate()->firstOrFail();
+            $data = ['type' => 'cash_withdrawal', 'account_id' => (int) $refund->treasury_account_id,
+                'amount' => $refund->amount, 'currency' => 'EGP', 'effective_date' => $refund->refund_date->format('Y-m-d'),
+                'source_type' => 'external_other', 'source_reference' => 'customer-refund:'.$refund->uuid,
+                'reason' => 'Customer refund '.$refund->refund_number.': '.$refund->reason];
+            $operation = $this->draft($actor, $data, $refund->idempotency_key, returnContext: $context, refund: $refund);
+
+            return $this->post($actor, $operation, returnContext: $context, refund: $refund);
         }, 3);
     }
 
@@ -135,9 +152,9 @@ class TreasuryService
     }
 
     /** @param array{account_id?: int|string, destination_account_id?: int|string} $shiftSelections */
-    public function post(User $actor, TreasuryOperation $operation, array $shiftSelections = [], ?PosContext $posContext = null): TreasuryOperation
+    public function post(User $actor, TreasuryOperation $operation, array $shiftSelections = [], ?PosContext $posContext = null, ?PosReturnContext $returnContext = null, ?PaymentRefund $refund = null): TreasuryOperation
     {
-        return DB::transaction(function () use ($actor, $operation, $shiftSelections, $posContext): TreasuryOperation {
+        return DB::transaction(function () use ($actor, $operation, $shiftSelections, $posContext, $returnContext, $refund): TreasuryOperation {
             $this->lockRegistry();
             $operation = TreasuryOperation::whereKey($operation->id)->lockForUpdate()->firstOrFail();
             if ($posContext !== null) {
@@ -165,7 +182,8 @@ class TreasuryService
             }
             $accounts = $this->accounts($payload);
             $managedPosCashMovement = $this->isManagedPosCashMovement($actor, $payload, $operation->idempotency_key, $accounts);
-            if (! $managedPosCashMovement) {
+            $managedPosRefund = $this->isManagedPosRefund($actor, $payload, $operation->idempotency_key, $accounts, $returnContext, $refund);
+            if (! $managedPosCashMovement && ! $managedPosRefund) {
                 $this->authorizeAccounts($actor, TreasuryPermissions::POST, $accounts, $posContext);
             }
             if ($operation->destination_account_id !== null) {
@@ -408,7 +426,7 @@ class TreasuryService
     }
 
     /** @param array<string, mixed> $data */
-    private function draft(User $actor, array $data, string $key, ?PosContext $posContext = null): TreasuryOperation
+    private function draft(User $actor, array $data, string $key, ?PosContext $posContext = null, ?PosReturnContext $returnContext = null, ?PaymentRefund $refund = null): TreasuryOperation
     {
         $this->validateKey($key);
         $data = array_replace(['destination_account_id' => null, 'currency' => 'EGP', 'source_type' => null,
@@ -448,7 +466,8 @@ class TreasuryService
                 && $data['payment_id'] !== null && $data['vendor_payment_id'] === null
                 && $data['destination_account_id'] === null && $data['reversal_of_id'] === null, 403);
         }
-        if (! $this->isManagedPosCashMovement($actor, $data, $key, $accounts)) {
+        if (! $this->isManagedPosCashMovement($actor, $data, $key, $accounts)
+            && ! $this->isManagedPosRefund($actor, $data, $key, $accounts, $returnContext, $refund)) {
             $this->authorizeAccounts($actor, TreasuryPermissions::CREATE, $accounts, $posContext);
         }
         if ($data['type'] === 'transfer') {
@@ -529,6 +548,37 @@ class TreasuryService
             && ($data['destination_account_id'] ?? null) === null
             && $accounts->count() === 1
             && (int) $accounts->first()->id === (int) $session->cash_treasury_account_id;
+    }
+
+    private function isManagedPosRefund(User $actor, array $data, string $key, Collection $accounts, ?PosReturnContext $context, ?PaymentRefund $refund): bool
+    {
+        if ($context === null || $refund === null) {
+            return false;
+        }
+        $refund = PaymentRefund::whereKey($refund->id)->lockForUpdate()->firstOrFail();
+        $payment = Payment::whereKey($refund->payment_id)->lockForUpdate()->firstOrFail();
+        abort_unless(CustomerRefunds::isPostingPosRefund((int) $refund->id)
+            && CustomerRefunds::isProcessingPosReturn($context, $actor, $payment), 403);
+        $posRefund = $context->validateRefund($actor, $payment, $refund->creditNote, $refund->amount, $key);
+        abort_unless(app(ModuleAccess::class)->isActive('treasury')
+            && app(ModuleAccess::class)->isPermissionMappedToModule('treasury', TreasuryPermissions::CREATE)
+            && app(ModuleAccess::class)->isPermissionMappedToModule('treasury', TreasuryPermissions::POST)
+            && $refund->status === 'draft' && (int) $refund->created_by === (int) $actor->id
+            && $refund->idempotency_key === $key && $payment->paymentMethod->type === 'cash'
+            && (int) $refund->pos_transaction_id === $posRefund->transactionId
+            && (int) $refund->pos_session_id === $posRefund->sourceSessionId
+            && (int) ($refund->execution_pos_session_id ?? $refund->pos_session_id) === $posRefund->sessionId
+            && (int) $refund->payment_method_id === (int) $payment->payment_method_id
+            && $posRefund->treasuryAccountId !== null && (int) $refund->treasury_account_id === $posRefund->treasuryAccountId
+            && $data['type'] === 'cash_withdrawal' && $data['currency'] === 'EGP' && $data['amount'] === $refund->amount
+            && $data['effective_date'] === $refund->refund_date->format('Y-m-d')
+            && $data['reason'] === 'Customer refund '.$refund->refund_number.': '.$refund->reason
+            && (int) $data['account_id'] === $posRefund->treasuryAccountId && ($data['destination_account_id'] ?? null) === null
+            && ($data['payment_id'] ?? null) === null && ($data['vendor_payment_id'] ?? null) === null
+            && ($data['reversal_of_id'] ?? null) === null && ($data['opening_account_id'] ?? null) === null && $data['source_type'] === 'external_other'
+            && $data['source_reference'] === 'customer-refund:'.$refund->uuid && $accounts->count() === 1, 403);
+
+        return true;
     }
 
     /** @param array<string, mixed> $data */
@@ -753,7 +803,7 @@ class TreasuryService
                 }
 
                 $refund = PaymentRefund::query()
-                    ->where('pos_session_id', $session->id)
+                    ->whereRaw('COALESCE(execution_pos_session_id, pos_session_id) = ?', [$session->id])
                     ->where('treasury_account_id', $session->cash_treasury_account_id)
                     ->where('idempotency_key', $operation->idempotency_key)
                     ->where('amount', $operation->amount)

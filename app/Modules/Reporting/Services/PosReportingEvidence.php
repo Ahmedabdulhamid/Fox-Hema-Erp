@@ -33,7 +33,7 @@ class PosReportingEvidence
         $parts[] = $this->part(clone $returns, 'r.posted_at', $date, ['return_count' => '1']);
         $credits = $returns->join('sales_credit_notes as c', 'c.sales_return_id', '=', 'r.id')->where('c.status', 'posted')->whereNull('c.cancelled_at')->whereColumn('c.location_id', 's.location_id');
         $parts[] = $this->part($credits, 'c.posted_at', $date, ['credit_count' => '1', 'credit_total' => 'c.total_amount']);
-        $refunds = DB::table('payment_refunds as r')->join('pos_sessions as s', 's.id', '=', 'r.pos_session_id')
+        $refunds = DB::table('payment_refunds as r')->join('pos_sessions as s', 's.id', '=', DB::raw('COALESCE(r.execution_pos_session_id,r.pos_session_id)'))
             ->join('treasury_operations as o', 'o.id', '=', 'r.treasury_operation_id')->where('r.status', 'posted')->where('o.status', 'posted')->where('s.location_id', $location)
             ->whereColumn('o.account_id', 'r.treasury_account_id')->whereColumn('o.amount', 'r.amount');
         $parts[] = $this->part(clone $refunds, 'r.posted_at', $date, ['refund_count' => '1', 'refund_total' => 'r.amount']);

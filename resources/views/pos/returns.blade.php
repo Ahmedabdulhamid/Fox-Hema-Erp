@@ -177,7 +177,7 @@
                                     @svg('heroicon-o-printer') {{ __('pos.invoice_search.reprint') }}
                                 </a>
                             @endif
-                            @if ($invoice['can_return'] && app(\App\Modules\POS\Services\PosAccess::class)->can($this->actor(), \App\Modules\POS\Services\PosPermissions::RETURNS, $invoice['location_id']) && app(\App\Modules\Sales\Services\SalesAccess::class)->allows($this->actor(), \App\Modules\Sales\Services\SalesPermissions::RETURNS_CREATE, $invoice['location_id']))
+                            @if ($invoice['can_return'] && \App\Modules\POS\Filament\Pages\PosReturns::canAccess())
                                 <button
                                     class="fox-pos-button fox-pos-button--primary"
                                     type="button"

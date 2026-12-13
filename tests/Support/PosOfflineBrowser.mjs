@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer as createHttpServer } from 'node:http';
 import { readFile, rm, mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,19 @@ import { deflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 
 const outboxStatus = (action) => ({ seal: 'sealed', freeze: 'frozen', verify: 'verified' }[action] ?? 'registered');
+const numericFormatSource = await readFile(new URL('../../resources/js/numeric-format.js', import.meta.url));
+
+function createServer(handler) {
+    return createHttpServer((request, response) => {
+        if (request.url === '/numeric-format.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+            response.end(numericFormatSource);
+            return;
+        }
+
+        handler(request, response);
+    });
+}
 
 function pngChunk(type, data) {
     const body = Buffer.concat([Buffer.from(type), data]);
@@ -45,6 +58,7 @@ async function posUiAssets() {
         assets.set(`/build/${file}`, await readFile(new URL(`../../public/build/${file}`, import.meta.url)));
     }
     assets.set('/pos-offline.js', await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url)));
+    assets.set('/numeric-format.js', numericFormatSource);
 
     return { assets };
 }

@@ -511,7 +511,7 @@ class PosShiftService
             ->join('payment_methods as methods', 'methods.id', '=', 'refunds.payment_method_id')
             ->leftJoin('treasury_accounts as accounts', 'accounts.id', '=', 'refunds.treasury_account_id')
             ->leftJoin('treasury_operations as operations', 'operations.id', '=', 'refunds.treasury_operation_id')
-            ->where('refunds.pos_session_id', $sessionId)
+            ->whereRaw('COALESCE(refunds.execution_pos_session_id, refunds.pos_session_id) = ?', [$sessionId])
             ->where('refunds.status', 'posted')
             ->where(fn ($query) => $query
                 ->where(fn ($accounted) => $accounted
@@ -570,7 +570,7 @@ class PosShiftService
                 $join->on('refund_operations.id', '=', 'payment_refunds.treasury_operation_id')
                     ->where('refund_operations.status', 'posted');
             })
-            ->where('payment_refunds.pos_session_id', $sessionId)
+            ->whereRaw('COALESCE(payment_refunds.execution_pos_session_id, payment_refunds.pos_session_id) = ?', [$sessionId])
             ->where('payment_refunds.status', 'posted')
             ->whereNull('payment_refunds.recovered_at')
             ->where(fn ($query) => $query

@@ -8,6 +8,7 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\AuditLogger;
 use App\Modules\AccessManagement\Services\DocumentNumberService;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Reporting\Services\ProfitabilityInvalidation;
@@ -30,13 +31,19 @@ class SalesCreditNoteService
     public function __construct(private readonly SalesAccess $access, private readonly SalesCreditCalculator $calculator,
         private readonly PurchaseOrderCalculator $decimals) {}
 
-    public function create(User $actor, array $data, string $submissionId): SalesCreditNote
+    public function create(User $actor, array $data, string $submissionId, ?PosReturnContext $posContext = null): SalesCreditNote
     {
         Validator::make(['submission_id' => $submissionId], ['submission_id' => 'required|uuid'])->validate();
         $input = $this->input($data);
 
-        return DB::transaction(function () use ($actor, $input, $submissionId): SalesCreditNote {
-            $return = $this->lockSources($actor, $input['sales_return_id'], $input['sales_invoice_id'], SalesPermissions::CREDITS_CREATE);
+        return DB::transaction(function () use ($actor, $input, $submissionId, $posContext): SalesCreditNote {
+            $return = $this->lockSources($actor, $input['sales_return_id'], $input['sales_invoice_id'], SalesPermissions::CREDITS_CREATE, $posContext);
+            if ($posContext !== null) {
+                $posContext->validateCredit($actor, $return, $input['sales_invoice_id'], $submissionId, $input['items']);
+                if ($input['credit_date'] !== $return->return_date->toDateString() || $input['reason'] !== $return->reason) {
+                    $this->invalid('inconsistent');
+                }
+            }
             $hash = hash('sha256', json_encode($input, JSON_THROW_ON_ERROR));
             $existing = SalesCreditNote::where('uuid', strtolower($submissionId))->lockForUpdate()->first();
             if ($existing !== null) {
@@ -85,10 +92,18 @@ class SalesCreditNoteService
         }, DB::transactionLevel() === 0 ? 3 : 1);
     }
 
-    public function post(User $actor, SalesCreditNote $note, string $revision): SalesCreditNote
+    public function post(User $actor, SalesCreditNote $note, string $revision, ?PosReturnContext $posContext = null): SalesCreditNote
     {
-        return DB::transaction(function () use ($actor, $note, $revision): SalesCreditNote {
-            [$return, $note] = $this->lock($actor, $note, SalesPermissions::CREDITS_POST);
+        return DB::transaction(function () use ($actor, $note, $revision, $posContext): SalesCreditNote {
+            [$return, $note] = $this->lock($actor, $note, SalesPermissions::CREDITS_POST, $posContext);
+            if ($posContext !== null) {
+                $posContext->validateCredit($actor, $return, (int) $note->sales_invoice_id, $note->uuid,
+                    $note->items()->get()->map(fn ($item): array => ['sales_return_posted_allocation_id' => $item->sales_return_posted_allocation_id, 'quantity' => $item->quantity])->all());
+                if ((int) $note->created_by !== (int) $actor->id || $note->credit_date->toDateString() !== $return->return_date->toDateString()
+                    || $note->reason !== $return->reason) {
+                    $this->invalid('inconsistent');
+                }
+            }
             if ($note->status === 'posted') {
                 $this->verifyPosted($note);
                 if (! in_array($revision, [$note->posting_revision, $this->revision($note)], true)) {
@@ -223,14 +238,18 @@ class SalesCreditNoteService
         })->all();
     }
 
-    private function lockSources(User $actor, int $returnId, int $invoiceId, string $permission): SalesReturn
+    private function lockSources(User $actor, int $returnId, int $invoiceId, string $permission, ?PosReturnContext $posContext = null): SalesReturn
     {
         ModuleRegistryLock::acquire();
         $order = SalesOrder::whereKey(SalesReturn::whereKey($returnId)->value('sales_order_id'))->lockForUpdate()->firstOrFail();
         app(SalesDocumentLocks::class)->acquire($order);
         $return = $order->returns()->whereKey($returnId)->firstOrFail();
-        $this->access->authorize($actor, SalesPermissions::CREDITS_VIEW, (int) $order->location_id);
-        $this->access->authorize($actor, $permission, (int) $order->location_id);
+        if ($posContext === null) {
+            $this->access->authorize($actor, SalesPermissions::CREDITS_VIEW, (int) $order->location_id);
+            $this->access->authorize($actor, $permission, (int) $order->location_id);
+        } else {
+            $posContext->validateReturn($actor, $return);
+        }
         $invoice = $order->invoices()->whereKey($invoiceId)->firstOrFail();
         if ((int) $return->location_id !== (int) $order->location_id || (int) $invoice->location_id !== (int) $order->location_id) {
             $this->invalid('inconsistent');
@@ -249,11 +268,11 @@ class SalesCreditNoteService
         return $return;
     }
 
-    private function lock(User $actor, SalesCreditNote $note, string $permission): array
+    private function lock(User $actor, SalesCreditNote $note, string $permission, ?PosReturnContext $posContext = null): array
     {
         ModuleRegistryLock::acquire();
         $stored = SalesCreditNote::findOrFail($note->id);
-        $return = $this->lockSources($actor, (int) $stored->sales_return_id, (int) $stored->sales_invoice_id, $permission);
+        $return = $this->lockSources($actor, (int) $stored->sales_return_id, (int) $stored->sales_invoice_id, $permission, $posContext);
         $stored = SalesCreditNote::whereKey($note->id)->lockForUpdate()->firstOrFail();
         if ((int) $stored->location_id !== (int) $return->location_id) {
             $this->invalid('inconsistent');

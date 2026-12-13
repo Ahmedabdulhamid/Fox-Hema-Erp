@@ -270,12 +270,12 @@ class PosTerminal extends Page
                 $this->authorizeCheckout();
                 Validator::make($data, ['source' => ['required', 'regex:/^[1-9][0-9]*:[1-9][0-9]*$/']])->validate();
                 [$creditId, $paymentId] = array_map('intval', explode(':', $data['source']));
-                $payment = Payment::where('pos_session_id', $this->currentSession->id)->where('location_id', $this->branchId())->findOrFail($paymentId);
+                $payment = Payment::whereNotNull('pos_session_id')->where('location_id', $this->branchId())->findOrFail($paymentId);
                 $credit = SalesCreditNote::where('location_id', $this->branchId())->findOrFail($creditId);
                 $refund = CustomerPaymentMutation::run(fn () => app(CustomerRefunds::class)->refundCreditNote($this->actor(), $credit, [
                     'payment_id' => $payment->id, 'amount' => $data['amount'], 'refund_date' => today()->toDateString(),
                     'external_reference' => null, 'reason' => $data['reason'],
-                ], $data['operation_key']));
+                ], $data['operation_key'], (int) $this->currentSession->id));
                 $this->refreshPendingRefunds();
                 Notification::make()->title(__('payments.refund_posted'))->body($refund->refund_number)->success()->send();
             });
@@ -331,7 +331,7 @@ class PosTerminal extends Page
 
         $this->authorizeCheckout();
         app(PosAccess::class)->authorize($this->actor(), PosPermissions::RETURNS, $this->branchId());
-        $payments = Payment::where('pos_session_id', $this->currentSession->id)->where('created_by', $this->actor()->id)
+        $payments = Payment::whereNotNull('pos_session_id')
             ->where('location_id', $this->branchId())->where('status', 'posted')->whereHas('paymentMethod', fn ($query) => $query->where('type', 'cash'))
             ->with(['allocations:id,payment_id,sales_invoice_id'])->get();
         $creditsByInvoice = SalesCreditNote::whereIn('sales_invoice_id', $payments->flatMap->allocations->pluck('sales_invoice_id')->unique())

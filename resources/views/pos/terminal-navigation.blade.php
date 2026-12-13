@@ -5,8 +5,7 @@
     <a href="{{ $salesUrl }}" data-pos-nav="sales" @if ($activeDestination === 'sales') aria-current="page" @endif>@svg('heroicon-o-shopping-cart')<span>{{ __('pos.workspace.sales') }}</span></a>
     @if ($returnsOffline ?? false)
         <button type="button" data-pos-nav="returns" aria-haspopup="dialog" aria-controls="pos-returns-drawer" aria-expanded="false" wire:ignore>@svg('heroicon-o-arrow-uturn-left')<span>{{ __('pos.workspace.returns') }}</span></button>
-    @elseif (app(\App\Modules\POS\Services\PosAccess::class)->can(auth()->user(), \App\Modules\POS\Services\PosPermissions::RETURNS)
-        && app(\App\Modules\Sales\Services\SalesAccess::class)->allows(auth()->user(), \App\Modules\Sales\Services\SalesPermissions::INVOICES_VIEW))
+    @elseif (\App\Modules\POS\Filament\Pages\PosReturns::canAccess())
         <a href="{{ $returnsUrl }}" data-pos-nav="returns" @if ($activeDestination === 'returns') aria-current="page" @endif>@svg('heroicon-o-arrow-uturn-left')<span>{{ __('pos.workspace.returns') }}</span></a>
     @endif
     @if (app(\App\Modules\POS\Services\PosAccess::class)->can(auth()->user(), \App\Modules\POS\Services\PosPermissions::STOCK_EXPLORER_VIEW))

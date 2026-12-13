@@ -23,6 +23,7 @@ use App\Modules\AccessManagement\Services\RoleAccessManager;
 use App\Modules\AccessManagement\Services\RoleTemplateCatalog;
 use App\Modules\AccessManagement\Services\SessionManager;
 use App\Modules\POS\Filament\Pages\PosTerminal;
+use App\Modules\POS\Services\PosPermissions;
 use App\Modules\Reporting\Filament\Pages\InventoryReports;
 use Filament\Facades\Filament;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -39,6 +40,21 @@ use Tests\TestCase;
 class AccessManagementTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_cashier_template_defaults_to_branch_scoped_pos_permissions_only(): void
+    {
+        $template = RoleTemplateCatalog::definitions()['cashier'];
+
+        $this->assertSame(['branch'], $template['location_types']);
+        $this->assertEqualsCanonicalizing([
+            PosPermissions::VIEW,
+            PosPermissions::CHECKOUT,
+            PosPermissions::RETURNS,
+            PosPermissions::SHIFTS_OPEN,
+            PosPermissions::SHIFTS_CLOSE,
+        ], $template['permissions']);
+        $this->assertNotContains(PosPermissions::RETURNS, $template['optional']);
+    }
 
     protected function setUp(): void
     {

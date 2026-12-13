@@ -11,6 +11,7 @@ use App\Modules\AccessManagement\Services\DocumentSelectors;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Payments\Models\PaymentRefund;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Sales\Models\SalesDeliveryItem;
@@ -30,16 +31,19 @@ class SalesReturnService
     public function __construct(private readonly SalesAccess $access, private readonly SalesReturnQuantityService $quantities,
         private readonly SalesReturnAllocationService $allocations, private readonly PurchaseOrderCalculator $calculator) {}
 
-    public function create(User $actor, array $data, string $submissionId): SalesReturn
+    public function create(User $actor, array $data, string $submissionId, ?PosReturnContext $posContext = null): SalesReturn
     {
         Validator::make(['submission_id' => $submissionId], ['submission_id' => 'required|uuid'])->validate();
 
-        return DB::transaction(function () use ($actor, $data, $submissionId): SalesReturn {
+        return DB::transaction(function () use ($actor, $data, $submissionId, $posContext): SalesReturn {
             ModuleRegistryLock::acquire();
+            $posContext?->validate($actor, $submissionId, $data);
             $data = DocumentSelectors::normalizeInput($data);
             Validator::make($data, ['sales_order_id' => 'required|integer|min:1'])->validate();
             $order = SalesOrder::whereKey($data['sales_order_id'])->lockForUpdate()->firstOrFail();
-            $this->authorize($actor, SalesPermissions::RETURNS_CREATE, (int) $order->location_id);
+            if ($posContext === null) {
+                $this->authorize($actor, SalesPermissions::RETURNS_CREATE, (int) $order->location_id);
+            }
             [$header, $input] = $this->input($order, $data);
             foreach ($input as $line) {
                 if (isset($line['id'])) {
@@ -113,7 +117,7 @@ class SalesReturnService
     }
 
     /** Same order-first lock convention as invoice and delivery posting; no stock locks in Phase 5A. */
-    public function lock(User $actor, SalesReturn $return, string $permission): array
+    public function lock(User $actor, SalesReturn $return, string $permission, ?PosReturnContext $posContext = null): array
     {
         ModuleRegistryLock::acquire();
         $orderId = SalesReturn::whereKey($return->id)->value('sales_order_id');
@@ -123,7 +127,11 @@ class SalesReturnService
         $order = SalesOrder::whereKey($orderId)->lockForUpdate()->firstOrFail();
         app(SalesDocumentLocks::class)->acquire($order);
         $return = $order->returns()->whereKey($return->id)->lockForUpdate()->firstOrFail();
-        $this->authorize($actor, $permission, (int) $return->location_id);
+        if ($posContext !== null && in_array($permission, [SalesPermissions::RETURNS_APPROVE, SalesPermissions::RETURNS_POST], true)) {
+            $posContext->validateReturn($actor, $return);
+        } else {
+            $this->authorize($actor, $permission, (int) $return->location_id);
+        }
         if ((int) $return->location_id !== (int) $order->location_id || $return->submission_payload_hash === null) {
             $this->invalid('source_invalid');
         }

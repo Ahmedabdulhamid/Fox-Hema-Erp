@@ -10,6 +10,7 @@ use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentAllocation;
 use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\POS\Data\PosContext;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Services\PosAccess;
 use App\Modules\Sales\Models\SalesCreditNote;
 use App\Modules\Sales\Models\SalesInvoice;
@@ -21,7 +22,7 @@ use Illuminate\Support\Facades\DB;
 
 class CustomerFinancials
 {
-    public function available(Payment $payment, ?User $actor = null, bool $locking = false, ?PosContext $posContext = null): string
+    public function available(Payment $payment, ?User $actor = null, bool $locking = false, ?PosContext $posContext = null, ?PosReturnContext $returnContext = null): string
     {
         $payment = Payment::query()->when($locking, fn ($query) => $query->lockForUpdate())->findOrFail($payment->getKey());
         $actor ??= auth()->user();
@@ -29,7 +30,12 @@ class CustomerFinancials
         if ($posContext !== null) {
             app(PosAccess::class)->payment($actor, $payment);
         }
-        app(CustomerAccess::class)->operation($actor, PaymentsPermissions::VIEW, (int) $payment->location_id, $posContext);
+        if ($returnContext === null) {
+            app(CustomerAccess::class)->operation($actor, PaymentsPermissions::VIEW, (int) $payment->location_id, $posContext);
+        } else {
+            abort_unless(CustomerRefunds::isProcessingPosReturn($returnContext, $actor, $payment), 403);
+            $returnContext->validateRefundPayment($actor, $payment);
+        }
         if ($payment->status !== 'posted') {
             return '0.0000';
         }
@@ -39,14 +45,20 @@ class CustomerFinancials
         return (string) BigDecimal::of($payment->amount)->minus($allocated)->minus($refunded)->toScale(4);
     }
 
-    public function invoice(User $actor, SalesInvoice $invoice, bool $locking = false, ?PosContext $posContext = null): array
+    public function invoice(User $actor, SalesInvoice $invoice, bool $locking = false, ?PosContext $posContext = null, ?PosReturnContext $returnContext = null, ?Payment $returnPayment = null): array
     {
         $invoice = SalesInvoice::query()->when($locking, fn ($query) => $query->lockForUpdate())->findOrFail($invoice->getKey());
         if ($posContext !== null) {
             app(PosAccess::class)->invoice($actor, $posContext, $invoice);
         }
-        app(CustomerAccess::class)->operation($actor, PaymentsPermissions::VIEW, (int) $invoice->location_id, $posContext);
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
+        if ($returnContext === null) {
+            app(CustomerAccess::class)->operation($actor, PaymentsPermissions::VIEW, (int) $invoice->location_id, $posContext);
+            app(SalesAccess::class)->authorize($actor, SalesPermissions::INVOICES_VIEW, (int) $invoice->location_id, $posContext);
+        } else {
+            abort_unless($returnPayment !== null && CustomerRefunds::isProcessingPosReturn($returnContext, $actor, $returnPayment), 403);
+            $credit = $returnContext->validateRefundPayment($actor, $returnPayment);
+            abort_unless((int) $credit->sales_invoice_id === (int) $invoice->id, 403);
+        }
         $credits = $this->sum($invoice->creditNotes()->getQuery()->where('status', 'posted')->whereNull('cancelled_at'), 'total_amount', $locking);
         $paid = $this->sum(PaymentAllocation::where('sales_invoice_id', $invoice->id)->whereNull('released_at')->whereHas('payment', fn ($q) => $q->where('status', 'posted')), 'amount', $locking);
 

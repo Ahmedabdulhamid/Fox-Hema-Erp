@@ -40,6 +40,9 @@ class CashReportingInvalidation
             foreach (array_filter([$model->treasury_operation_id, $model->recovery_operation_id, $model->getOriginal('treasury_operation_id'), $model->getOriginal('recovery_operation_id')]) as $operation) {
                 $this->operation((int) $operation);
             }
+            foreach (array_unique(array_filter([$model->execution_pos_session_id, $model->getOriginal('execution_pos_session_id')])) as $session) {
+                $this->session((int) $session);
+            }
         }
         if ($table === 'payments') {
             foreach (DB::table('treasury_operations')->where('payment_id', $id)->pluck('id') as $operation) {
@@ -118,8 +121,8 @@ class CashReportingInvalidation
             (clone $transactions)->join('sales_credit_notes as c', 'c.sales_return_id', '=', 't.sales_return_id')->selectRaw('DATE(c.posted_at) AS day'),
             (clone $transactions)->join('sales_returns as r', 'r.sales_order_id', '=', 't.sales_order_id')->selectRaw('DATE(r.posted_at) AS day'),
             (clone $transactions)->join('sales_returns as r', 'r.sales_order_id', '=', 't.sales_order_id')->join('sales_credit_notes as c', 'c.sales_return_id', '=', 'r.id')->selectRaw('DATE(c.posted_at) AS day'),
-            DB::table('payment_refunds')->where('pos_session_id', $id)->selectRaw('DATE(posted_at) AS day'),
-            DB::table('payment_refunds as r')->join('treasury_operations as o', 'o.id', '=', 'r.recovery_operation_id')->where('r.pos_session_id', $id)->selectRaw('DATE(o.posted_at) AS day'),
+            DB::table('payment_refunds')->whereRaw('COALESCE(execution_pos_session_id, pos_session_id) = ?', [$id])->selectRaw('DATE(posted_at) AS day'),
+            DB::table('payment_refunds as r')->join('treasury_operations as o', 'o.id', '=', 'r.recovery_operation_id')->whereRaw('COALESCE(r.execution_pos_session_id, r.pos_session_id) = ?', [$id])->selectRaw('DATE(o.posted_at) AS day'),
         ];
         $query = array_shift($queries);
         foreach ($queries as $part) {

@@ -18,8 +18,10 @@ use App\Modules\Inventory\Services\StockReplenishmentWorkflow;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\Payments\Services\CustomerAccounts;
 use App\Modules\Payments\Services\PaymentsPermissions;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Filament\Pages\PosReturns;
 use App\Modules\POS\Filament\Pages\PosTerminal;
 use App\Modules\POS\Filament\Resources\PosSessions\Pages\ListPosSessions;
@@ -62,6 +64,7 @@ use App\Modules\Sales\Services\SalesReturnApprovalService;
 use App\Modules\Sales\Services\SalesReturnPostingService;
 use App\Modules\Sales\Services\SalesReturnService;
 use App\Modules\Treasury\Models\TreasuryAccount;
+use App\Modules\Treasury\Models\TreasuryEntry;
 use App\Modules\Treasury\Services\TreasuryPermissions;
 use App\Modules\Treasury\Services\TreasuryService;
 use Closure;
@@ -1187,6 +1190,57 @@ class PosCheckoutTest extends TestCase
         $this->assertNull($returnTransaction->sales_invoice_id);
     }
 
+    public function test_another_cashier_refunds_a_closed_shift_sale_from_the_current_drawer(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $invoice = $sale->salesInvoice;
+        $payment = Payment::where('pos_transaction_id', $sale->id)->firstOrFail();
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id][0];
+        $originalPayment = $payment->toArray();
+        $shifts = app(PosShiftService::class);
+        $closed = $shifts->close($this->actor, (int) $this->shift->id, ['counted_cash' => '100', 'tender_counts' => [$this->method->id => '100']], (string) Str::uuid7());
+        $closingSnapshot = $closed->only(['expected_cash', 'counted_cash', 'cash_difference']);
+
+        $cashier = User::factory()->create(['is_active' => true, 'must_change_password' => false]);
+        $cashier->locations()->attach($this->branch);
+        $cashier->givePermissionTo([...PosPermissions::all(), ...PaymentsPermissions::all(), ...TreasuryPermissions::all(), ...SalesPermissions::all(), ...InventoryPermissions::all()]);
+        $drawer = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'created_by' => $cashier->id]);
+        $treasury = app(TreasuryService::class);
+        $opening = $treasury->createDraft($cashier, ['type' => 'opening_balance', 'account_id' => $drawer->id, 'amount' => '100', 'effective_date' => today()->toDateString(), 'reason' => 'Test drawer opening'], (string) Str::uuid7());
+        $treasury->post($cashier, $opening);
+        $devices = app(PosDeviceManagement::class);
+        $device = $devices->register($cashier, ['name' => 'New return device', 'location_id' => $this->branch->id]);
+        $devices->configurePaymentMethod($cashier, $device, (int) $this->method->id, (int) $drawer->id);
+        $shift = $shifts->open($cashier, (int) $device->id, (int) $drawer->id, '100', (string) Str::uuid7());
+        $this->actingAs($cashier);
+        request()->setMethod('POST');
+        $key = (string) Str::uuid7();
+        $data = ['sales_invoice_id' => $invoice->id, 'payment_id' => $payment->id, 'reason' => 'Returned today', 'items' => [[
+            'sales_delivery_item_id' => $source['sales_delivery_item_id'], 'sales_invoice_item_id' => $source['sales_invoice_item_id'], 'quantity' => '1', 'disposition' => 'restock',
+        ]]];
+        $service = app(PosSalesReturnService::class);
+        $result = $service->complete($cashier, (int) $shift->id, $key, $data);
+        $this->assertSame($result, $service->complete($cashier, (int) $shift->id, $key, $data));
+        $this->assertSame('posted', $result['result']['refund_status']);
+        $this->assertDatabaseHas('payment_refunds', ['payment_id' => $payment->id, 'pos_session_id' => $this->shift->id, 'execution_pos_session_id' => $shift->id, 'created_by' => $cashier->id, 'treasury_account_id' => $drawer->id]);
+        $this->assertSame('0.0000', $treasury->balance($cashier, $drawer));
+        $this->assertSame('100.0000', $treasury->balance($cashier, $this->cash));
+        $this->assertSame('0.0000', $shifts->expectedClosingCash($cashier, (int) $shift->id));
+        $this->assertSame($closingSnapshot, $this->shift->fresh()->only(['expected_cash', 'counted_cash', 'cash_difference']));
+        $this->assertSame($originalPayment, $payment->fresh()->toArray());
+        try {
+            $service->complete($cashier, (int) $shift->id, (string) Str::uuid7(), $data);
+            $this->fail('A second return of the same item was accepted.');
+        } catch (\Throwable $exception) {
+            $this->assertTrue($exception instanceof HttpException || $exception instanceof ValidationException || $exception instanceof ModelNotFoundException, get_class($exception).': '.$exception->getMessage());
+        }
+        $otherBranch = Location::create(['name' => 'Other branch', 'type' => 'branch', 'is_active' => true]);
+        $outsider = User::factory()->create(['is_active' => true]);
+        $outsider->locations()->attach($otherBranch);
+        $this->assertThrows(fn () => $service->complete($outsider, (int) $shift->id, (string) Str::uuid7(), $data), HttpException::class);
+        $this->assertDatabaseCount('payment_refunds', 1);
+    }
+
     #[TestWith([null, '0', null, '0', '2500.0000', '2500.0000'])]
     #[TestWith(['fixed', '500', null, '0', '2000.0000', '2000.0000'])]
     #[TestWith([null, '0', 'fixed', '100', '2500.0000', '2600.0000'])]
@@ -1200,6 +1254,7 @@ class PosCheckoutTest extends TestCase
         string $expectedRefund,
         string $expectedPaymentAmount,
     ): void {
+        app(PosShiftService::class)->close($this->actor, (int) $this->shift->id, ['counted_cash' => '0', 'tender_counts' => []], (string) Str::uuid7());
         $cashier = User::factory()->create(['is_active' => true, 'must_change_password' => false]);
         $cashier->locations()->attach($this->branch);
         $cashier->givePermissionTo([
@@ -1329,6 +1384,342 @@ class PosCheckoutTest extends TestCase
         $this->assertDatabaseCount('sales_credit_notes', 1);
         $this->assertDatabaseCount('payment_refunds', 1);
         $this->assertSame($stockMovementsBeforeReturn + 1, DB::table('stock_movements')->count());
+    }
+
+    public function test_pos_return_button_and_modal_do_not_require_sales_permissions(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout(
+            $this->actor,
+            (int) $this->shift->id,
+            (string) Str::uuid7(),
+            $this->payload(),
+        );
+        $this->actor->revokePermissionTo(SalesPermissions::all());
+
+        Livewire::test(PosReturns::class)
+            ->call('selectInvoice', (int) $sale->sales_invoice_id)
+            ->assertSee(__('pos.invoice_search.return_products'))
+            ->call('openReturnModal')
+            ->assertSet('showReturnModal', true);
+
+        $this->assertDatabaseCount('sales_returns', 0);
+        $this->assertDatabaseCount('payment_refunds', 0);
+    }
+
+    public function test_cashier_can_create_only_the_bound_pos_return_without_sales_permissions(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $invoice = $sale->salesInvoice;
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id][0];
+        $data = [
+            'sales_order_id' => (int) $sale->sales_order_id,
+            'sales_invoice_id' => (int) $invoice->id,
+            'return_date' => today()->toDateString(),
+            'reason' => 'Customer return',
+            'items' => [[
+                'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'],
+                'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+                'quantity' => '1', 'disposition' => 'restock', 'notes' => null,
+            ]],
+        ];
+        $this->actor->revokePermissionTo(SalesPermissions::all());
+        $submissionId = (string) Str::uuid7();
+
+        DB::transaction(function () use ($data, $submissionId): void {
+            $context = PosReturnContext::forReturn($this->actor, (int) $this->shift->id, $submissionId, $data);
+            try {
+                app(SalesReturnService::class)->create($this->actor, $data + ['notes' => 'changed'], $submissionId, $context);
+                $this->fail('A context must not authorize a different return.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('pos_context', $exception->errors());
+            }
+            DB::table('pos_sessions')->where('id', $this->shift->id)->update(['closing_started_at' => now()]);
+            try {
+                app(SalesReturnService::class)->create($this->actor, $data, $submissionId, $context);
+                $this->fail('A context must not authorize a return after the shift starts closing.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('pos_context', $exception->errors());
+            }
+            DB::table('pos_sessions')->where('id', $this->shift->id)->update(['closing_started_at' => null]);
+            $return = app(SalesReturnService::class)->create($this->actor, $data, $submissionId, $context);
+            $this->assertSame('draft', $return->status);
+        });
+
+        try {
+            app(SalesReturnService::class)->create($this->actor, $data, (string) Str::uuid7());
+            $this->fail('ERP return creation must still require Sales permissions.');
+        } catch (HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+        $this->assertDatabaseCount('sales_returns', 1);
+    }
+
+    public function test_pos_return_approval_rejects_mismatched_context_and_preserves_erp_permissions(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$sale->salesInvoice]))[$sale->sales_invoice_id][0];
+        $data = ['sales_order_id' => (int) $sale->sales_order_id, 'sales_invoice_id' => (int) $sale->sales_invoice_id,
+            'return_date' => today()->toDateString(), 'reason' => 'Customer return', 'items' => [[
+                'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'], 'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+                'quantity' => '1', 'disposition' => 'restock', 'notes' => null,
+            ]]];
+        $this->actor->revokePermissionTo(SalesPermissions::all());
+        DB::transaction(function () use ($data): void {
+            $identity = (string) Str::uuid7();
+            $context = PosReturnContext::forReturn($this->actor, (int) $this->shift->id, $identity, $data);
+            $different = PosReturnContext::forReturn($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $data);
+            $return = app(SalesReturnService::class)->create($this->actor, $data, $identity, $context);
+            $revision = app(SalesReturnService::class)->revision($return);
+            try {
+                PosReturnContext::forReturn($this->actor, (int) $this->shift->id, $identity, $data);
+                $this->fail('A new context must not attach to an existing return.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('pos_context', $exception->errors());
+            }
+            try {
+                app(SalesReturnApprovalService::class)->approve($this->actor, $return, $revision, $different);
+                $this->fail('A different return context must not authorize approval.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('pos_context', $exception->errors());
+            }
+            try {
+                app(SalesReturnApprovalService::class)->approve($this->actor, $return, $revision);
+                $this->fail('ERP approval must require Sales permissions.');
+            } catch (HttpException $exception) {
+                $this->assertSame(403, $exception->getStatusCode());
+            }
+            $this->actor->revokePermissionTo(PosPermissions::RETURNS);
+            try {
+                app(SalesReturnApprovalService::class)->approve($this->actor, $return, $revision, $context);
+                $this->fail('A cashier without POS return permission must not approve.');
+            } catch (HttpException $exception) {
+                $this->assertSame(403, $exception->getStatusCode());
+            }
+            $this->assertDatabaseHas('sales_returns', ['id' => $return->id, 'status' => 'draft']);
+            $this->assertDatabaseCount('sales_return_quantity_claims', 0);
+        });
+    }
+
+    #[TestWith(['restock', '10.0000', '200.0000'])]
+    #[TestWith(['damaged', '9.0000', '180.0000'])]
+    #[TestWith(['scrap', '9.0000', '180.0000'])]
+    public function test_restricted_cashier_posts_prior_shift_return_inventory_and_credit(string $disposition, string $quantity, string $value): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $invoice = $sale->salesInvoice;
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id][0];
+        app(PosShiftService::class)->close($this->actor, (int) $this->shift->id, [
+            'counted_cash' => '100', 'tender_counts' => [$this->method->id => '100'],
+        ], (string) Str::uuid7());
+
+        $cashier = User::factory()->create(['is_active' => true, 'must_change_password' => false]);
+        $cashier->locations()->attach($this->branch);
+        $cashier->givePermissionTo([PosPermissions::VIEW, PosPermissions::RETURNS, PosPermissions::SHIFTS_OPEN]);
+        $this->actingAs($cashier);
+        $shift = app(PosShiftService::class)->open($cashier, (int) $this->shift->pos_device_id, (int) $this->cash->id, '100', (string) Str::uuid7());
+        $this->assertFalse($cashier->can(SalesPermissions::RETURNS_POST));
+        $this->assertFalse($cashier->can(InventoryPermissions::POST));
+        $this->assertFalse($cashier->can(PaymentsPermissions::REFUNDS_POST));
+        request()->setMethod('POST');
+        $result = app(PosSalesReturnService::class)->complete($cashier, (int) $shift->id, (string) Str::uuid7(), [
+            'sales_invoice_id' => (int) $invoice->id, 'payment_id' => (int) Payment::where('pos_transaction_id', $sale->id)->value('id'), 'reason' => 'Customer return',
+            'items' => [[
+                'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'],
+                'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+                'quantity' => '1', 'disposition' => $disposition, 'notes' => null,
+            ]],
+        ]);
+
+        $return = SalesReturn::where('uuid', $result['result']['return_uuid'])->firstOrFail();
+        $this->assertSame('posted', $return->status);
+        $this->assertSame((int) $cashier->id, (int) $return->approved_by);
+        $this->assertSame((int) $cashier->id, (int) $return->posted_by);
+        $this->assertDatabaseHas('sales_credit_notes', ['sales_return_id' => $return->id, 'sales_invoice_id' => $invoice->id, 'status' => 'posted', 'total_amount' => '100.0000']);
+        $this->assertDatabaseHas('sales_return_cost_allocations', ['sales_return_id' => $return->id, 'disposition' => $disposition, 'quantity' => '1.0000', 'original_cost' => '20.0000']);
+        $this->assertDatabaseHas('stock_balances', ['variant_id' => $this->variant->id, 'location_id' => $this->branch->id, 'quantity_on_hand' => $quantity]);
+        $this->assertDatabaseHas('inventory_cost_states', ['variant_id' => $this->variant->id, 'location_id' => $this->branch->id, 'on_hand_qty' => $quantity, 'total_value' => $value]);
+        $this->assertSame('posted', $result['result']['refund_status']);
+        $this->assertDatabaseCount('payment_refunds', 1);
+        if ($disposition === 'restock') {
+            $allocation = $return->costAllocations()->firstOrFail();
+            $this->assertDatabaseHas('inventory_cost_entries', ['stock_movement_id' => $allocation->stock_movement_id, 'entry_type' => 'reversal', 'total_cost' => '20.0000']);
+        } elseif ($disposition === 'damaged') {
+            $this->assertDatabaseHas('quarantine_receipts', ['return_cost_allocation_id' => $return->costAllocations()->firstOrFail()->id, 'original_cost' => '20.0000']);
+        } else {
+            $this->assertDatabaseHas('sales_return_scrap_receipts', ['return_cost_allocation_id' => $return->costAllocations()->firstOrFail()->id, 'operational_loss_value' => '20.0000']);
+        }
+    }
+
+    public function test_pos_return_rolls_back_posting_when_refund_cannot_start(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$sale->salesInvoice]))[$sale->sales_invoice_id][0];
+        $before = $this->snapshot();
+        request()->setMethod('POST');
+
+        try {
+            app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id, (string) Str::uuid7(), [
+                'sales_invoice_id' => (int) $sale->sales_invoice_id, 'reason' => 'Customer return', 'items' => [[
+                    'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'], 'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+                    'quantity' => '1', 'disposition' => 'restock', 'notes' => null,
+                ]],
+            ]);
+            $this->fail('A refund requiring a payment must fail atomically.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('payment_id', $exception->errors());
+        }
+
+        $this->assertDatabaseCount('sales_returns', 0);
+        $this->assertDatabaseCount('sales_credit_notes', 0);
+        $this->assertDatabaseCount('payment_refunds', 0);
+        $this->assertSame($before, $this->snapshot());
+    }
+
+    public function test_pos_return_with_no_erp_permissions_posts_refund_through_livewire(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $invoice = $sale->salesInvoice;
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id][0];
+        $payment = Payment::where('pos_transaction_id', $sale->id)->sole();
+        $this->actor->revokePermissionTo([...SalesPermissions::all(), ...InventoryPermissions::all(), ...TreasuryPermissions::all(), ...PurchasingPermissions::all(), ...PaymentsPermissions::all()]);
+        $this->assertTrue($this->actor->can(PosPermissions::RETURNS));
+        $this->assertFalse($this->actor->can(PaymentsPermissions::REFUNDS_CREATE));
+        $this->assertFalse($this->actor->can(PaymentsPermissions::REFUNDS_POST));
+        $this->assertFalse($this->actor->can(SalesPermissions::CREDITS_VIEW));
+        $page = Livewire::test(PosReturns::class)
+            ->call('selectInvoice', (int) $invoice->id)
+            ->call('openReturnModal')
+            ->set('posReturnLines.'.$source['sales_delivery_item_id'].'.selected', true)
+            ->set('posReturnLines.'.$source['sales_delivery_item_id'].'.disposition', 'restock')
+            ->set('posReturnReason', 'Customer return')
+            ->set('posRefundPaymentId', (int) $payment->id)
+            ->call('submitPosReturn')
+            ->assertNotified(__('pos.invoice_search.return_saved'))
+            ->assertSet('showReturnModal', false);
+
+        $return = SalesReturn::where('uuid', $page->instance()->posReturnReceipt['return_uuid'])->firstOrFail();
+        $this->assertSame('posted', $return->status);
+        $this->assertDatabaseHas('sales_credit_notes', ['sales_return_id' => $return->id, 'status' => 'posted', 'total_amount' => '100.0000']);
+        $this->assertDatabaseHas('payment_refunds', ['payment_id' => $payment->id, 'status' => 'posted', 'amount' => '100.0000', 'treasury_account_id' => $this->cash->id]);
+        $refund = PaymentRefund::where('payment_id', $payment->id)->sole();
+        $this->assertDatabaseHas('treasury_operations', ['id' => $refund->treasury_operation_id, 'type' => 'cash_withdrawal', 'account_id' => $this->cash->id, 'status' => 'posted', 'amount' => '100.0000']);
+        $this->assertDatabaseHas('treasury_entries', ['operation_id' => $refund->treasury_operation_id, 'account_id' => $this->cash->id, 'direction' => 'out', 'amount' => '100.0000']);
+        $this->assertSame('0.0000', app(PosShiftService::class)->expectedClosingCash($this->actor, (int) $this->shift->id));
+        $this->assertDatabaseHas('stock_balances', ['variant_id' => $this->variant->id, 'location_id' => $this->branch->id, 'quantity_on_hand' => '10.0000']);
+        $this->assertDatabaseHas('sales_return_cost_allocations', ['sales_return_id' => $return->id, 'original_cost' => '20.0000']);
+    }
+
+    public function test_pos_refund_ledger_failure_rolls_back_entire_return_and_retry_succeeds(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $payment = Payment::where('pos_transaction_id', $sale->id)->sole();
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$sale->salesInvoice]))[$sale->sales_invoice_id][0];
+        $this->actor->revokePermissionTo([...SalesPermissions::all(), ...InventoryPermissions::all(), ...TreasuryPermissions::all(), ...PurchasingPermissions::all(), ...PaymentsPermissions::all()]);
+        $data = ['sales_invoice_id' => (int) $sale->sales_invoice_id, 'payment_id' => (int) $payment->id, 'reason' => 'Customer return', 'items' => [[
+            'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'], 'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+            'quantity' => '1', 'disposition' => 'restock', 'notes' => null,
+        ]]];
+        $before = $this->snapshot();
+        $key = (string) Str::uuid7();
+        $event = 'eloquent.created: '.TreasuryEntry::class;
+        Event::listen($event, fn () => throw ValidationException::withMessages(['refund' => 'Ledger failure']));
+        request()->setMethod('POST');
+        try {
+            $this->assertThrows(fn () => app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id, $key, $data), ValidationException::class);
+        } finally {
+            Event::forget($event);
+        }
+        $this->assertDatabaseCount('sales_returns', 0);
+        $this->assertDatabaseCount('sales_credit_notes', 0);
+        $this->assertDatabaseCount('payment_refunds', 0);
+        $this->assertSame($before, $this->snapshot());
+
+        $result = app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id, $key, $data);
+        $this->assertSame('posted', $result['result']['refund_status']);
+        $this->assertDatabaseCount('payment_refunds', 1);
+    }
+
+    public function test_restricted_cashier_posts_accountless_pos_refund_without_treasury_movement(): void
+    {
+        $method = PaymentMethod::factory()->create(['type' => 'wallet', 'requires_reference' => true, 'available_in_pos' => true]);
+        app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $method->id, null);
+        $payload = $this->payload();
+        $payload['tenders'] = [['payment_method_id' => (int) $method->id, 'amount' => '100', 'external_reference' => 'WALLET-SALE']];
+        $payload['cash_received'] = '0';
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $payload);
+        $payment = Payment::where('pos_transaction_id', $sale->id)->sole();
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$sale->salesInvoice]))[$sale->sales_invoice_id][0];
+        $operationsBefore = DB::table('treasury_operations')->count();
+        $this->actor->revokePermissionTo([...SalesPermissions::all(), ...InventoryPermissions::all(), ...TreasuryPermissions::all(), ...PurchasingPermissions::all(), ...PaymentsPermissions::all()]);
+        request()->setMethod('POST');
+
+        $result = app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id, (string) Str::uuid7(), [
+            'sales_invoice_id' => (int) $sale->sales_invoice_id, 'payment_id' => (int) $payment->id,
+            'external_reference' => 'WALLET-REFUND', 'reason' => 'Customer return', 'items' => [[
+                'sales_delivery_item_id' => (int) $source['sales_delivery_item_id'], 'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+                'quantity' => '1', 'disposition' => 'restock', 'notes' => null,
+            ]],
+        ]);
+
+        $this->assertSame('posted', $result['result']['refund_status']);
+        $this->assertDatabaseHas('payment_refunds', ['payment_id' => $payment->id, 'status' => 'posted', 'amount' => '100.0000',
+            'treasury_account_id' => null, 'treasury_operation_id' => null]);
+        $this->assertSame($operationsBefore, DB::table('treasury_operations')->count());
+        $this->assertSame('0.0000', app(PosShiftService::class)->expectedClosingCash($this->actor, (int) $this->shift->id));
+    }
+
+    public function test_pos_refund_rejects_forgery_wrong_branch_drawer_amount_and_duplicate(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $invoice = $sale->salesInvoice;
+        $payment = Payment::where('pos_transaction_id', $sale->id)->sole();
+        $source = app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id][0];
+        $this->actor->revokePermissionTo([...SalesPermissions::all(), ...InventoryPermissions::all(), ...TreasuryPermissions::all(), ...PurchasingPermissions::all(), ...PaymentsPermissions::all()]);
+        $key = (string) Str::uuid7();
+        $item = ['sales_delivery_item_id' => (int) $source['sales_delivery_item_id'], 'sales_invoice_item_id' => (int) $source['sales_invoice_item_id'],
+            'quantity' => '1.0000', 'disposition' => 'restock', 'notes' => null];
+        $returnData = ['sales_order_id' => (int) $sale->sales_order_id, 'sales_invoice_id' => (int) $invoice->id,
+            'return_date' => today()->toDateString(), 'reason' => 'Customer return', 'items' => [$item]];
+        $context = DB::transaction(fn () => PosReturnContext::forReturn($this->actor, (int) $this->shift->id, $key, $returnData));
+        $requestData = ['sales_invoice_id' => (int) $invoice->id, 'payment_id' => (int) $payment->id, 'reason' => 'Customer return', 'items' => [$item]];
+        request()->setMethod('POST');
+        $service = app(PosSalesReturnService::class);
+        $result = $service->complete($this->actor, (int) $this->shift->id, $key, $requestData);
+        $return = SalesReturn::where('uuid', $result['result']['return_uuid'])->firstOrFail();
+        $credit = $return->creditNotes()->sole();
+        $refund = PaymentRefund::where('payment_id', $payment->id)->sole();
+        $before = $this->snapshot();
+
+        $this->assertThrows(fn () => $context->validateRefund($this->actor, $payment, $credit, '101.0000', $refund->idempotency_key), ValidationException::class);
+        $this->assertThrows(fn () => $context->validateRefund($this->actor, $payment, $credit, '100.0000', (string) Str::uuid7()), ValidationException::class);
+        $other = User::factory()->create(['is_active' => true]);
+        $this->assertThrows(fn () => $context->validateRefund($other, $payment, $credit, '100.0000', $refund->idempotency_key), HttpException::class);
+        $otherBranch = Location::create(['name' => 'Other refund branch', 'type' => 'branch', 'is_active' => true]);
+        setPermissionsTeamId($otherBranch->id);
+        try {
+            $this->assertThrows(fn () => $context->validateRefund($this->actor, $payment, $credit, '100.0000', $refund->idempotency_key), HttpException::class);
+        } finally {
+            setPermissionsTeamId($this->branch->id);
+        }
+        $wrongDrawer = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'created_by' => $this->actor->id]);
+        DB::table('pos_sessions')->where('id', $this->shift->id)->update(['cash_treasury_account_id' => $wrongDrawer->id]);
+        try {
+            $this->assertThrows(fn () => $context->validateRefund($this->actor, $payment, $credit, '100.0000', $refund->idempotency_key), ValidationException::class);
+        } finally {
+            DB::table('pos_sessions')->where('id', $this->shift->id)->update(['cash_treasury_account_id' => $this->cash->id]);
+        }
+        $this->assertThrows(fn () => app(TreasuryService::class)->disbursePosRefund($this->actor, $refund, $context), HttpException::class);
+        $this->assertThrows(fn () => app(TreasuryService::class)->createDraft($this->actor, ['type' => 'cash_withdrawal', 'account_id' => $this->cash->id,
+            'amount' => '1', 'currency' => 'EGP', 'effective_date' => today()->toDateString(), 'source_type' => 'external_other', 'reason' => 'Unrelated withdrawal'], (string) Str::uuid7()), HttpException::class);
+        $this->assertSame($result, $service->complete($this->actor, (int) $this->shift->id, $key, $requestData));
+        try {
+            $service->complete($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $requestData);
+            $this->fail('A second refund for the returned item must be rejected.');
+        } catch (ValidationException|HttpException|ModelNotFoundException $exception) {
+            $this->assertNotSame('', $exception->getMessage());
+        }
+        $this->assertSame($before, $this->snapshot());
+        $this->assertDatabaseCount('payment_refunds', 1);
     }
 
     public function test_return_permission_failure_notifies_cashier_without_creating_records(): void
@@ -2492,18 +2883,25 @@ class PosCheckoutTest extends TestCase
         setPermissionsTeamId($this->branch->id);
         $cashier = User::factory()->create(['is_active' => true, 'must_change_password' => false]);
         $cashier->locations()->attach($this->branch);
-        $cashier->givePermissionTo(PosPermissions::all());
+        $cashier->givePermissionTo([
+            PosPermissions::VIEW,
+            PosPermissions::CHECKOUT,
+            PosPermissions::RETURNS,
+            PosPermissions::SHIFTS_OPEN,
+            PosPermissions::SHIFTS_CLOSE,
+        ]);
 
         $devices = app(PosDeviceManagement::class);
-        $device = $devices->register($cashier, [
+        $drawer = TreasuryAccount::factory()->create(['location_id' => $this->branch->id, 'created_by' => $this->actor->id]);
+        $device = $devices->register($this->actor, [
             'name' => 'Restricted cashier register',
             'location_id' => (int) $this->branch->id,
         ]);
-        $devices->configurePaymentMethod($cashier, $device, (int) $this->method->id, (int) $this->cash->id);
+        $devices->configurePaymentMethod($this->actor, $device, (int) $this->method->id, (int) $drawer->id);
         $this->shift = app(PosShiftService::class)->open(
             $cashier,
             (int) $device->id,
-            (int) $this->cash->id,
+            (int) $drawer->id,
             '0',
             (string) Str::uuid7(),
         );
@@ -2542,6 +2940,10 @@ class PosCheckoutTest extends TestCase
             ->value('quantity_on_hand'));
         $this->assertDatabaseCount('payments', 1);
         $this->assertDatabaseCount('payment_allocations', 1);
+        $closed = app(PosShiftService::class)->close($cashier, (int) $this->shift->id, [
+            'counted_cash' => '100', 'tender_counts' => [$this->method->id => '100'],
+        ], (string) Str::uuid7());
+        $this->assertSame('closed', $closed->status);
     }
 
     public function test_out_of_stock_variant_can_be_requested_without_becoming_saleable(): void

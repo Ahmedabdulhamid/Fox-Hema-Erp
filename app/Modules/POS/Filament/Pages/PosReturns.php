@@ -3,6 +3,7 @@
 namespace App\Modules\POS\Filament\Pages;
 
 use App\Modules\AccessManagement\Filament\Pages\Dashboard;
+use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\POS\Models\PosSession;
@@ -10,8 +11,6 @@ use App\Modules\POS\Services\PosAccess;
 use App\Modules\POS\Services\PosInvoiceSearch;
 use App\Modules\POS\Services\PosPermissions;
 use App\Modules\POS\Services\PosSalesReturnService;
-use App\Modules\Sales\Services\SalesAccess;
-use App\Modules\Sales\Services\SalesPermissions;
 use App\Services\AppearanceSettings;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
@@ -88,9 +87,24 @@ class PosReturns extends Page
     {
         $actor = auth()->user();
 
-        return $actor instanceof User
-            && app(PosAccess::class)->can($actor, PosPermissions::RETURNS)
-            && app(SalesAccess::class)->allows($actor, SalesPermissions::INVOICES_VIEW);
+        $locationId = getPermissionsTeamId();
+        if (! $actor instanceof User || $locationId === null) {
+            return false;
+        }
+
+        try {
+            app(PosAccess::class)->authorize($actor, PosPermissions::RETURNS, (int) $locationId);
+
+            return true;
+        } catch (AuthorizationException $exception) {
+            return false;
+        } catch (HttpException $exception) {
+            if ($exception->getStatusCode() !== 403) {
+                throw $exception;
+            }
+
+            return false;
+        }
     }
 
     public function mount(): void
@@ -178,7 +192,7 @@ class PosReturns extends Page
 
     public function selectInvoice(int $invoiceId): void
     {
-        app(PosInvoiceSearch::class)->find($this->actor(), $invoiceId);
+        app(PosInvoiceSearch::class)->findForPosReturns($this->actor(), $invoiceId);
         $this->selectedInvoiceId = $invoiceId;
         $this->returnInvoiceId = null;
         $this->posReturnLines = [];
@@ -195,10 +209,9 @@ class PosReturns extends Page
     {
         abort_unless($this->selectedInvoiceId !== null, 409);
         abort_unless($this->currentSession !== null, 409);
-        $invoice = app(PosInvoiceSearch::class)->find($this->actor(), $this->selectedInvoiceId);
+        $invoice = app(PosInvoiceSearch::class)->findForPosReturns($this->actor(), $this->selectedInvoiceId);
         app(PosAccess::class)->authorize($this->actor(), PosPermissions::RETURNS, (int) $invoice['location_id']);
-        app(SalesAccess::class)->authorize($this->actor(), SalesPermissions::RETURNS_CREATE, (int) $invoice['location_id']);
-        abort_if($invoice['items'] === [], 422);
+        abort_unless($invoice['can_return'] && $invoice['items'] !== [], 422);
 
         $this->returnInvoiceId = (int) $invoice['id'];
         $this->posReturnLines = collect($invoice['items'])->mapWithKeys(fn (array $line): array => [
@@ -259,9 +272,8 @@ class PosReturns extends Page
             && filled($this->posReturnIdempotencyKey), 409);
         abort_unless($this->currentSession !== null, 409);
 
-        $invoice = app(PosInvoiceSearch::class)->find($this->actor(), $this->returnInvoiceId);
+        $invoice = app(PosInvoiceSearch::class)->findForPosReturns($this->actor(), $this->returnInvoiceId);
         app(PosAccess::class)->authorize($this->actor(), PosPermissions::RETURNS, (int) $invoice['location_id']);
-        app(SalesAccess::class)->authorize($this->actor(), SalesPermissions::RETURNS_CREATE, (int) $invoice['location_id']);
         $items = [];
         foreach ($this->posReturnLines as $deliveryItemId => $line) {
             if (! is_array($line) || ! ($line['selected'] ?? false)) {
@@ -372,7 +384,7 @@ class PosReturns extends Page
     #[Computed]
     public function invoiceSearchResults(): LengthAwarePaginator
     {
-        return app(PosInvoiceSearch::class)->search($this->actor(), [
+        return app(PosInvoiceSearch::class)->searchForPosReturns($this->actor(), [
             'search' => $this->invoiceSearch,
             'from' => $this->invoiceFrom,
             'until' => $this->invoiceUntil,
@@ -385,7 +397,10 @@ class PosReturns extends Page
     #[Computed]
     public function invoiceBranches(): array
     {
-        return app(SalesAccess::class)->branches($this->actor())->orderBy('name')->pluck('name', 'id')->all();
+        $locationId = (int) getPermissionsTeamId();
+        app(PosAccess::class)->authorize($this->actor(), PosPermissions::RETURNS, $locationId);
+
+        return Location::query()->whereKey($locationId)->where('type', 'branch')->where('is_active', true)->pluck('name', 'id')->all();
     }
 
     /** @return array<int, string> */
@@ -401,7 +416,7 @@ class PosReturns extends Page
     {
         return $this->selectedInvoiceId === null
             ? null
-            : app(PosInvoiceSearch::class)->find($this->actor(), $this->selectedInvoiceId);
+            : app(PosInvoiceSearch::class)->findForPosReturns($this->actor(), $this->selectedInvoiceId);
     }
 
     /** @return array<string, mixed>|null */
@@ -412,7 +427,7 @@ class PosReturns extends Page
             return null;
         }
 
-        $invoice = app(PosInvoiceSearch::class)->find($this->actor(), $this->returnInvoiceId);
+        $invoice = app(PosInvoiceSearch::class)->findForPosReturns($this->actor(), $this->returnInvoiceId);
 
         return [...$invoice, 'payments' => $this->eligibleReturnPayments($invoice)];
     }
@@ -464,21 +479,7 @@ class PosReturns extends Page
     /** @return list<array<string, mixed>> */
     private function eligibleReturnPayments(array $invoice): array
     {
-        $session = $this->currentSession;
-
         return collect($invoice['payments'])
-            ->filter(function (array $payment) use ($invoice, $session): bool {
-                $requiresPosContext = ($payment['type'] === 'cash' || $payment['treasury_account_id'] === null)
-                    && ($payment['pos_session_id'] !== null || $payment['pos_transaction_id'] !== null);
-                if (! $requiresPosContext) {
-                    return true;
-                }
-
-                return $session !== null
-                    && (int) $payment['pos_session_id'] === (int) $session->id
-                    && (int) $payment['pos_transaction_id'] === (int) ($invoice['pos_transaction_id'] ?? 0)
-                    && (int) ($invoice['pos_cashier_id'] ?? 0) === (int) $this->actor()->id;
-            })
             ->values()
             ->all();
     }

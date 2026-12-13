@@ -3,13 +3,9 @@
 namespace App\Modules\POS\Services;
 
 use App\Modules\AccessManagement\Models\User;
-use App\Modules\AccessManagement\Services\ModuleAccess;
-use App\Modules\Inventory\Services\InventoryAccess;
-use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Payments\Models\Payment;
-use App\Modules\Payments\Services\CustomerAccess;
 use App\Modules\Payments\Services\CustomerRefunds;
-use App\Modules\Payments\Services\PaymentsPermissions;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Models\PosDevice;
 use App\Modules\POS\Models\PosSession;
 use App\Modules\POS\Models\PosTransaction;
@@ -18,13 +14,12 @@ use App\Modules\Sales\Models\SalesCreditNote;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesOrder;
 use App\Modules\Sales\Models\SalesReturn;
-use App\Modules\Sales\Services\SalesAccess;
 use App\Modules\Sales\Services\SalesCreditNoteService;
 use App\Modules\Sales\Services\SalesDocumentLocks;
 use App\Modules\Sales\Services\SalesInvoiceService;
-use App\Modules\Sales\Services\SalesPermissions;
 use App\Modules\Sales\Services\SalesReturnApprovalService;
 use App\Modules\Sales\Services\SalesReturnPostingService;
+use App\Modules\Sales\Services\SalesReturnQuantityService;
 use App\Modules\Sales\Services\SalesReturnService;
 use Brick\Math\BigDecimal;
 use Illuminate\Database\QueryException;
@@ -116,15 +111,15 @@ class PosSalesReturnService
         $devices = PosDevice::query()->whereKey($session->pos_device_id)->lockForUpdate()->firstOrFail();
         abort_unless($devices->is_active && $devices->revoked_at === null
             && (int) $devices->location_id === (int) $session->location_id, 403);
-        $access = app(SalesAccess::class);
-        $invoiceReference = $access->scopeInvoices(SalesInvoice::query(), $actor)
+        $invoices = app(PosInvoiceSearch::class);
+        $invoiceReference = $invoices->posReturnInvoices($actor, (int) $session->location_id)
             ->whereKey((int) $data['sales_invoice_id'])
             ->where('status', 'posted')
             ->firstOrFail();
         abort_unless($invoiceReference->sales_order_id !== null, 422);
         $order = SalesOrder::query()->whereKey($invoiceReference->sales_order_id)->lockForUpdate()->firstOrFail();
         app(SalesDocumentLocks::class)->acquire($order);
-        $invoice = $access->scopeInvoices(SalesInvoice::query(), $actor)
+        $invoice = $invoices->posReturnInvoices($actor, (int) $session->location_id)
             ->whereKey($invoiceReference->id)
             ->where('status', 'posted')
             ->lockForUpdate()
@@ -139,6 +134,7 @@ class PosSalesReturnService
             ->lockForUpdate()
             ->firstOrFail();
 
+        app(SalesReturnQuantityService::class)->assertAvailable($data['items']);
         $available = collect(app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id] ?? [])
             ->keyBy('sales_delivery_item_id');
         foreach ($data['items'] as $item) {
@@ -148,36 +144,23 @@ class PosSalesReturnService
                 && BigDecimal::of($source['remaining_quantity'])->isGreaterThanOrEqualTo($item['quantity']), 422);
         }
 
-        $return = app(SalesReturnService::class)->create($actor, [
+        $returnData = [
             'sales_order_id' => (int) $invoice->sales_order_id,
             'sales_invoice_id' => (int) $invoice->id,
             'return_date' => today()->toDateString(),
             'reason' => $data['reason'],
             'items' => $data['items'],
-        ], $clientTransactionId);
+        ];
+        $context = PosReturnContext::forReturn($actor, $sessionId, $clientTransactionId, $returnData);
+        $return = app(SalesReturnService::class)->create($actor, $returnData, $clientTransactionId, $context);
+        $return = app(SalesReturnApprovalService::class)->approve($actor, $return, app(SalesReturnService::class)->revision($return), $context);
+        $return = app(SalesReturnPostingService::class)->post($actor, $return, app(SalesReturnService::class)->revision($return), $context);
         $returnStatus = $return->status;
-        if ($return->status === 'draft' && app(SalesAccess::class)->allows($actor, SalesPermissions::RETURNS_APPROVE, (int) $invoice->location_id)
-            && app(SalesAccess::class)->allows($actor, SalesPermissions::RETURNS_APPROVE_OWN, (int) $invoice->location_id)) {
-            $return = app(SalesReturnApprovalService::class)->approve($actor, $return, app(SalesReturnService::class)->revision($return));
-            $returnStatus = $return->status;
-        }
-        if ($return->status === 'approved'
-            && app(SalesAccess::class)->allows($actor, SalesPermissions::RETURNS_POST, (int) $invoice->location_id)
-            && app(InventoryAccess::class)->allows($actor, InventoryPermissions::POST, (int) $invoice->location_id)
-            && app(ModuleAccess::class)->isActive('inventory_costing')) {
-            $return = app(SalesReturnPostingService::class)->post($actor, $return, app(SalesReturnService::class)->revision($return));
-            $returnStatus = $return->status;
-        }
 
-        $credit = null;
+        $credit = $this->createCreditNote($actor, $return, $invoice, $context);
         $refund = null;
-        if ($return->status === 'posted'
-            && app(SalesAccess::class)->allows($actor, SalesPermissions::CREDITS_CREATE, (int) $invoice->location_id)
-            && app(SalesAccess::class)->allows($actor, SalesPermissions::CREDITS_POST, (int) $invoice->location_id)) {
-            $credit = $this->createCreditNote($actor, $return, $invoice);
-            if (BigDecimal::of($credit->total_amount)->isPositive()
-                && app(CustomerAccess::class)->allows($actor, PaymentsPermissions::REFUNDS_CREATE, (int) $invoice->location_id)
-                && app(CustomerAccess::class)->allows($actor, PaymentsPermissions::REFUNDS_POST, (int) $invoice->location_id)) {
+        if ($return->status === 'posted') {
+            if (BigDecimal::of($credit->total_amount)->isPositive()) {
                 if ($payment === null) {
                     throw ValidationException::withMessages([
                         'payment_id' => __('pos.invoice_search.refund_method_required'),
@@ -189,7 +172,7 @@ class PosSalesReturnService
                     'refund_date' => today()->toDateString(),
                     'external_reference' => $data['external_reference'] ?? null,
                     'reason' => $data['reason'],
-                ], $this->derivedUuid($clientTransactionId, 'refund'));
+                ], $this->derivedUuid($clientTransactionId, 'refund'), (int) $session->id, $context);
             }
         }
 
@@ -237,7 +220,7 @@ class PosSalesReturnService
         ];
     }
 
-    private function createCreditNote(User $actor, SalesReturn $return, SalesInvoice $invoice): SalesCreditNote
+    private function createCreditNote(User $actor, SalesReturn $return, SalesInvoice $invoice, PosReturnContext $context): SalesCreditNote
     {
         $allocations = $return->postedAllocations()->where('sales_invoice_id', $invoice->id)->orderBy('id')->get();
         if ($allocations->isEmpty()) {
@@ -254,9 +237,9 @@ class PosSalesReturnService
                 'sales_return_posted_allocation_id' => (int) $allocation->id,
                 'quantity' => (string) $allocation->quantity,
             ])->all(),
-        ], $noteId);
+        ], $noteId, $context);
 
-        return $service->post($actor, $note, $service->revision($note));
+        return $service->post($actor, $note, $service->revision($note), $context);
     }
 
     /**
@@ -265,8 +248,6 @@ class PosSalesReturnService
     private function assertReplay(User $actor, int $sessionId, PosTransaction $transaction, string $payloadHash): array
     {
         app(PosAccess::class)->authorize($actor, PosPermissions::RETURNS, (int) $transaction->location_id);
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_VIEW, (int) $transaction->location_id);
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_CREATE, (int) $transaction->location_id);
         abort_unless($transaction->transaction_type === 'return' && $transaction->sync_status === 'completed'
             && (int) $transaction->pos_session_id === $sessionId
             && (int) $transaction->cashier_id === (int) $actor->id

@@ -3,6 +3,7 @@
 namespace App\Modules\Sales\Services;
 
 use App\Modules\AccessManagement\Models\User;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\Sales\Models\SalesReturn;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -12,11 +13,11 @@ class SalesReturnApprovalService
     public function __construct(private readonly SalesReturnService $returns, private readonly SalesReturnQuantityService $quantities,
         private readonly SalesReturnAllocationService $allocations) {}
 
-    public function approve(User $actor, SalesReturn $return, string $revision): SalesReturn
+    public function approve(User $actor, SalesReturn $return, string $revision, ?PosReturnContext $posContext = null): SalesReturn
     {
-        return DB::transaction(function () use ($actor, $return, $revision): SalesReturn {
-            [$order, $return] = $this->returns->lock($actor, $return, SalesPermissions::RETURNS_APPROVE);
-            if ((int) $actor->id === (int) $return->created_by) {
+        return DB::transaction(function () use ($actor, $return, $revision, $posContext): SalesReturn {
+            [$order, $return] = $this->returns->lock($actor, $return, SalesPermissions::RETURNS_APPROVE, $posContext);
+            if ($posContext === null && (int) $actor->id === (int) $return->created_by) {
                 abort_unless(app(SalesAccess::class)->allows($actor, SalesPermissions::RETURNS_APPROVE_OWN, (int) $return->location_id),
                     403, __('returns.self_approval'));
             }
