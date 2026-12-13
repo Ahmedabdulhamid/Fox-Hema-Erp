@@ -222,8 +222,7 @@ class PosReturns extends Page
                 'notes' => null,
             ],
         ])->all();
-        $eligiblePayments = $this->eligibleReturnPayments($invoice);
-        $this->posRefundPaymentId = $eligiblePayments[0]['id'] ?? null;
+        $this->posRefundPaymentId = $this->refundPaymentMethods($invoice)[0]['id'] ?? null;
         $this->posReturnReason = '';
         $this->posReturnIdempotencyKey = (string) Str::uuid7();
         $this->posRefundExternalReference = '';
@@ -290,12 +289,12 @@ class PosReturns extends Page
             ];
         }
 
-        $selectedRefundPayment = collect($invoice['payments'])->firstWhere('id', $this->posRefundPaymentId);
+        $selectedRefundPayment = collect($this->refundPaymentMethods($invoice))->firstWhere('id', $this->posRefundPaymentId);
         $requiresRefundReference = (bool) ($selectedRefundPayment['requires_reference'] ?? false);
         Validator::make([
             'reason' => $this->posReturnReason,
             'items' => $items,
-            'payment_id' => $this->posRefundPaymentId,
+            'refund_payment_method_id' => $this->posRefundPaymentId,
             'external_reference' => $this->posRefundExternalReference,
         ], [
             'reason' => ['required', 'string', 'max:255'],
@@ -310,7 +309,7 @@ class PosReturns extends Page
             $this->posReturnIdempotencyKey,
             [
                 'sales_invoice_id' => $this->returnInvoiceId,
-                'payment_id' => $this->posRefundPaymentId,
+                'refund_payment_method_id' => $this->posRefundPaymentId,
                 'external_reference' => $this->posRefundExternalReference,
                 'reason' => $this->posReturnReason,
                 'items' => $items,
@@ -429,7 +428,7 @@ class PosReturns extends Page
 
         $invoice = app(PosInvoiceSearch::class)->findForPosReturns($this->actor(), $this->returnInvoiceId);
 
-        return [...$invoice, 'payments' => $this->eligibleReturnPayments($invoice)];
+        return [...$invoice, 'payments' => $this->eligibleReturnPayments($invoice), 'refund_payment_methods' => $this->refundPaymentMethods($invoice)];
     }
 
     #[Computed]
@@ -463,7 +462,7 @@ class PosReturns extends Page
     #[Computed]
     public function selectedRefundPaymentRequiresReference(): bool
     {
-        $payment = collect($this->returnInvoice['payments'] ?? [])->firstWhere('id', $this->posRefundPaymentId);
+        $payment = collect($this->returnInvoice['refund_payment_methods'] ?? [])->firstWhere('id', $this->posRefundPaymentId);
 
         return (bool) ($payment['requires_reference'] ?? false);
     }
@@ -482,6 +481,18 @@ class PosReturns extends Page
         return collect($invoice['payments'])
             ->values()
             ->all();
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function refundPaymentMethods(array $invoice): array
+    {
+        return PaymentMethod::query()->where('is_active', true)->orderBy('sort_order')->orderBy('name')->get()
+            ->map(fn (PaymentMethod $method): array => [
+                'id' => (int) $method->id,
+                'method' => $method->name,
+                'type' => $method->type,
+                'requires_reference' => (bool) $method->requires_reference,
+            ])->all();
     }
 
     private function actor(): User

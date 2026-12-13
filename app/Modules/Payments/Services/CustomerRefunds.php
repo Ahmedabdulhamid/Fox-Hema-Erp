@@ -7,6 +7,7 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\CustomerInvoiceAccount;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentAllocation;
+use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\POS\Data\PosRefundContext;
 use App\Modules\POS\Data\PosReturnContext;
@@ -52,13 +53,14 @@ class CustomerRefunds
             $access = app(CustomerAccess::class);
             $access->lock();
             $access->key($key);
-            if (array_diff(array_keys($data), ['payment_id', 'amount', 'refund_date', 'external_reference', 'reason']) !== []) {
+            if (array_diff(array_keys($data), ['payment_id', 'refund_payment_method_id', 'amount', 'refund_date', 'external_reference', 'reason']) !== []) {
                 $access->invalid('refund', 'Unsupported refund fields.');
             }
             Validator::make($data, ['payment_id' => ['required', 'integer']], [], __('payments.validation_attributes'))->validate();
             $payment = Payment::whereKey($data['payment_id'])->lockForUpdate()->firstOrFail();
+            $refundMethod = PaymentMethod::whereKey($data['refund_payment_method_id'] ?? $payment->payment_method_id)->where('is_active', true)->lockForUpdate()->firstOrFail();
             if ($returnContext !== null && ! self::isProcessingPosReturn($returnContext, $actor, $payment)) {
-                $returnContext->validateRefund($actor, $payment, $credit, app(PaymentMoney::class)->normalize($data['amount'] ?? null, 'EGP'), $key);
+                $returnContext->validateRefund($actor, $payment, $credit, app(PaymentMoney::class)->normalize($data['amount'] ?? null, 'EGP'), $key, $refundMethod);
                 $identity = spl_object_id($returnContext);
                 if (isset(self::$processingPosReturns[$identity])) {
                     abort(403);
@@ -79,8 +81,8 @@ class CustomerRefunds
             $data['sales_credit_note_id'] = $credit->id;
             $data['amount'] = app(PaymentMoney::class)->normalize($data['amount'] ?? null, 'EGP');
             $existing = PaymentRefund::where('idempotency_key', $key)->lockForUpdate()->first();
-            $posContext = $this->posContext($actor, $payment, $credit, $existing?->status === 'posted', $existing?->execution_pos_session_id ?? $existing?->pos_session_id ?? $posSessionId);
-            if ($returnContext !== null && $posContext != $returnContext->validateRefund($actor, $payment, $credit, $data['amount'], $key)) {
+            $posContext = $this->posContext($actor, $payment, $credit, $existing?->status === 'posted', $existing?->execution_pos_session_id ?? $existing?->pos_session_id ?? $posSessionId, $refundMethod);
+            if ($returnContext !== null && $posContext != $returnContext->validateRefund($actor, $payment, $credit, $data['amount'], $key, $refundMethod)) {
                 $access->invalid('pos_context', 'pos.validation.cash_refund_context');
             }
             if ($existing === null) {
@@ -181,18 +183,19 @@ class CustomerRefunds
             $access = app(CustomerAccess::class);
             $access->lock();
             $access->key($key);
-            if (array_diff(array_keys($data), ['payment_id', 'sales_credit_note_id', 'amount', 'refund_date', 'external_reference', 'reason']) !== []) {
+            if (array_diff(array_keys($data), ['payment_id', 'refund_payment_method_id', 'sales_credit_note_id', 'amount', 'refund_date', 'external_reference', 'reason']) !== []) {
                 $access->invalid('refund', 'Unsupported refund fields.');
             }
             $data = array_replace(['sales_credit_note_id' => null, 'external_reference' => null], $data);
             Validator::make($data, ['payment_id' => ['required', 'integer'], 'sales_credit_note_id' => ['nullable', 'integer'], 'refund_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
                 'external_reference' => ['nullable', 'string', 'max:191'], 'reason' => ['required', 'string', 'max:16000']], [], __('payments.validation_attributes'))->validate();
             $payment = Payment::whereKey($data['payment_id'])->lockForUpdate()->firstOrFail();
+            $refundMethod = PaymentMethod::whereKey($data['refund_payment_method_id'] ?? $payment->payment_method_id)->where('is_active', true)->lockForUpdate()->firstOrFail();
             if ($returnContext === null) {
                 $access->operation($actor, PaymentsPermissions::REFUNDS_CREATE, (int) $payment->location_id);
             } else {
                 abort_unless(self::isProcessingPosReturn($returnContext, $actor, $payment), 403);
-                $returnContext->validateRefund($actor, $payment, SalesCreditNote::findOrFail($data['sales_credit_note_id']), $data['amount'], $key);
+                $returnContext->validateRefund($actor, $payment, SalesCreditNote::findOrFail($data['sales_credit_note_id']), $data['amount'], $key, $refundMethod);
             }
             $data['amount'] = app(PaymentMoney::class)->normalize($data['amount'] ?? null, 'EGP');
             $data['payment_id'] = (int) $payment->id;
@@ -204,10 +207,10 @@ class CustomerRefunds
                 if ($data['sales_credit_note_id'] === null) {
                     $access->invalid('pos_context', 'pos.validation.cash_refund_context');
                 }
-                $posContext = $this->posContext($actor, $payment, $this->credit($actor, $payment, $data['sales_credit_note_id']), $existing?->status === 'posted', $existing?->execution_pos_session_id ?? $existing?->pos_session_id);
+                $posContext = $this->posContext($actor, $payment, $this->credit($actor, $payment, $data['sales_credit_note_id']), $existing?->status === 'posted', $existing?->execution_pos_session_id ?? $existing?->pos_session_id, $refundMethod);
             }
             if ($posContext !== null) {
-                $posContext->validate($actor, $payment, $this->credit($actor, $payment, $data['sales_credit_note_id'], $returnContext), $existing?->status === 'posted');
+                $posContext->validate($actor, $payment, $this->credit($actor, $payment, $data['sales_credit_note_id'], $returnContext), $existing?->status === 'posted', $refundMethod);
                 $data += $posContext->refundFields();
             }
             $hash = app(PaymentFingerprint::class)->make('payments', 'refund', $data + ['actor_id' => $actor->id]);
@@ -217,19 +220,19 @@ class CustomerRefunds
                 return $existing;
             }
             $this->validateAvailable($actor, $payment, $data['amount'], $data['sales_credit_note_id'], $returnContext);
-            $refundAccountId = $posContext === null ? $payment->treasury_account_id : $posContext->treasuryAccountId;
+            $refundAccountId = $posContext === null ? $payment->treasury_account_id : ($refundMethod->type === 'cash' ? $posContext->treasuryAccountId : null);
             if ($refundAccountId !== null) {
-                app(CustomerTreasury::class)->account($actor, (int) $refundAccountId, (int) $payment->location_id, (int) $payment->payment_method_id, $data['external_reference'], historicalMethod: true, returnContext: $returnContext, returnPayment: $payment);
-            } elseif ($posContext === null || $payment->paymentMethod->type === 'cash') {
+                app(CustomerTreasury::class)->account($actor, (int) $refundAccountId, (int) $payment->location_id, (int) $refundMethod->id, $data['external_reference'], historicalMethod: true, returnContext: $returnContext, returnPayment: $payment);
+            } elseif ($posContext === null || $refundMethod->type === 'cash') {
                 $access->invalid('treasury_account_id', 'An account-less refund requires an authorized non-cash POS receipt.');
             } else {
-                app(PaymentMethods::class)->resolve((int) $payment->payment_method_id, $data['external_reference'], true);
+                app(PaymentMethods::class)->resolve((int) $refundMethod->id, $data['external_reference'], true);
             }
             if ($data['refund_date'] < $payment->payment_date->format('Y-m-d')) {
                 $access->invalid('refund_date', 'Refund date cannot precede the receipt.');
             }
 
-            return CustomerAccess::write(fn () => PaymentRefund::create($data + ['payment_method_id' => $payment->payment_method_id, 'treasury_account_id' => $refundAccountId,
+            return CustomerAccess::write(fn () => PaymentRefund::create($data + ['payment_method_id' => $refundMethod->id, 'treasury_account_id' => $refundAccountId,
                 'status' => 'draft', 'created_by' => $actor->id, 'idempotency_key' => $key, 'payload_fingerprint' => $hash]));
         }, 3);
     }
@@ -245,7 +248,7 @@ class CustomerRefunds
                 $access->operation($actor, PaymentsPermissions::REFUNDS_POST, (int) $payment->location_id);
             } else {
                 abort_unless(self::isProcessingPosReturn($returnContext, $actor, $payment), 403);
-                $returnContext->validateRefund($actor, $payment, $refund->creditNote, $refund->amount, $refund->idempotency_key);
+                $returnContext->validateRefund($actor, $payment, $refund->creditNote, $refund->amount, $refund->idempotency_key, PaymentMethod::find($refund->payment_method_id));
             }
             $posContext = PosRefundContext::forRefund($actor, $refund, $payment);
             if ($refund->status === 'posted') {
@@ -272,13 +275,14 @@ class CustomerRefunds
             }
             $access->match($refund->payload_fingerprint, $this->refundFingerprint($refund));
             $this->validateAvailable($actor, $payment, $refund->amount, $refund->sales_credit_note_id, $returnContext);
-            if (($posContext === null && $refund->treasury_account_id !== $payment->treasury_account_id) || (int) $refund->payment_method_id !== (int) $payment->payment_method_id) {
+            if (($posContext === null && $refund->treasury_account_id !== $payment->treasury_account_id)
+                || ($posContext === null && (int) $refund->payment_method_id !== (int) $payment->payment_method_id)) {
                 $access->invalid('refund', 'Refunds must use the original receipt account and method.');
             }
             $account = $refund->treasury_account_id === null
                 ? null
                 : app(CustomerTreasury::class)->account($actor, (int) $refund->treasury_account_id, (int) $payment->location_id, (int) $refund->payment_method_id, $refund->external_reference, true, true, returnContext: $returnContext, returnPayment: $payment);
-            if ($account === null && ($posContext === null || $payment->paymentMethod->type === 'cash')) {
+            if ($account === null && ($posContext === null || PaymentMethod::findOrFail($refund->payment_method_id)->type === 'cash')) {
                 $access->invalid('refund', 'An account-less refund requires an authorized non-cash POS receipt.');
             }
             $movement = null;
@@ -312,11 +316,11 @@ class CustomerRefunds
         }, 3);
     }
 
-    private function posContext(User $actor, Payment $payment, SalesCreditNote $credit, bool $historical, ?int $sessionId = null): ?PosRefundContext
+    private function posContext(User $actor, Payment $payment, SalesCreditNote $credit, bool $historical, ?int $sessionId = null, ?PaymentMethod $refundMethod = null): ?PosRefundContext
     {
         if (($payment->pos_session_id !== null || $payment->pos_transaction_id !== null)
             && ($payment->paymentMethod->type === 'cash' || $payment->treasury_account_id === null)) {
-            return PosRefundContext::fromPayment($actor, $payment, $credit, $historical, $sessionId);
+            return PosRefundContext::fromPayment($actor, $payment, $credit, $historical, $sessionId, $refundMethod);
         }
 
         return null;
@@ -325,6 +329,7 @@ class CustomerRefunds
     private function refundFingerprint(PaymentRefund $refund): string
     {
         $data = $refund->only(['payment_id', 'sales_credit_note_id', 'amount', 'external_reference', 'reason']);
+        $data['refund_payment_method_id'] = (int) $refund->payment_method_id;
         $data['refund_date'] = $refund->refund_date->format('Y-m-d');
         if ($refund->pos_session_id !== null || $refund->pos_transaction_id !== null) {
             $data += ['pos_session_id' => (int) $refund->pos_session_id, 'pos_transaction_id' => (int) $refund->pos_transaction_id];

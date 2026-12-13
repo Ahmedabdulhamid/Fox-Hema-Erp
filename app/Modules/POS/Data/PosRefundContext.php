@@ -22,9 +22,9 @@ use Illuminate\Validation\ValidationException;
 
 final readonly class PosRefundContext
 {
-    private function __construct(public int $sessionId, public int $sourceSessionId, public int $transactionId, public int $paymentId, public int $creditId, public ?int $treasuryAccountId) {}
+    private function __construct(public int $sessionId, public int $sourceSessionId, public int $transactionId, public int $paymentId, public int $creditId, public ?int $treasuryAccountId, public int $refundMethodId) {}
 
-    public static function fromPayment(User $actor, Payment $payment, SalesCreditNote $credit, bool $historical = false, ?int $executionSessionId = null): self
+    public static function fromPayment(User $actor, Payment $payment, SalesCreditNote $credit, bool $historical = false, ?int $executionSessionId = null, ?PaymentMethod $refundMethod = null): self
     {
         if (DB::transactionLevel() === 0) {
             throw new \LogicException('POS refund context requires the caller transaction.');
@@ -42,6 +42,7 @@ final readonly class PosRefundContext
             ? null
             : TreasuryAccount::whereKey($payment->treasury_account_id)->lockForUpdate()->first();
         $method = PaymentMethod::whereKey($payment->payment_method_id)->lockForUpdate()->first();
+        $refundMethod ??= $method;
         $validAccount = $method?->type === 'cash'
             ? $account !== null
                 && (int) $session?->cash_treasury_account_id === (int) $account->id
@@ -82,24 +83,24 @@ final readonly class PosRefundContext
             self::invalid();
         }
 
-        $executionAccountId = $method->type === 'cash' ? $executionSession->cash_treasury_account_id : null;
+        $executionAccountId = $refundMethod->type === 'cash' ? $executionSession->cash_treasury_account_id : null;
         if (! $historical) {
-            $mapping = PosDevicePaymentMethod::where('pos_device_id', $executionDevice->id)->where('payment_method_id', $method->id)->where('is_active', true)->lockForUpdate()->first();
+            $mapping = PosDevicePaymentMethod::where('pos_device_id', $executionDevice->id)->where('payment_method_id', $refundMethod->id)->where('is_active', true)->lockForUpdate()->first();
             $executionAccount = $executionAccountId === null ? null : TreasuryAccount::whereKey($executionAccountId)->lockForUpdate()->first();
-            if (! $method->is_active || ! $method->available_in_pos || $mapping === null
-                || ($method->type === 'cash' && ($executionAccount === null || ! $executionAccount->is_active
+            if (! $refundMethod->is_active || ! $refundMethod->available_in_pos || $mapping === null
+                || ($refundMethod->type === 'cash' && ($executionAccount === null || ! $executionAccount->is_active
                     || (int) $mapping->treasury_account_id !== (int) $executionAccountId
                     || (int) $executionAccount->location_id !== (int) $payment->location_id
                     || $executionAccount->ownership !== 'location' || $executionAccount->currency !== 'EGP'
                     || ! in_array($executionAccount->type, ['branch_cashbox', 'location_cashbox'], true)))
-                || ($method->type !== 'cash' && $mapping->treasury_account_id !== null)) {
+                || ($refundMethod->type !== 'cash' && $mapping->treasury_account_id !== null)) {
                 self::invalid();
             }
         }
 
         app(SalesCreditNoteService::class)->verifyPosted($credit);
 
-        return new self((int) $executionSession->id, (int) $session->id, (int) $transaction->id, (int) $payment->id, (int) $credit->id, $executionAccountId === null ? null : (int) $executionAccountId);
+        return new self((int) $executionSession->id, (int) $session->id, (int) $transaction->id, (int) $payment->id, (int) $credit->id, $executionAccountId === null ? null : (int) $executionAccountId, (int) $refundMethod->id);
     }
 
     private static function hasMatchingPaymentSnapshot(
@@ -129,9 +130,9 @@ final readonly class PosRefundContext
                 : BigDecimal::of($snapshot['surcharge_amount'])->isEqualTo($surchargeAmount));
     }
 
-    public function validate(User $actor, Payment $payment, SalesCreditNote $credit, bool $historical = false): void
+    public function validate(User $actor, Payment $payment, SalesCreditNote $credit, bool $historical = false, ?PaymentMethod $refundMethod = null): void
     {
-        $current = self::fromPayment($actor, $payment, $credit, $historical, $this->sessionId);
+        $current = self::fromPayment($actor, $payment, $credit, $historical, $this->sessionId, $refundMethod ?? PaymentMethod::findOrFail($this->refundMethodId));
         if ($current != $this) {
             self::invalid();
         }
@@ -161,11 +162,11 @@ final readonly class PosRefundContext
             || $refund->pos_session_id === null || $refund->pos_transaction_id === null) {
             self::invalid();
         }
-        $context = self::fromPayment($actor, $payment, $refund->creditNote, $refund->status === 'posted', (int) ($refund->execution_pos_session_id ?? $refund->pos_session_id));
+        $context = self::fromPayment($actor, $payment, $refund->creditNote, $refund->status === 'posted', (int) ($refund->execution_pos_session_id ?? $refund->pos_session_id), PaymentMethod::find($refund->payment_method_id));
         if ((int) $refund->pos_session_id !== $context->sourceSessionId || (int) $refund->pos_transaction_id !== $context->transactionId
             || (int) $refund->created_by !== (int) $actor->id
             || $refund->treasury_account_id !== $context->treasuryAccountId
-            || (int) $refund->payment_method_id !== (int) $payment->payment_method_id) {
+            || $refund->payment_method_id === null) {
             self::invalid();
         }
 

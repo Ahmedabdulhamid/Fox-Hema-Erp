@@ -12,13 +12,28 @@ use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
 use App\Modules\Sales\Models\SalesInvoiceDeliveryMatch;
 use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Services\SalesReturnService;
+use App\Modules\Sales\Services\SalesReturnApprovalService;
+use App\Modules\Sales\Services\SalesReturnPostingService;
+use App\Modules\Sales\Services\SalesCreditNoteService;
+use App\Modules\Payments\Services\CustomerRefunds;
+use App\Modules\POS\Data\PosReturnContext;
+use App\Modules\Sales\Models\SalesInvoice;
+use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\PaymentMethod;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use Ramsey\Uuid\Uuid;
 
 class PosOfflineReturnSyncService
 {
+    private function derivedUuid(string $identity, string $purpose): string
+    {
+        return (string) Uuid::uuid5(Uuid::NAMESPACE_URL, 'fox-hema:pos:return:'.$identity.':'.$purpose);
+    }
+
     /**
      * @param  array<string, mixed>  $envelope
      * @return array<string, mixed>
@@ -35,10 +50,12 @@ class PosOfflineReturnSyncService
             'scope.device_id' => ['required', 'integer', 'min:1'],
             'scope.session_id' => ['required', 'integer', 'min:1'],
             'scope.cashier_id' => ['required', 'integer', 'min:1'],
-            'return' => ['required', 'array:return_date,reason,notes,items'],
+            'return' => ['required', 'array:return_date,reason,notes,items,refund_payment_method_id,external_reference'],
             'return.return_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
             'return.reason' => ['nullable', 'string', 'max:255'],
             'return.notes' => ['nullable', 'string', 'max:16000'],
+            'return.refund_payment_method_id' => ['nullable', 'integer', 'min:1'],
+            'return.external_reference' => ['nullable', 'string', 'max:191'],
             'return.items' => ['required', 'array', 'list', 'min:1', 'max:200'],
             'return.items.*' => ['required', 'array:sales_delivery_item_id,sales_invoice_item_id,quantity,disposition,notes'],
             'return.items.*.sales_delivery_item_id' => ['required', 'integer', 'min:1', 'distinct'],
@@ -88,6 +105,28 @@ class PosOfflineReturnSyncService
                     $payloadHash,
                 ),
             ), 3);
+        } catch (\Throwable $exception) {
+            $diagnosticContext = [
+                'client_transaction_id' => $clientTransactionId,
+                'source_client_transaction_id' => $sourceClientTransactionId,
+                'actor_id' => $actor->id,
+                'device_id' => $device->id,
+                'scope' => $scope,
+                'exception' => $exception::class,
+                'message' => $exception->getMessage(),
+                'trace' => $exception->getTraceAsString(),
+            ];
+
+            if (app()->environment('local')) {
+                Log::error('POS offline return synchronization failed', $diagnosticContext);
+            } else {
+                Log::error('POS offline return synchronization failed', [
+                    'client_transaction_id' => $clientTransactionId,
+                    'source_client_transaction_id' => $sourceClientTransactionId,
+                    'device_id' => $device->id,
+                ]);
+            }
+            throw $exception;
         }
     }
 
@@ -122,9 +161,6 @@ class PosOfflineReturnSyncService
             ->lockForUpdate()
             ->firstOrFail();
         abort_unless($source->transaction_type === 'sale' && $source->sync_status === 'completed'
-            && (int) $source->cashier_id === (int) $actor->id
-            && (int) $source->pos_device_id === (int) $storedDevice->id
-            && (int) $source->pos_session_id === (int) $session->id
             && (int) $source->location_id === (int) $session->location_id
             && $source->sales_order_id !== null && $source->sales_invoice_id !== null, 409);
 
@@ -151,11 +187,54 @@ class PosOfflineReturnSyncService
             return $this->assertReplay($actor, $existing, $payloadHash, (int) $source->id);
         }
 
-        $returnData = $payload['return'] + [
+        // The execution context is bound to the return document only. Refund
+        // method/reference are settlement data and must not alter its context
+        // fingerprint or be passed through the Sales return validators.
+        $returnData = [
             'sales_order_id' => (int) $source->sales_order_id,
             'sales_invoice_id' => (int) $source->sales_invoice_id,
+            'return_date' => $payload['return']['return_date'],
+            'reason' => $payload['return']['reason'] ?? null,
+            'notes' => $payload['return']['notes'] ?? null,
+            'items' => $payload['return']['items'],
         ];
-        $return = app(SalesReturnService::class)->create($actor, $returnData, $clientTransactionId);
+        $invoice = SalesInvoice::query()->whereKey($source->sales_invoice_id)->lockForUpdate()->firstOrFail();
+        $payment = Payment::query()->where('location_id', $invoice->location_id)->where('status', 'posted')
+            ->whereHas('allocations', fn ($query) => $query->where('sales_invoice_id', $invoice->id)->whereNull('released_at'))
+            ->orderBy('id')->lockForUpdate()->first();
+        if ($payment === null) {
+            throw ValidationException::withMessages(['payment_id' => __('pos.invoice_search.refund_method_required')]);
+        }
+        $refundMethod = PaymentMethod::query()->whereKey($payload['return']['refund_payment_method_id'] ?? $payment->payment_method_id)
+            ->where('is_active', true)->firstOrFail();
+        $context = PosReturnContext::forReturn($actor, (int) $session->id, $clientTransactionId, $returnData);
+        $return = app(SalesReturnService::class)->create($actor, $returnData, $clientTransactionId, $context);
+        $return = app(SalesReturnApprovalService::class)->approve($actor, $return, app(SalesReturnService::class)->revision($return), $context);
+        $return = app(SalesReturnPostingService::class)->post($actor, $return, app(SalesReturnService::class)->revision($return), $context);
+        $allocations = $return->postedAllocations()->where('sales_invoice_id', $invoice->id)->orderBy('id')->get();
+        if ($allocations->isEmpty()) {
+            throw new \LogicException('A posted POS return must contain billed invoice allocations.');
+        }
+        $creditService = app(SalesCreditNoteService::class);
+        $credit = $creditService->create($actor, [
+            'sales_return_id' => (int) $return->id,
+            'sales_invoice_id' => (int) $invoice->id,
+            'credit_date' => today()->toDateString(),
+            'reason' => $return->reason,
+            'items' => $allocations->map(fn ($allocation): array => [
+                'sales_return_posted_allocation_id' => (int) $allocation->id,
+                'quantity' => (string) $allocation->quantity,
+            ])->all(),
+        ], $this->derivedUuid((string) $return->uuid, 'credit'), $context);
+        $credit = $creditService->post($actor, $credit, $creditService->revision($credit), $context);
+        $refund = app(CustomerRefunds::class)->refundCreditNote($actor, $credit, [
+            'payment_id' => $payment->id,
+            'refund_payment_method_id' => $refundMethod->id,
+            'amount' => $credit->total_amount,
+            'refund_date' => today()->toDateString(),
+            'external_reference' => $payload['return']['external_reference'] ?? null,
+            'reason' => $payload['return']['reason'] ?? null,
+        ], $this->derivedUuid($clientTransactionId, 'refund'), (int) $session->id, $context);
         $transaction = PosTransaction::query()->create([
             'client_transaction_id' => $clientTransactionId,
             'source_pos_transaction_id' => $source->id,
@@ -164,6 +243,7 @@ class PosOfflineReturnSyncService
             'location_id' => $session->location_id,
             'cashier_id' => $actor->id,
             'sales_return_id' => $return->id,
+            'sales_credit_note_id' => $credit->id,
             'transaction_type' => 'return',
             'sync_status' => 'completed',
             'client_occurred_at' => $validated['client_occurred_at'],
@@ -175,8 +255,10 @@ class PosOfflineReturnSyncService
                 'return_uuid' => $return->uuid,
                 'return_number' => $return->return_number,
                 'return_status' => $return->status,
-                'refund_status' => 'not_started',
-                'inventory_status' => 'not_posted',
+                'credit_note_status' => $credit->status,
+                'refund_status' => $refund->status,
+                'refund_number' => $refund->refund_number,
+                'inventory_status' => 'posted',
             ],
             'attempts' => 1,
             'last_attempt_at' => now(),
@@ -201,10 +283,7 @@ class PosOfflineReturnSyncService
         app(PosOfflineAuthorizationLease::class)->authorize($actor, $scope, $authorizationToken);
         $transaction = PosTransaction::query()->where('client_transaction_id', $clientTransactionId)->firstOrFail();
         $source = PosTransaction::query()->where('client_transaction_id', $sourceClientTransactionId)->firstOrFail();
-        abort_unless((int) $source->pos_device_id === (int) $device->id
-            && (int) $source->pos_session_id === $scope['session_id']
-            && (int) $source->location_id === $scope['branch_id']
-            && (int) $source->cashier_id === (int) $actor->id, 403);
+        abort_unless((int) $source->location_id === $scope['branch_id'], 403);
 
         return $this->assertReplay($actor, $transaction, $payloadHash, (int) $source->id);
     }

@@ -3,8 +3,6 @@
 namespace App\Modules\POS\Services;
 
 use App\Modules\AccessManagement\Models\User;
-use App\Modules\Sales\Services\SalesAccess;
-use App\Modules\Sales\Services\SalesPermissions;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Crypt;
 
@@ -12,8 +10,6 @@ class PosOfflineAuthorizationLease
 {
     private const PERMISSIONS = [
         PosPermissions::RETURNS,
-        SalesPermissions::RETURNS_VIEW,
-        SalesPermissions::RETURNS_CREATE,
     ];
 
     private const LIFETIME_HOURS = 12;
@@ -24,9 +20,7 @@ class PosOfflineAuthorizationLease
      */
     public function issue(User $actor, array $scope): array
     {
-        $allowed = app(PosAccess::class)->can($actor, PosPermissions::RETURNS)
-            && app(SalesAccess::class)->allows($actor, SalesPermissions::RETURNS_VIEW, $scope['branch_id'])
-            && app(SalesAccess::class)->allows($actor, SalesPermissions::RETURNS_CREATE, $scope['branch_id']);
+        $allowed = app(PosAccess::class)->can($actor, PosPermissions::RETURNS, $scope['branch_id']);
 
         if (! $allowed) {
             return ['can_create_returns' => false, 'expires_at' => null, 'token' => null];
@@ -72,7 +66,5 @@ class PosOfflineAuthorizationLease
             && $claims['expires_at'] > now()->timestamp, 403, 'The offline return authorization has expired or changed.');
 
         app(PosAccess::class)->authorize($actor, PosPermissions::RETURNS, (int) $scope['branch_id']);
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_VIEW, (int) $scope['branch_id']);
-        app(SalesAccess::class)->authorize($actor, SalesPermissions::RETURNS_CREATE, (int) $scope['branch_id']);
     }
 }

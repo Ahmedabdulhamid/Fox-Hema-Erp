@@ -9,6 +9,7 @@ use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Payments\Data\PostedPaymentReference;
 use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\Payments\Services\CustomerAccess;
 use App\Modules\Payments\Services\CustomerPayments;
@@ -559,16 +560,15 @@ class TreasuryService
         $payment = Payment::whereKey($refund->payment_id)->lockForUpdate()->firstOrFail();
         abort_unless(CustomerRefunds::isPostingPosRefund((int) $refund->id)
             && CustomerRefunds::isProcessingPosReturn($context, $actor, $payment), 403);
-        $posRefund = $context->validateRefund($actor, $payment, $refund->creditNote, $refund->amount, $key);
+        $posRefund = $context->validateRefund($actor, $payment, $refund->creditNote, $refund->amount, $key, PaymentMethod::find($refund->payment_method_id));
         abort_unless(app(ModuleAccess::class)->isActive('treasury')
             && app(ModuleAccess::class)->isPermissionMappedToModule('treasury', TreasuryPermissions::CREATE)
             && app(ModuleAccess::class)->isPermissionMappedToModule('treasury', TreasuryPermissions::POST)
             && $refund->status === 'draft' && (int) $refund->created_by === (int) $actor->id
-            && $refund->idempotency_key === $key && $payment->paymentMethod->type === 'cash'
+            && $refund->idempotency_key === $key && PaymentMethod::find($refund->payment_method_id)?->type === 'cash'
             && (int) $refund->pos_transaction_id === $posRefund->transactionId
             && (int) $refund->pos_session_id === $posRefund->sourceSessionId
             && (int) ($refund->execution_pos_session_id ?? $refund->pos_session_id) === $posRefund->sessionId
-            && (int) $refund->payment_method_id === (int) $payment->payment_method_id
             && $posRefund->treasuryAccountId !== null && (int) $refund->treasury_account_id === $posRefund->treasuryAccountId
             && $data['type'] === 'cash_withdrawal' && $data['currency'] === 'EGP' && $data['amount'] === $refund->amount
             && $data['effective_date'] === $refund->refund_date->format('Y-m-d')

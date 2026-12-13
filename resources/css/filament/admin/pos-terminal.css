@@ -467,6 +467,12 @@
         color: var(--fox-ink);
     }
     [data-pos-terminal] .fox-pos-tenders { display: grid; gap: .5rem; }
+    [data-pos-terminal] .fox-pos-tender-row { display: grid; gap: .7rem; padding: .8rem; border: 1px solid var(--fox-border); border-radius: .85rem; background: color-mix(in srgb, var(--fox-surface) 92%, var(--fox-canvas)); }
+    [data-pos-terminal] .fox-pos-tender-row > label { display: grid; gap: .35rem; min-width: 0; color: var(--fox-muted); font-size: .76rem; font-weight: 700; line-height: 1.35; }
+    [data-pos-terminal] .fox-pos-tender-row > label input { box-sizing: border-box; width: 100%; min-height: 2.75rem; padding: .6rem .7rem; border: 1px solid var(--fox-input-border); border-radius: .65rem; background: var(--fox-input-background); color: var(--fox-ink); font-size: .95rem; }
+    [data-pos-terminal] .fox-pos-tender-row > label small { color: var(--fox-danger); font-size: .72rem; font-weight: 600; }
+    [data-pos-terminal] .fox-pos-tender-row > .fox-pos-tender-reference { grid-column: 1 / -1; }
+    [data-pos-terminal] .fox-pos-tender-reference input { min-width: 0; width: 100%; direction: ltr; text-align: start; letter-spacing: .03em; }
     [data-pos-terminal] .fox-pos-tender-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
     [data-pos-terminal] .fox-pos-tender-heading h3 { margin: 0; font-size: .87rem; }
     [data-pos-terminal] .fox-pos-tender-heading label { display: grid; gap: .25rem; color: var(--fox-muted); font-size: .75rem; }
@@ -1407,6 +1413,72 @@ html.dark [data-pos-terminal] .fox-pos-pagination button.is-selected { border-co
 [data-pos-terminal] [data-local-return-items] {
     grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
     gap: .55rem;
+}
+
+/* Mobile returns: keep every control readable and thumb-friendly in the drawer. */
+[data-pos-terminal] .fox-pos-return-payment-method-label,
+[data-pos-terminal] .fox-pos-return-reference-label,
+[data-pos-terminal] .fox-pos-return-reason-label {
+    display: grid;
+    gap: .4rem;
+    min-width: 0;
+    color: var(--fox-ink);
+    font-size: .78rem;
+    font-weight: 750;
+    line-height: 1.35;
+}
+[data-pos-terminal] .fox-pos-return-payment-method,
+[data-pos-terminal] .fox-pos-return-reference,
+[data-pos-terminal] .fox-pos-return-reason {
+    box-sizing: border-box;
+    min-height: 2.9rem;
+    width: 100%;
+    border: 1px solid var(--fox-input-border, #cbdaf0);
+    border-radius: .75rem;
+    background: var(--fox-input-background, #fff);
+    color: var(--fox-ink);
+    font-size: .95rem;
+    line-height: 1.4;
+    padding: .65rem .75rem;
+}
+[data-pos-terminal] .fox-pos-return-reference::placeholder,
+[data-pos-terminal] .fox-pos-return-reason::placeholder { color: var(--fox-muted); opacity: .8; }
+[data-pos-terminal] .fox-pos-return-payment-method:focus,
+[data-pos-terminal] .fox-pos-return-reference:focus,
+[data-pos-terminal] .fox-pos-return-reason:focus { border-color: var(--fox-action); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fox-action) 18%, transparent); outline: 0; }
+[data-pos-terminal] .fox-pos-return-notification {
+    inset-block-start: max(.75rem, env(safe-area-inset-top));
+    inset-inline: .75rem;
+    width: auto;
+    max-width: 28rem;
+    margin-inline-start: auto;
+    padding: .9rem 1rem;
+    border-radius: 1rem;
+    font-size: .9rem;
+    box-shadow: 0 .75rem 2rem rgb(15 23 42 / 20%);
+}
+[data-pos-terminal] .fox-pos-return-notification::before { display: inline-block; margin-inline-end: .45rem; font-weight: 900; }
+[data-pos-terminal] .fox-pos-return-notification[data-state="success"]::before { content: '✓'; }
+[data-pos-terminal] .fox-pos-return-notification[data-state="error"]::before { content: '!'; }
+@media (max-width: 42rem) {
+    [data-pos-terminal] .fox-pos-payment-modal { width: 100%; max-height: 96dvh; padding: .85rem; border-radius: 1rem; }
+    [data-pos-terminal] .fox-pos-payment-modal header { align-items: flex-start; }
+    [data-pos-terminal] .fox-pos-payment-total { padding: .8rem; border-radius: .8rem; }
+    [data-pos-terminal] .fox-pos-payment-total strong { font-size: 1.1rem; }
+    [data-pos-terminal] .fox-pos-payment-customer { grid-template-columns: minmax(0, 1fr); gap: .7rem; }
+    [data-pos-terminal] .fox-pos-tender-row { padding: .75rem; gap: .65rem; }
+    [data-pos-terminal] .fox-pos-tender-row > label input { min-height: 3rem; font-size: 1rem; }
+    [data-pos-terminal] .fox-pos-payment-modal footer { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; padding-block: .7rem; }
+    [data-pos-terminal] .fox-pos-payment-modal footer button { width: 100%; min-height: 3rem; }
+    [data-pos-terminal] .fox-pos-drawer { width: 100vw; border-radius: 1rem 0 0 1rem; }
+    [data-pos-terminal] .fox-pos-drawer-heading { padding: .9rem 1rem; }
+    [data-pos-terminal] :is(.fox-pos-return-workspace, .fox-pos-drawer-content) { padding: .8rem .75rem calc(1rem + env(safe-area-inset-bottom)); }
+    [data-pos-terminal] .fox-pos-return-form { gap: .75rem; }
+    [data-pos-terminal] .fox-pos-return-item { grid-template-columns: 3.75rem minmax(0, 1fr); padding: .7rem; border-radius: .8rem; }
+    [data-pos-terminal] .fox-pos-return-image { width: 3.75rem; height: 3.75rem; }
+    [data-pos-terminal] .fox-pos-return-fields { grid-template-columns: minmax(0, 1fr); }
+    [data-pos-terminal] .fox-pos-return-summary { padding: .75rem; border-radius: .8rem; font-size: .9rem; }
+    [data-pos-terminal] [data-local-return-complete] { min-height: 3.1rem; border-radius: .85rem; font-size: .95rem; }
 }
 
 [data-pos-terminal] .fox-pos-return-item {

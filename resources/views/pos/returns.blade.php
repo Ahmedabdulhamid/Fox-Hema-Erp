@@ -283,9 +283,9 @@
                                 <span>{{ __('pos.invoice_search.refund_method') }}</span>
                                 <select wire:model.live="posRefundPaymentId">
                                     <option value="">{{ __('pos.invoice_search.select_refund_method') }}</option>
-                                    @foreach ($returnInvoice['payments'] as $payment)
+                                    @foreach ($returnInvoice['refund_payment_methods'] as $payment)
                                         <option value="{{ $payment['id'] }}">
-                                            {{ $payment['method'] }} · {{ \App\Models\MoneyFormatter::format($payment['amount'], $returnInvoice['currency']) }}
+                                            {{ $payment['method'] }}
                                         </option>
                                     @endforeach
                                 </select>
@@ -303,7 +303,7 @@
                                 </label>
                             @endif
                         </div>
-                        @if ($returnInvoice['payments'] === [])
+                        @if ($returnInvoice['refund_payment_methods'] === [])
                             <p class="fox-pos-return-modal-notice">{{ __('pos.invoice_search.no_eligible_refund_method') }}</p>
                         @endif
                         <p class="fox-pos-return-modal-notice">{{ __('pos.invoice_search.online_notice') }}</p>

@@ -1341,6 +1341,16 @@ function mountOfflineUi(panel) {
     completeReturn.type = 'button';
     completeReturn.dataset.localReturnComplete = '';
     const returnReason = makeElement('textarea', 'fox-pos-return-reason');
+    const returnPaymentMethod = makeElement('select', 'fox-pos-return-payment-method');
+    returnPaymentMethod.dataset.localReturnPaymentMethod = '';
+    const returnReference = makeElement('input', 'fox-pos-return-reference');
+    returnReference.type = 'text';
+    returnReference.dataset.localReturnReference = '';
+    returnReference.placeholder = labels.transactionReference || 'Transaction reference';
+    const offlineReturnPaymentLabel = makeElement('label', 'fox-pos-return-payment-method-label', labels.paymentMethod || 'Payment method');
+    offlineReturnPaymentLabel.append(returnPaymentMethod);
+    const referenceLabel = makeElement('label', 'fox-pos-return-reference-label', labels.transactionReference || 'Transaction reference');
+    referenceLabel.append(returnReference);
     returnReason.maxLength = 255;
     returnReason.rows = 2;
     returnReason.placeholder = labels.returnReasonPlaceholder;
@@ -1364,7 +1374,7 @@ function mountOfflineUi(panel) {
     const sourceLabel = makeElement('label', 'fox-pos-return-source-label', labels.returnSource);
     sourceLabel.append(returnSourcePicker);
     returnNote.className = 'fox-pos-return-notice';
-    returnForm.append(returnAvailability, sourceLabel, returnItems, returnSummary, reasonLabel, returnNote, completeReturn,
+    returnForm.append(returnAvailability, sourceLabel, returnItems, returnSummary, offlineReturnPaymentLabel, referenceLabel, reasonLabel, returnNote, completeReturn,
         makeElement('p', 'fox-pos-return-hint', labels.returnSourcesHint));
     returns.append(returnStatus, authorizationRow, returnForm, returnHistory);
     const receipt = makeElement('section', 'fox-pos-receipt');
@@ -1382,7 +1392,7 @@ function mountOfflineUi(panel) {
         cashChangeLabel, addAnotherMethod, additionalMethodLabel, additionalMethod, cancelAdditionalMethod,
         cashLabel, cashReceived, complete: completeSale, closePayment, cancelPayment, receipt, sales,
         returns, returnSourceSearch, returnSourceDropdown, returnSourcePicker, returnSourcePagination, returnSourcePrevious, returnSourcePage, returnSourceNext,
-        returnItems, returnSummary, returnReason, completeReturn, returnHistory, returnHistoryPagination, returnHistoryPrevious, returnHistoryPage, returnHistoryNext,
+        returnItems, returnSummary, returnReason, returnPaymentMethod, returnReference, referenceLabel, completeReturn, returnHistory, returnHistoryPagination, returnHistoryPrevious, returnHistoryPage, returnHistoryNext,
         returnStatus, returnNotification, returnAvailability, refreshReturns, returnForm, returnAuthorization,
     };
 }
@@ -2274,7 +2284,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             row.append(amountLabel);
             if (surchargeDetails) row.append(surchargeDetails);
             if (method.requires_reference && method.type !== 'cash') {
-                const referenceLabel = makeElement('label');
+                const referenceLabel = makeElement('label', 'fox-pos-tender-reference');
                 referenceLabel.append(makeElement('span', '', labels.reference));
                 const reference = makeElement('input');
                 reference.type = 'text';
@@ -2702,6 +2712,27 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     };
 
     const renderReturnForm = (scopedSales, returns) => {
+        const methods = (catalog?.payment_methods || []).filter((method) => method && (method.is_active === undefined || method.is_active));
+        const currentMethod = Number(elements.returnPaymentMethod.value || 0);
+        elements.returnPaymentMethod.replaceChildren(...methods.map((method) => {
+            const option = makeElement('option');
+            option.value = String(method.id);
+            option.textContent = method.name || method.code || `#${method.id}`;
+            return option;
+        }));
+        if (methods.some((method) => Number(method.id) === currentMethod)) {
+            elements.returnPaymentMethod.value = String(currentMethod);
+        } else if (methods[0]) {
+            elements.returnPaymentMethod.value = String(methods[0].id);
+        }
+        const selectedMethod = methods.find((method) => Number(method.id) === Number(elements.returnPaymentMethod.value));
+        elements.referenceLabel.hidden = !selectedMethod?.requires_reference;
+        elements.returnReference.hidden = !selectedMethod?.requires_reference;
+        elements.returnReference.required = Boolean(selectedMethod?.requires_reference);
+        if (!elements.returnPaymentMethod.dataset.bound) {
+            elements.returnPaymentMethod.addEventListener('change', () => renderReturnForm(scopedSales, returns));
+            elements.returnPaymentMethod.dataset.bound = '1';
+        }
         const authorized = hasReturnAuthorization() && !catalog?.return_sources_refresh_failed;
         const reservations = new Map();
         for (const entry of returns) {
@@ -3726,6 +3757,19 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             return;
         }
         elements.returnReason.setCustomValidity('');
+        const refundMethod = (catalog?.payment_methods || []).find((method) => Number(method.id) === Number(elements.returnPaymentMethod.value));
+        if (!refundMethod) {
+            notifyReturnOutcome(labels.paymentMethodRequired || 'Select a payment method.', true);
+            return;
+        }
+        const externalReference = String(elements.returnReference.value || '').trim();
+        if (refundMethod.requires_reference && !externalReference) {
+            elements.returnReference.setCustomValidity(labels.referenceRequired);
+            elements.returnReference.reportValidity();
+            notifyReturnOutcome(labels.referenceRequired, true);
+            return;
+        }
+        elements.returnReference.setCustomValidity('');
         savingReturn = true;
         elements.completeReturn.disabled = true;
         try {
@@ -3763,6 +3807,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                     return_date: occurredAt.slice(0, 10),
                     reason: returnReason,
                     notes: null,
+                    refund_payment_method_id: Number(refundMethod.id),
+                    external_reference: externalReference || null,
                     items,
                 },
                 status: 'queued',

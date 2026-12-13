@@ -6,6 +6,7 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\AccessManagement\Services\ModuleRegistryLock;
 use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\Payments\Services\PaymentsPermissions;
 use App\Modules\POS\Models\PosDevice;
 use App\Modules\POS\Models\PosSession;
@@ -45,7 +46,7 @@ final readonly class PosReturnContext
         ModuleRegistryLock::acquire();
         if ((int) $actor->id !== $this->cashierId || strtolower($submissionId) !== $this->submissionId
             || ! hash_equals($this->payloadHash, self::hash($data))
-            || array_diff(array_keys($data), ['sales_order_id', 'sales_invoice_id', 'return_date', 'reason', 'items']) !== []
+            || array_diff(array_keys($data), ['sales_order_id', 'sales_invoice_id', 'return_date', 'reason', 'notes', 'items']) !== []
             || ! isset($data['items']) || ! is_array($data['items']) || $data['items'] === []) {
             self::invalid();
         }
@@ -154,7 +155,7 @@ final readonly class PosReturnContext
         }
     }
 
-    public function validateRefund(User $actor, Payment $payment, SalesCreditNote $credit, string $amount, string $key): PosRefundContext
+    public function validateRefund(User $actor, Payment $payment, SalesCreditNote $credit, string $amount, string $key, ?PaymentMethod $refundMethod = null): PosRefundContext
     {
         abort_unless((int) auth()->id() === (int) $actor->id, 403);
         $modules = app(ModuleAccess::class);
@@ -176,7 +177,7 @@ final readonly class PosReturnContext
             self::invalid();
         }
 
-        return PosRefundContext::fromPayment($actor, $payment, $credit, false, $this->sessionId);
+        return PosRefundContext::fromPayment($actor, $payment, $credit, false, $this->sessionId, $refundMethod);
     }
 
     public function validateRefundPayment(User $actor, Payment $payment): SalesCreditNote

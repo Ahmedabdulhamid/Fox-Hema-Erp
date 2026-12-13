@@ -198,9 +198,9 @@ class PosDeviceManagement
     /**
      * @param  list<array{payment_method_id: int|string, treasury_account_id: int|string|null, is_active: bool}>  $paymentMethods
      */
-    public function configurePaymentMethods(User $actor, PosDevice $device, array $paymentMethods): PosDevicePaymentMethod
+    public function configurePaymentMethods(User $actor, PosDevice $device, array $paymentMethods, bool $preserveExisting = false): PosDevicePaymentMethod
     {
-        return DB::transaction(function () use ($actor, $device, $paymentMethods): PosDevicePaymentMethod {
+        return DB::transaction(function () use ($actor, $device, $paymentMethods, $preserveExisting): PosDevicePaymentMethod {
             ModuleRegistryLock::acquire();
             $storedDevice = PosDevice::whereKey($device->getKey())->lockForUpdate()->firstOrFail();
             app(PosAccess::class)->authorize($actor, PosPermissions::DEVICES_MANAGE, (int) $storedDevice->location_id);
@@ -230,6 +230,20 @@ class PosDeviceManagement
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('payment_method_id');
+            if ($preserveExisting) {
+                foreach ($existing as $configuration) {
+                    if (in_array((int) $configuration->payment_method_id, $methodIds, true)) {
+                        continue;
+                    }
+
+                    $validated[] = [
+                        'payment_method_id' => $configuration->payment_method_id,
+                        'treasury_account_id' => $configuration->treasury_account_id,
+                        'is_active' => (bool) $configuration->is_active,
+                    ];
+                    $methodIds[] = (int) $configuration->payment_method_id;
+                }
+            }
             if ($validated === [] && $existing->isEmpty()) {
                 throw ValidationException::withMessages([
                     'payment_methods' => __('pos.validation.payment_configuration_required'),

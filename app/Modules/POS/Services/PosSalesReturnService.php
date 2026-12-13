@@ -4,6 +4,7 @@ namespace App\Modules\POS\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\Payments\Services\CustomerRefunds;
 use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Models\PosDevice;
@@ -35,7 +36,7 @@ class PosSalesReturnService
      *     sales_invoice_id: int,
      *     items: list<array{sales_delivery_item_id: int, sales_invoice_item_id: int, quantity: int|string, disposition: string, notes?: ?string}>,
      *     reason: string,
-     *     payment_id?: ?int,
+     *     refund_payment_method_id?: ?int,
      *     external_reference?: ?string
      * } $data
      * @return array<string, mixed>
@@ -45,10 +46,12 @@ class PosSalesReturnService
         abort_unless(request()->isMethod('POST') && ! request()->routeIs('pos.offline.*'), 409);
         $validated = Validator::make($data + [
             'client_transaction_id' => $clientTransactionId,
+            'refund_payment_method_id' => null,
             'payment_id' => null,
         ], [
             'client_transaction_id' => ['required', 'uuid', 'lowercase'],
             'sales_invoice_id' => ['required', 'integer', 'min:1'],
+            'refund_payment_method_id' => ['nullable', 'integer', 'min:1'],
             'payment_id' => ['nullable', 'integer', 'min:1'],
             'external_reference' => ['nullable', 'string', 'max:191'],
             'reason' => ['required', 'string', 'max:255'],
@@ -126,13 +129,17 @@ class PosSalesReturnService
             ->firstOrFail();
         abort_unless((int) $invoice->location_id === (int) $session->location_id, 403);
         app(SalesInvoiceService::class)->verifyPosted($invoice);
-        $payment = $data['payment_id'] === null ? null : Payment::query()
-            ->whereKey((int) $data['payment_id'])
+        $payment = Payment::query()
             ->where('location_id', $invoice->location_id)
             ->where('status', 'posted')
             ->whereHas('allocations', fn ($query) => $query->where('sales_invoice_id', $invoice->id)->whereNull('released_at'))
+            ->orderBy('id')
             ->lockForUpdate()
-            ->firstOrFail();
+            ->first();
+        $refundMethodId = $data['refund_payment_method_id'] ?? null;
+        $refundMethod = $refundMethodId === null
+            ? ($payment === null ? null : PaymentMethod::query()->whereKey($payment->payment_method_id)->first())
+            : PaymentMethod::query()->whereKey((int) $refundMethodId)->where('is_active', true)->firstOrFail();
 
         app(SalesReturnQuantityService::class)->assertAvailable($data['items']);
         $available = collect(app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id] ?? [])
@@ -168,6 +175,7 @@ class PosSalesReturnService
                 }
                 $refund = app(CustomerRefunds::class)->refundCreditNote($actor, $credit, [
                     'payment_id' => $payment->id,
+                    'refund_payment_method_id' => $refundMethod?->id,
                     'amount' => $credit->total_amount,
                     'refund_date' => today()->toDateString(),
                     'external_reference' => $data['external_reference'] ?? null,

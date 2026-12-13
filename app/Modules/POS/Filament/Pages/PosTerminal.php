@@ -753,17 +753,12 @@ class PosTerminal extends Page
             'after_id' => ['required', 'integer', 'min:0'],
         ])->validate();
         app(PosAccess::class)->authorize($this->actor(), PosPermissions::RETURNS, $this->branchId());
-        app(SalesAccess::class)->authorize($this->actor(), SalesPermissions::RETURNS_VIEW, $this->branchId());
-        app(SalesAccess::class)->authorize($this->actor(), SalesPermissions::RETURNS_CREATE, $this->branchId());
 
         $transactions = PosTransaction::query()
             ->select(['id', 'client_transaction_id', 'sales_invoice_id', 'created_at'])
             ->when($clientTransactionIds !== null, fn ($query) => $query->whereIn('client_transaction_id', $clientTransactionIds))
             ->where('id', '>', $afterId)
-            ->where('pos_session_id', $this->posSessionId)
-            ->where('pos_device_id', $this->currentSession->pos_device_id)
             ->where('location_id', $this->branchId())
-            ->where('cashier_id', $this->actor()->id)
             ->where('transaction_type', 'sale')
             ->where('sync_status', 'completed')
             ->whereNotNull('sales_invoice_id')

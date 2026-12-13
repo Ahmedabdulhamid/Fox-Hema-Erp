@@ -86,6 +86,9 @@
         </p>
         @include('pos.terminal-navigation', [
             'navigationEnabled' => $this->offlineScope !== null,
+            {{-- Keep the normal page link in the server-rendered shell. The offline
+                 client intercepts it and opens the local returns drawer when needed. --}}
+            'returnsOffline' => false,
             'cashRefundAction' => $this->posCashRefundAction,
             'cashInAction' => $this->cashInAction,
             'cashOutAction' => $this->cashOutAction,
