@@ -5,6 +5,7 @@ namespace App\Modules\POS\Services;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\Payment;
 use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\Payments\Services\CustomerRefunds;
 use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Models\PosDevice;
@@ -129,16 +130,26 @@ class PosSalesReturnService
             ->firstOrFail();
         abort_unless((int) $invoice->location_id === (int) $session->location_id, 403);
         app(SalesInvoiceService::class)->verifyPosted($invoice);
-        $payment = Payment::query()
+        $sourceTransaction = PosTransaction::query()
+            ->where('sales_invoice_id', $invoice->id)
+            ->where('transaction_type', 'sale')
+            ->where('sync_status', 'completed')
             ->where('location_id', $invoice->location_id)
-            ->where('status', 'posted')
-            ->whereHas('allocations', fn ($query) => $query->where('sales_invoice_id', $invoice->id)->whereNull('released_at'))
             ->orderBy('id')
             ->lockForUpdate()
             ->first();
+        $payments = Payment::query()
+            ->where('pos_transaction_id', $sourceTransaction?->id ?? 0)
+            ->where('location_id', $invoice->location_id)
+            ->where('status', 'posted')
+            ->where('direction', 'in')
+            ->whereHas('allocations', fn ($query) => $query->where('sales_invoice_id', $invoice->id))
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
         $refundMethodId = $data['refund_payment_method_id'] ?? null;
         $refundMethod = $refundMethodId === null
-            ? ($payment === null ? null : PaymentMethod::query()->whereKey($payment->payment_method_id)->first())
+            ? ($payments->isEmpty() ? null : PaymentMethod::query()->whereKey($payments->first()->payment_method_id)->first())
             : PaymentMethod::query()->whereKey((int) $refundMethodId)->where('is_active', true)->firstOrFail();
 
         app(SalesReturnQuantityService::class)->assertAvailable($data['items']);
@@ -165,27 +176,25 @@ class PosSalesReturnService
         $returnStatus = $return->status;
 
         $credit = $this->createCreditNote($actor, $return, $invoice, $context);
-        $refund = null;
+        $refunds = collect();
         if ($return->status === 'posted') {
             if (BigDecimal::of($credit->total_amount)->isPositive()) {
-                if ($payment === null) {
+                if ($payments->isEmpty()) {
                     throw ValidationException::withMessages([
                         'payment_id' => __('pos.invoice_search.refund_method_required'),
                     ]);
                 }
-                $refund = app(CustomerRefunds::class)->refundCreditNote($actor, $credit, [
-                    'payment_id' => $payment->id,
+                $refunds = app(CustomerRefunds::class)->refundPosReturnAcrossReceipts($actor, $credit, $payments, [
                     'refund_payment_method_id' => $refundMethod?->id,
                     'amount' => $credit->total_amount,
                     'refund_date' => today()->toDateString(),
                     'external_reference' => $data['external_reference'] ?? null,
                     'reason' => $data['reason'],
-                ], $this->derivedUuid($clientTransactionId, 'refund'), (int) $session->id, $context);
+                ], (int) $session->id, $context);
             }
         }
 
-        $sourceTransaction = PosTransaction::query()->where('sales_invoice_id', $invoice->id)
-            ->where('transaction_type', 'sale')->where('sync_status', 'completed')->first();
+        $refundNumbers = $refunds->pluck('refund_number')->values()->all();
         $result = [
             'invoice_number' => $invoice->invoice_number,
             'return_uuid' => $return->uuid,
@@ -194,9 +203,13 @@ class PosSalesReturnService
             'credit_note_number' => $credit?->credit_note_number,
             'credit_note_status' => $credit?->status ?? 'not_started',
             'credit_amount' => $credit === null ? null : (string) $credit->total_amount,
-            'refund_status' => $refund?->status ?? 'not_started',
-            'refund_number' => $refund?->refund_number,
-            'refund_amount' => $refund === null ? null : (string) $refund->amount,
+            'refund_status' => $refunds->isEmpty() ? 'not_started' : ($refunds->every(fn (PaymentRefund $refund): bool => $refund->status === 'posted') ? 'posted' : 'draft'),
+            'refund_number' => $refundNumbers[0] ?? null,
+            'refund_numbers' => $refundNumbers,
+            'refund_amount' => $refunds->isEmpty() ? null : (string) $refunds->reduce(
+                fn (BigDecimal $amount, PaymentRefund $refund): BigDecimal => $amount->plus($refund->amount),
+                BigDecimal::of('0.0000'),
+            ),
             'inventory_status' => $return->status === 'posted' ? 'posted' : 'not_posted',
         ];
         $transaction = PosTransaction::query()->create([

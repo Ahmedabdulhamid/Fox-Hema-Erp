@@ -12,12 +12,14 @@ use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\POS\Data\PosRefundContext;
 use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\Sales\Models\SalesCreditNote;
+use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Services\SalesAccess;
 use App\Modules\Sales\Services\SalesCreditNoteService;
 use App\Modules\Sales\Services\SalesPermissions;
 use App\Modules\Treasury\Models\TreasuryOperation;
 use App\Modules\Treasury\Services\TreasuryService;
 use Brick\Math\BigDecimal;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -109,6 +111,80 @@ class CustomerRefunds
             }
 
             return $this->post($actor, $this->createDraft($actor, $data, $key, $posContext, $returnContext), $returnContext);
+        }, 3);
+    }
+
+    /**
+     * @param  Collection<int, Payment>  $payments
+     * @param  array{
+     *     refund_payment_method_id?: ?int,
+     *     amount: string,
+     *     refund_date: string,
+     *     external_reference?: ?string,
+     *     reason: string
+     * }  $data
+     * @return Collection<int, PaymentRefund>
+     */
+    public function refundPosReturnAcrossReceipts(
+        User $actor,
+        SalesCreditNote $credit,
+        Collection $payments,
+        array $data,
+        int $posSessionId,
+        PosReturnContext $returnContext,
+    ): Collection {
+        return DB::transaction(function () use ($actor, $credit, $payments, $data, $posSessionId, $returnContext): Collection {
+            $credit = SalesCreditNote::query()->whereKey($credit->id)->lockForUpdate()->firstOrFail();
+            $invoice = $credit->salesInvoice()->lockForUpdate()->firstOrFail();
+            $paymentIds = $payments->modelKeys();
+            if ($paymentIds === [] || count($paymentIds) !== count(array_unique($paymentIds))) {
+                app(CustomerAccess::class)->invalid('payment_id', 'pos.validation.cash_refund_context');
+            }
+            $payments = Payment::query()->whereIn('id', $paymentIds)->orderBy('id')->lockForUpdate()->get();
+            if ($payments->count() !== count($paymentIds)) {
+                app(CustomerAccess::class)->invalid('payment_id', 'pos.validation.cash_refund_context');
+            }
+
+            $refundMethod = PaymentMethod::query()
+                ->whereKey($data['refund_payment_method_id'] ?? $payments->first()->payment_method_id)
+                ->where('is_active', true)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $remainingAmount = BigDecimal::of($data['amount']);
+            if (! $remainingAmount->isPositive() || ! $remainingAmount->isEqualTo($credit->total_amount)) {
+                app(CustomerAccess::class)->invalid('amount', 'payments.refund_exceeds_balance');
+            }
+
+            $refunds = collect();
+            foreach ($payments as $payment) {
+                $capacity = BigDecimal::of($this->posReturnReceiptCapacity($actor, $payment, $invoice, $returnContext));
+                $refundAmount = BigDecimal::min($remainingAmount, $capacity)->toScale(4);
+                if (! $refundAmount->isPositive()) {
+                    continue;
+                }
+
+                $refundKey = $refundAmount->isEqualTo($remainingAmount) && $refundAmount->isEqualTo($credit->total_amount)
+                    ? $returnContext->refundIdempotencyKey()
+                    : $returnContext->refundIdempotencyKey($payment);
+                $refunds->push($this->refundCreditNote($actor, $credit, [
+                    'payment_id' => $payment->id,
+                    'refund_payment_method_id' => $refundMethod->id,
+                    'amount' => (string) $refundAmount,
+                    'refund_date' => $data['refund_date'],
+                    'external_reference' => $data['external_reference'] ?? null,
+                    'reason' => $data['reason'],
+                ], $refundKey, $posSessionId, $returnContext));
+                $remainingAmount = $remainingAmount->minus($refundAmount);
+                if ($remainingAmount->isZero()) {
+                    break;
+                }
+            }
+
+            if ($remainingAmount->isPositive()) {
+                app(CustomerAccess::class)->invalid('amount', 'payments.refund_exceeds_balance');
+            }
+
+            return $refunds;
         }, 3);
     }
 
@@ -375,6 +451,57 @@ class CustomerRefunds
         $baseRemaining = BigDecimal::max('0', BigDecimal::of($payment->base_amount ?? $payment->amount)->minus($refunded));
 
         return (string) BigDecimal::min($available, $baseRemaining)->toScale(4);
+    }
+
+    private function posReturnReceiptCapacity(
+        User $actor,
+        Payment $payment,
+        SalesInvoice $invoice,
+        PosReturnContext $returnContext,
+    ): string {
+        $identity = spl_object_id($returnContext);
+        if (isset(self::$processingPosReturns[$identity])) {
+            abort(403);
+        }
+        self::$processingPosReturns[$identity] = ['actor' => (int) $actor->id, 'payment' => (int) $payment->id];
+
+        try {
+            $available = BigDecimal::of($this->availablePaymentAmount($payment, $actor, true, $returnContext));
+            $allocations = PaymentAllocation::query()
+                ->where('payment_id', $payment->id)
+                ->where('sales_invoice_id', $invoice->id)
+                ->whereNull('released_at')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get(['amount']);
+            $allocatedToInvoice = BigDecimal::of('0.0000');
+            foreach ($allocations as $allocation) {
+                $allocatedToInvoice = $allocatedToInvoice->plus($allocation->amount);
+            }
+            $invoiceBalance = app(CustomerFinancials::class)->invoice(
+                $actor,
+                $invoice,
+                true,
+                returnContext: $returnContext,
+                returnPayment: $payment,
+            );
+            $refunded = BigDecimal::of((string) PaymentRefund::query()
+                ->where('payment_id', $payment->id)
+                ->where('status', 'posted')
+                ->whereNull('recovered_at')
+                ->sum('amount'));
+            $receiptBalance = BigDecimal::max(
+                '0',
+                BigDecimal::of($payment->base_amount ?? $payment->amount)->minus($refunded),
+            );
+
+            return (string) BigDecimal::min(
+                $receiptBalance,
+                $available->plus(BigDecimal::min($allocatedToInvoice, $invoiceBalance['excess_allocation'])),
+            )->toScale(4);
+        } finally {
+            unset(self::$processingPosReturns[$identity]);
+        }
     }
 
     private function credit(User $actor, Payment $payment, int $creditId, ?PosReturnContext $returnContext = null): SalesCreditNote

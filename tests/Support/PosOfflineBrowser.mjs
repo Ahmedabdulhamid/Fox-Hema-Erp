@@ -5,7 +5,7 @@ import { readFile, rm, mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 
@@ -301,7 +301,7 @@ function terminalPage(scope, sync, context = `test-${Object.values(scope).join('
                             page, last_page: 1,
                         },
                         payment_methods: [{ id: 11, name: 'Cash', type: 'cash' }],
-                        return_authorization: ${returnSources.length > 0
+                        return_authorization: ${returnSources.length > 0 || returnSync
         ? "{ can_create_returns: true, expires_at: new Date(Date.now() + 3600000).toISOString(), token: 'test-return-token' }"
         : 'null'},
                     };
@@ -310,6 +310,15 @@ function terminalPage(scope, sync, context = `test-${Object.values(scope).join('
                     const sales = ${returnSourcesJson}.filter((sale) => sale.id > afterId);
                     const page = sales.slice(0, 100);
                     return { scope, sales: page, next_after_id: sales.length > 100 ? page.at(-1).id : null };
+                },
+                async offlineReturnAuthorization() {
+                    return {
+                        scope,
+                        context,
+                        return_authorization: ${returnSources.length > 0 || returnSync
+        ? "{ can_create_returns: true, expires_at: new Date(Date.now() + 3600000).toISOString(), token: 'test-return-token' }"
+        : 'null'},
+                    };
                 },
             };
             globalThis.testWire = wire;
@@ -348,8 +357,50 @@ test('offline return selector searches and paginates every cached invoice', { ti
     });
     const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
     const numericFormat = await readFile(new URL('../../resources/js/numeric-format.js', import.meta.url));
-    const page = terminalPage(scope, false, undefined, false, returnSources);
+    const { assets } = await posUiAssets();
+    const manifest = JSON.parse(await readFile(new URL('../../public/build/manifest.json', import.meta.url), 'utf8'));
+    const themeUrl = `/build/${manifest['resources/css/filament/admin/theme.css'].file}`;
+    const returnsCssUrl = `/build/${manifest['resources/css/filament/admin/pos-terminal.css'].file}`;
+    const returnTranslations = Object.fromEntries(['ar', 'en'].map((locale) => [locale,
+        JSON.parse(execFileSync('php', ['-r', 'echo json_encode((require $argv[1])["offline"]);', `lang/${locale}/pos.php`], { encoding: 'utf8', windowsHide: true })),
+    ]));
+    const page = terminalPage(scope, false, undefined, false, returnSources)
+        .replace('<main data-pos-terminal>', `<link rel="stylesheet" href="${themeUrl}"><link rel="stylesheet" href="${returnsCssUrl}"><main class="fox-pos-terminal" data-pos-terminal>`);
+    const worker = await readFile(new URL('../../resources/js/pos-service-worker.js', import.meta.url), 'utf8');
+    const configuration = { version: 'returns-layout', terminal: '/terminal',
+        shell: offlineShellPage(scope).replace('data-pos-local data-pos-context', 'data-pos-return-sync-url="/return-sync" data-pos-csrf="test" data-pos-local data-pos-context'),
+        assets: Object.fromEntries([...assets].map(([url, data]) => [url, createHash('sha256').update(data).digest('hex')])) };
+    let synchronizedReturns = 0;
+    let disconnected = false;
     const server = createServer((request, response) => {
+        if (disconnected) {
+            request.socket.destroy();
+            return;
+        }
+        if (request.url === '/sw.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript' });
+            response.end(worker.replace('__POS_SHELL_CONFIG__', JSON.stringify(configuration)));
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/return-sync') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                synchronizedReturns += 1;
+                assert.equal(envelope.return.notes, 'Keep original packaging');
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ client_transaction_id: envelope.client_transaction_id, status: 'completed',
+                    result: { return_number: 'RET-LAYOUT-1', return_status: 'posted', credit_note_status: 'posted',
+                        refund_status: 'posted', inventory_status: 'posted' } }));
+            });
+            return;
+        }
+        if (assets.has(request.url)) {
+            response.writeHead(200, { 'Content-Type': request.url.endsWith('.css') ? 'text/css' : request.url.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' });
+            response.end(assets.get(request.url));
+            return;
+        }
         if (request.url === '/pos-offline.js') {
             response.writeHead(200, { 'Content-Type': 'text/javascript' });
             response.end(source);
@@ -375,8 +426,10 @@ test('offline return selector searches and paginates every cached invoice', { ti
             });
             return;
         }
-        response.writeHead(200, { 'Content-Type': 'text/html' });
-        response.end(page);
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        const locale = request.url.includes('locale=ar') ? 'ar' : 'en';
+        response.end(page.replace('data-pos-terminal>', `data-pos-terminal lang="${locale}">`)
+            .replace('wire, scope);', `wire, scope, { labels: ${JSON.stringify(returnTranslations[locale])} });`));
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-return-selector-'));
@@ -386,11 +439,45 @@ test('offline return selector searches and paginates every cached invoice', { ti
         browser = await launchBrowser(profile);
         await browser.navigate(`http://127.0.0.1:${server.address().port}/terminal`);
         await browser.wait('globalThis.testReady === true', 'return invoices loaded');
+        await browser.wait('document.readyState === "complete"', 'return stylesheet loaded');
+        await browser.evaluate(`(async () => { await navigator.serviceWorker.register('/sw.js', { scope: '/' }); await navigator.serviceWorker.ready; })()`);
+        await browser.wait('navigator.serviceWorker.controller !== null', 'returns offline shell ready');
         assert.equal(await browser.evaluate("document.querySelector('[data-pos-local]').hidden"), true);
 
         await browser.setOffline(true);
         await browser.wait('navigator.onLine === false && document.querySelector("[data-pos-local]").hidden === false',
             'offline return selector shown');
+        await browser.evaluate(`document.querySelector('#pos-returns-drawer').showModal()`);
+        const artifactDirectory = new URL('../../storage/framework/testing/pos-browser/', import.meta.url);
+        await mkdir(artifactDirectory, { recursive: true });
+        for (const direction of ['rtl', 'ltr']) {
+            await browser.setOffline(false);
+            await browser.navigate(`http://127.0.0.1:${server.address().port}/terminal?locale=${direction === 'rtl' ? 'ar' : 'en'}`);
+            await browser.wait('globalThis.testReady === true && document.readyState === "complete"', 'localized returns loaded');
+            await browser.setOffline(true);
+            await browser.evaluate(`document.querySelector('#pos-returns-drawer').showModal()`);
+            await browser.evaluate(`document.querySelector('[data-pos-terminal]').dir = '${direction}'`);
+            for (const [width, height] of [[1920, 1080], [1366, 768], [768, 1024], [390, 844], [360, 800]]) {
+                await browser.resize(width, height);
+                const metrics = await browser.evaluate(`(() => {
+                    const dialog = document.querySelector('#pos-returns-drawer');
+                    const bounds = dialog.getBoundingClientRect();
+                    const details = dialog.querySelector('.fox-pos-return-details').getBoundingClientRect();
+                    const products = dialog.querySelector('.fox-pos-return-products').getBoundingClientRect();
+                    const save = dialog.querySelector('[data-local-return-complete]').getBoundingClientRect();
+                    return { overflow: dialog.scrollWidth - dialog.clientWidth, left: bounds.left, right: bounds.right,
+                        detailsRight: details.right, productsLeft: products.left, detailsBottom: details.bottom,
+                        productsTop: products.top, saveTop: save.top, saveBottom: save.bottom };
+                })()`);
+                assert.ok(metrics.overflow <= 1 && metrics.left >= -1 && metrics.right <= width + 1, `${direction}/${width}: ${JSON.stringify(metrics)}`);
+                if (width > 900) assert.ok(metrics.detailsRight <= metrics.productsLeft, 'return items remain to the right of the form');
+                else {
+                    assert.ok(metrics.detailsBottom <= metrics.productsTop, 'mobile return sections stack');
+                    assert.ok(metrics.saveTop >= 0 && metrics.saveBottom <= height + 1, `sticky save remains accessible: ${JSON.stringify(metrics)}`);
+                }
+                await writeFile(new URL(`returns-${direction}-${width}.png`, artifactDirectory), await browser.screenshot());
+            }
+        }
         await browser.evaluate(`document.querySelector('.fox-pos-return-source-search').focus()`);
         assert.equal(await browser.evaluate(`document.querySelectorAll('[data-return-source-option]').length`), 20);
         await browser.evaluate(`Array.from(document.querySelectorAll('.fox-pos-return-source-pagination button'))
@@ -427,6 +514,10 @@ test('offline return selector searches and paginates every cached invoice', { ti
 
         await browser.evaluate(`(() => {
             document.querySelector('[data-local-return-items] input[type="checkbox"]').click();
+        })()`);
+        assert.ok(await browser.evaluate(`document.querySelector('.fox-pos-return-summary').textContent.includes('10')`), 'selecting an item updates the refund total immediately');
+        await browser.evaluate(`(() => {
+            document.querySelector('.fox-pos-return-notes').value = 'Keep original packaging';
             document.querySelector('[data-local-return-complete]').click();
         })()`);
         await browser.wait(
@@ -444,6 +535,46 @@ test('offline return selector searches and paginates every cached invoice', { ti
                 query.onerror = () => reject(query.error);
             };
         })`), 1);
+        assert.equal(await browser.evaluate(`new Promise((resolve, reject) => {
+            const request = indexedDB.open('fox-hema-pos', 10);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const query = request.result.transaction('offline_returns_v1', 'readonly').objectStore('offline_returns_v1').getAll();
+                query.onsuccess = () => { resolve(query.result[0].return.notes); request.result.close(); };
+            };
+        })`), 'Keep original packaging');
+        await browser.evaluate(`document.querySelector('#pos-returns-drawer .fox-pos-drawer-tabs button:last-child').click()`);
+        await browser.wait(
+            'document.querySelector("#pos-returns-drawer .fox-pos-return-history-entry") !== null',
+            'saved return history layout',
+        );
+        for (const [width, height] of [[1366, 768], [390, 844]]) {
+            await browser.resize(width, height);
+            const metrics = await browser.evaluate(`(() => {
+                const drawer = document.querySelector('#pos-returns-drawer');
+                const entry = drawer.querySelector('.fox-pos-return-history-entry');
+                const bounds = entry.getBoundingClientRect();
+                return {
+                    overflow: drawer.scrollWidth - drawer.clientWidth,
+                    left: bounds.left,
+                    right: bounds.right,
+                    columns: getComputedStyle(entry).gridTemplateColumns.split(' ').length,
+                };
+            })()`);
+            assert.ok(metrics.overflow <= 1 && metrics.left >= -1 && metrics.right <= width + 1,
+                `return history fits at ${width}px: ${JSON.stringify(metrics)}`);
+            assert.equal(metrics.columns, width > 900 ? 4 : 2, JSON.stringify(metrics));
+        }
+        disconnected = true;
+        await browser.navigate(`http://127.0.0.1:${server.address().port}/terminal`);
+        await browser.wait('globalThis.testReady === true && !navigator.onLine && document.querySelector("[data-pos-offline-shell]") !== null && document.querySelector("[data-return-state=queued]") !== null', 'saved return survives a real offline shell reload');
+        disconnected = false;
+        await browser.setOffline(false);
+        await browser.wait('document.querySelector("[data-return-state=synced]") !== null', 'saved return synchronizes automatically after reconnect');
+        assert.equal(synchronizedReturns, 1);
+        await browser.evaluate('window.dispatchEvent(new Event("online"))');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        assert.equal(synchronizedReturns, 1, 'repeated reconnect does not resubmit the return');
     } finally {
         if (browser) await browser.close();
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -606,7 +737,7 @@ test('stale catalog context is reverified before recapture without losing pendin
                         source_client_transaction_id: saleId,
                         scopeKey: '${scopeKey}',
                         scope: ${JSON.stringify(scope)},
-                        authorization_token: 'isolated-test-token',
+                        authorization_token: 'expired-test-token',
                         client_occurred_at: new Date().toISOString(),
                         return: { return_date: new Date().toISOString().slice(0, 10), reason: null, notes: null, items: [] },
                         status: 'queued',
@@ -667,12 +798,12 @@ test('stale catalog context is reverified before recapture without losing pendin
     }
 });
 
-test('queued offline returns synchronize once after authorized catalog recovery', { timeout: 90000 }, async () => {
+test('offline return syncs on reconnect, manual retry succeeds, and duplicate sync is prevented', { timeout: 90000 }, async () => {
     const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
     const scopeKey = Object.values(scope).join(':');
     const returnId = '33333333-3333-4333-8333-333333333333';
     const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
-    let returnSyncCount = 0;
+    const returnSyncEnvelopes = [];
     const server = createServer((request, response) => {
         if (request.url === '/pos-offline.js') {
             response.writeHead(200, { 'Content-Type': 'text/javascript' });
@@ -699,16 +830,22 @@ test('queued offline returns synchronize once after authorized catalog recovery'
             request.on('data', (chunk) => { body += chunk; });
             request.on('end', () => {
                 const envelope = JSON.parse(body);
-                returnSyncCount += 1;
+                returnSyncEnvelopes.push(envelope);
+                if (returnSyncEnvelopes.length === 1) {
+                    response.writeHead(403, { 'Content-Type': 'application/json' });
+                    response.end(JSON.stringify({ message: 'Forbidden' }));
+                    return;
+                }
                 response.writeHead(200, { 'Content-Type': 'application/json' });
                 response.end(JSON.stringify({
                     client_transaction_id: envelope.client_transaction_id,
                     status: 'completed',
                     result: {
                         return_number: 'RET-TEST-1',
-                        return_status: 'draft',
-                        refund_status: 'not_started',
-                        inventory_status: 'not_posted',
+                        return_status: 'posted',
+                        credit_note_status: 'posted',
+                        refund_status: 'posted',
+                        inventory_status: 'posted',
                     },
                 }));
             });
@@ -755,11 +892,29 @@ test('queued offline returns synchronize once after authorized catalog recovery'
         await browser.setOffline(false);
         await browser.navigate(`${origin}/return-sync-terminal`);
         await browser.wait(
-            `globalThis.testReady === true && document.querySelector('[data-return-state="synced"]') !== null`,
-            'queued return synchronization',
+            `globalThis.testReady === true && document.querySelector('[data-return-state="conflict"]') !== null`,
+            'automatic synchronization attempt after reconnect',
         );
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        assert.equal(returnSyncCount, 1);
+        assert.equal(returnSyncEnvelopes.length, 1);
+        await browser.evaluate(`(() => {
+            const drawer = document.querySelector('#pos-returns-drawer');
+            if (!drawer.open) drawer.showModal();
+            drawer.querySelector('.fox-pos-drawer-tabs button:last-child').click();
+        })()`);
+        await browser.wait(
+            'document.querySelector("[data-return-retry]") !== null && !document.querySelector("[data-return-retry]").disabled',
+            'authorized manual retry action',
+        );
+        await browser.evaluate('document.querySelector("[data-return-retry]").click()');
+        await browser.wait(
+            `document.querySelector('[data-return-state="synced"]') !== null`,
+            'manual retry completion',
+        );
+        assert.equal(returnSyncEnvelopes.length, 2);
+        assert.equal(returnSyncEnvelopes[0].client_transaction_id, returnSyncEnvelopes[1].client_transaction_id);
+        assert.deepEqual(returnSyncEnvelopes[0].return, returnSyncEnvelopes[1].return);
+        assert.equal(returnSyncEnvelopes[0].authorization_token, 'test-return-token');
+        assert.equal(returnSyncEnvelopes[1].authorization_token, 'test-return-token');
         assert.equal(await browser.evaluate(`new Promise((resolve, reject) => {
             const request = indexedDB.open('fox-hema-pos');
             request.onerror = () => reject(request.error);
@@ -768,10 +923,15 @@ test('queued offline returns synchronize once after authorized catalog recovery'
                 const query = transaction.objectStore('offline_returns_v1').get('${returnId}');
                 query.onsuccess = () => resolve(query.result.status === 'synced'
                     && query.result.scopeKey === '${scopeKey}'
-                    && query.result.result.return_number === 'RET-TEST-1');
+                    && query.result.result.return_number === 'RET-TEST-1'
+                    && query.result.result.refund_status === 'posted'
+                    && query.result.result.inventory_status === 'posted');
                 query.onerror = () => reject(query.error);
             };
         })`), true);
+        await browser.evaluate('window.dispatchEvent(new Event("online"))');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        assert.equal(returnSyncEnvelopes.length, 2, 'a synchronized return is not resubmitted');
     } finally {
         if (browser) await browser.close();
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -856,6 +1016,144 @@ test('Livewire navigation tears down POS background work and fresh outboxes are 
             assert.deepEqual(Object.fromEntries(requestCounts), beforeIdle, 'an idle POS must not generate background network traffic');
             console.log(`POS idle measurement: ${idleMeasurementMs}ms, 0 requests, 0 outbox requests`);
         }
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await removeBrowserProfile(profile);
+    }
+});
+
+test('offline sale payload synchronizes automatically and allows a manual validation retry', { timeout: 90000 }, async () => {
+    const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
+    const source = await readFile(new URL('../../resources/js/pos-offline.js', import.meta.url));
+    const syncEnvelopes = [];
+    const server = createServer((request, response) => {
+        if (request.url === '/pos-offline.js') {
+            response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+            response.end(source);
+            return;
+        }
+        if (request.url?.startsWith('/images/')) {
+            response.writeHead(200, { 'Content-Type': 'image/png' });
+            response.end(pixelImage);
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/sync') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                syncEnvelopes.push(envelope);
+                if (syncEnvelopes.length === 1) {
+                    response.writeHead(422, { 'Content-Type': 'application/json' });
+                    response.end(JSON.stringify({
+                        message: 'The sale field must be an array. (and 2 more errors)',
+                        errors: {
+                            sale: ['The sale details field must be an array.'],
+                            quote: ['The sale quote must be valid data.'],
+                            'quote.items.0': ['The priced item must contain valid data.'],
+                        },
+                    }));
+                    return;
+                }
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({
+                    client_transaction_id: envelope.client_transaction_id,
+                    status: 'completed',
+                    result: { invoice_number: 'INV-RETRY-1' },
+                }));
+            });
+            return;
+        }
+        if (request.method === 'POST' && request.url === '/outbox') {
+            let body = '';
+            request.on('data', (chunk) => { body += chunk; });
+            request.on('end', () => {
+                const envelope = JSON.parse(body);
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ outbox_id: envelope.outbox_id,
+                    status: outboxStatus(envelope.action) }));
+            });
+            return;
+        }
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        response.end(request.url === '/shell' ? offlineShellPage(scope)
+            : terminalPage(scope, request.url === '/sync-terminal'));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-pos-offline-retry-'));
+    let browser;
+    try {
+        browser = await launchBrowser(profile);
+        await browser.navigate(`${origin}/terminal`);
+        await browser.wait('globalThis.testReady === true', 'online catalog capture');
+        await browser.setOffline(true);
+        await browser.wait("document.querySelector('[data-pos-local]').hidden === false", 'offline checkout mode');
+        await browser.evaluate(`(() => {
+            document.querySelector('[data-local-products] .fox-pos-add-button').click();
+            document.querySelector('[data-local-complete]').click();
+        })()`);
+        await browser.wait(
+            `new Promise((resolve, reject) => {
+                const request = indexedDB.open('fox-hema-pos', 10);
+                request.onsuccess = () => {
+                    const query = request.result.transaction('offline_sales_v1', 'readonly')
+                        .objectStore('offline_sales_v1').getAll();
+                    query.onsuccess = () => resolve(query.result.length === 1 && query.result[0].status === 'queued');
+                    query.onerror = () => reject(query.error);
+                };
+                request.onerror = () => reject(request.error);
+            })`,
+            'offline sale persisted before reconnect',
+        );
+        await browser.setOffline(false);
+        await browser.navigate(`${origin}/shell`);
+        await browser.wait("location.pathname === '/shell' && globalThis.testReady === true", 'cached shell ready');
+        await browser.navigate(`${origin}/sync-terminal`);
+        await browser.wait(
+            `new Promise((resolve, reject) => {
+                const request = indexedDB.open('fox-hema-pos', 10);
+                request.onsuccess = () => {
+                    const query = request.result.transaction('offline_sales_v1', 'readonly')
+                        .objectStore('offline_sales_v1').getAll();
+                    query.onsuccess = () => resolve(query.result.length === 1 && query.result[0].status === 'conflict');
+                    query.onerror = () => reject(query.error);
+                };
+                request.onerror = () => reject(request.error);
+            })`,
+            'automatic synchronization rejection after reconnect',
+        );
+        assert.equal(syncEnvelopes.length, 1);
+        assert.equal(syncEnvelopes[0].sale.manual_discount_type, null);
+        assert.equal(syncEnvelopes[0].sale.manual_discount_value, '0.0000');
+        assert.equal(syncEnvelopes[0].quote.manual_discount_type, null);
+        assert.equal(syncEnvelopes[0].quote.manual_discount_value, '0.0000');
+        assert.equal(syncEnvelopes[0].quote.items[0].manual_discount_amount, '0.0000');
+        const failureText = await browser.evaluate(`document.querySelector('[data-local-sales]').textContent`);
+        assert.ok(failureText.includes('sale details'));
+        assert.ok(failureText.includes('priced item'));
+        assert.equal(failureText.includes('quote.items.0'), false);
+        assert.equal(failureText.includes('(and 2 more errors)'), false);
+        await browser.wait("Boolean(document.querySelector('[data-local-sales] .fox-pos-retry-controls button'))", 'manual retry action');
+        await browser.evaluate("document.querySelector('[data-local-sales] .fox-pos-retry-controls button').click()");
+        await browser.wait(
+            `new Promise((resolve, reject) => {
+                const request = indexedDB.open('fox-hema-pos', 10);
+                request.onsuccess = () => {
+                    const query = request.result.transaction('offline_sales_v1', 'readonly')
+                        .objectStore('offline_sales_v1').getAll();
+                    query.onsuccess = () => resolve(query.result.length === 1 && query.result[0].status === 'completed');
+                    query.onerror = () => reject(query.error);
+                };
+                request.onerror = () => reject(request.error);
+            })`,
+            'manual retry completion',
+        );
+        assert.equal(syncEnvelopes.length, 2);
+        assert.equal(syncEnvelopes[0].client_transaction_id, syncEnvelopes[1].client_transaction_id);
+        assert.deepEqual(syncEnvelopes[0].sale, syncEnvelopes[1].sale);
+        assert.deepEqual(syncEnvelopes[0].quote, syncEnvelopes[1].quote);
     } finally {
         if (browser) await browser.close();
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -1134,7 +1432,6 @@ test('offline sale is stored across shell reload and synchronized once on reconn
             });
             document.cookie = 'fox_pos_context=test-1:2:3:4; Path=/; SameSite=Strict';
         })()`);
-
         await browser.setOffline(false);
         await browser.navigate(`${origin}/shell`);
         await browser.wait("location.pathname === '/shell' && globalThis.testReady === true", 'cached shell ready');

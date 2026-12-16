@@ -24,6 +24,7 @@ class PosOfflineReturnSources
      *     remaining: string,
      *     remaining_quantity: string,
      *     returned_quantity: string,
+     *     unit_price: string,
      *     refundable_per_unit: string,
      *     refundable_amount: string,
      *     product_name: string,
@@ -47,7 +48,7 @@ class PosOfflineReturnSources
             ->whereHas('salesDeliveryItem.salesDelivery', fn ($query) => $query->where('status', 'posted'))
             ->select(['id', 'sales_invoice_item_id', 'sales_delivery_item_id', 'matched_quantity'])
             ->with([
-                'salesInvoiceItem:id,sales_invoice_id,quantity,line_total',
+                'salesInvoiceItem:id,sales_invoice_id,quantity,unit_price,line_total',
                 'salesDeliveryItem:id,sales_order_id,sales_order_item_id,quantity',
                 'salesDeliveryItem.salesOrderItem:id,variant_id',
                 'salesDeliveryItem.salesOrderItem.variant:id,product_id,size_id,color_id,sku,barcode',
@@ -127,6 +128,7 @@ class PosOfflineReturnSources
                 'remaining' => (string) $remaining->toScale(4),
                 'remaining_quantity' => (string) $remaining->toScale(4),
                 'returned_quantity' => (string) $returned->toScale(4),
+                'unit_price' => (string) $invoiceItem->unit_price,
                 'refundable_per_unit' => (string) $unitRefund->toScale(4),
                 'refundable_amount' => (string) $unitRefund->multipliedBy($remaining)->toScale(4, RoundingMode::HalfUp),
                 'product_name' => $variant->product->name,

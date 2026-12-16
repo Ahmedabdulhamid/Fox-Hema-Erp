@@ -88,10 +88,30 @@ class LocalizationTest extends TestCase
     {
         $this->get('/admin/login');
         $this->assertSame('حقل البريد الإلكتروني مطلوب.', Validator::make([], ['email' => 'required'])->errors()->first('email'));
+        $this->assertSame(
+            'يجب أن يكون الصنف المسعّر قائمة.',
+            Validator::make(['quote' => ['items' => ['invalid']]], ['quote.items.*' => 'array'])
+                ->errors()->first('quote.items.0'),
+        );
+        $this->assertSame(
+            'يجب أن يكون تفاصيل البيع قائمة.',
+            Validator::make(['sale' => 'invalid'], ['sale' => 'array'])->errors()->first('sale'),
+        );
+        $this->assertSame('سجّل الدخول مجددًا ثم أعد محاولة المزامنة.', __('pos.offline.signInAgain'));
         $this->assertSame('بيانات تسجيل الدخول غير صحيحة.', __('auth.failed'));
 
         $this->withSession(['locale' => 'en'])->get('/admin/login');
         $this->assertSame('The email field is required.', Validator::make([], ['email' => 'required'])->errors()->first('email'));
+        $this->assertSame(
+            'The priced item field must be an array.',
+            Validator::make(['quote' => ['items' => ['invalid']]], ['quote.items.*' => 'array'])
+                ->errors()->first('quote.items.0'),
+        );
+        $this->assertSame(
+            'The sale details field must be an array.',
+            Validator::make(['sale' => 'invalid'], ['sale' => 'array'])->errors()->first('sale'),
+        );
+        $this->assertSame('Sign in again, then retry synchronization.', __('pos.offline.signInAgain'));
         $this->assertSame('These credentials do not match our records.', __('auth.failed'));
     }
 }

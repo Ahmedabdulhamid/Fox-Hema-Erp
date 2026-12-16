@@ -33,8 +33,6 @@ use App\Modules\Products\Services\CommercialMedia;
 use App\Modules\Sales\Models\SalesCreditNote;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesInvoiceItem;
-use App\Modules\Sales\Services\SalesAccess;
-use App\Modules\Sales\Services\SalesPermissions;
 use App\Services\AppearanceSettings;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
@@ -43,9 +41,12 @@ use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\ToggleButtons;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Set;
+use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -134,6 +135,8 @@ class PosTerminal extends Page
     public bool $showAdditionalPaymentMethodSelector = false;
 
     public ?int $pendingPaymentMethodId = null;
+
+    public ?int $selectedPaymentMethodId = null;
 
     public ?string $manualDiscountType = null;
 
@@ -389,6 +392,15 @@ class PosTerminal extends Page
             ->value('id');
         $this->clientTransactionId = (string) Str::uuid7();
         $this->restoreCartDraft();
+        $this->customerDetailsForm->fill([
+            'customerId' => $this->customerId,
+            'customerName' => $this->customerName,
+            'customerPhone' => $this->customerPhone,
+        ]);
+        $this->discountForm->fill([
+            'manualDiscountType' => $this->manualDiscountType,
+            'manualDiscountValue' => $this->manualDiscountValue,
+        ]);
         $appearance = app(AppearanceSettings::class);
         $this->branding = [
             ...$appearance->get(),
@@ -400,6 +412,184 @@ class PosTerminal extends Page
         ];
         $this->refreshCartQuote();
         $this->stockExplorerRefreshedAt = now()->format('Y-m-d H:i');
+    }
+
+    public function customerDetailsForm(Schema $schema): Schema
+    {
+        return $schema->columns(1)->components([
+            Select::make('customerId')
+                ->label(__('pos.payment.customer'))
+                ->placeholder(__('pos.payment.walk_in'))
+                ->native(false)
+                ->searchable()
+                ->options(fn (): array => collect($this->customers)->mapWithKeys(fn (array $customer): array => [
+                    $customer['id'] => $customer['name'].(filled($customer['phone']) ? ' — '.$customer['phone'] : ''),
+                ])->all())
+                ->getSearchResultsUsing(function (string $search): array {
+                    return collect(app(PosTerminalCatalog::class)->customers($this->actor(), $this->branchId(), $search))
+                        ->mapWithKeys(fn (array $customer): array => [$customer['id'] => $customer['name'].(filled($customer['phone']) ? ' — '.$customer['phone'] : '')])->all();
+                })
+                ->visible(fn (): bool => $this->canSelectCustomer)
+                ->live()
+                ->afterStateUpdated(fn (?string $state) => $this->updatedCustomerId(filled($state) ? (int) $state : null))
+                ->columnSpanFull(),
+            TextInput::make('customerName')
+                ->label(__('pos.payment.customer_name'))
+                ->prefixIcon('heroicon-o-user')
+                ->maxLength(255)
+                ->readOnly(fn (): bool => $this->customerId !== null)
+                ->columnSpanFull(),
+            TextInput::make('customerPhone')
+                ->label(__('pos.payment.customer_phone'))
+                ->tel()
+                ->prefixIcon('heroicon-o-phone')
+                ->maxLength(30)
+                ->extraInputAttributes(['dir' => 'ltr'])
+                ->readOnly(fn (): bool => $this->customerId !== null)
+                ->columnSpanFull(),
+        ]);
+    }
+
+    public function discountForm(Schema $schema): Schema
+    {
+        return $schema->components([
+            ToggleButtons::make('manualDiscountType')
+                ->label(__('pos.cart.manual_discount_type'))
+                ->hiddenLabel()
+                ->options([
+                    '' => __('pos.cart.no_manual_discount'),
+                    'fixed' => __('pos.discount_types.fixed'),
+                    'percentage' => __('pos.discount_types.percentage'),
+                ])
+                ->colors(['' => 'gray', 'fixed' => 'primary', 'percentage' => 'primary'])
+                ->icons(['' => 'heroicon-o-minus', 'fixed' => 'heroicon-o-banknotes', 'percentage' => 'heroicon-o-receipt-percent'])
+                ->grouped()
+                ->inline()
+                ->live()
+                ->afterStateUpdated(function (?string $state): void {
+                    $this->manualDiscountType = filled($state) ? $state : null;
+                })
+                ->columnSpanFull(),
+            TextInput::make('manualDiscountValue')
+                ->label(__('pos.cart.manual_discount_value'))
+                ->type('number')
+                ->minValue(0)
+                ->step('0.01')
+                ->suffix(fn (): string => $this->manualDiscountType === 'percentage' ? '%' : __('pos.currency'))
+                ->visible(fn (): bool => filled($this->manualDiscountType))
+                ->live(onBlur: true)
+                ->columnSpanFull(),
+        ]);
+    }
+
+    public function paymentMethodForm(Schema $schema): Schema
+    {
+        return $schema->columns(1)->components([
+            Select::make('selectedPaymentMethodId')
+                ->label(__('pos.payment.select_method'))
+                ->native(false)
+                ->selectablePlaceholder(false)
+                ->options(fn (): array => collect($this->checkoutMethods)->pluck('name', 'id')->all())
+                ->live()
+                ->afterStateUpdated(fn (string $state) => $this->selectPaymentMethod((int) $state))
+                ->columnSpanFull(),
+        ]);
+    }
+
+    public function additionalPaymentMethodForm(Schema $schema): Schema
+    {
+        return $schema->columns(1)->components([
+            Select::make('pendingPaymentMethodId')
+                ->label(__('pos.payment.select_additional_method'))
+                ->placeholder(__('pos.payment.select_method'))
+                ->native(false)
+                ->options(fn (): array => collect($this->additionalCheckoutMethods)->pluck('name', 'id')->all())
+                ->live()
+                ->columnSpanFull(),
+        ]);
+    }
+
+    public function tenderForm(Schema $schema): Schema
+    {
+        $methods = collect($this->checkoutMethods)->keyBy('id');
+
+        return $schema->columns(1)->components(collect($this->tenders)->map(function (array $tender, int $methodId) use ($methods): ?Section {
+            $method = $methods->get($methodId);
+            if ($method === null) {
+                return null;
+            }
+
+            return Section::make($method['name'])
+                ->key('tender-'.$methodId)
+                ->icon(match ($method['type']) {
+                    'cash' => 'heroicon-o-banknotes',
+                    'bank_transfer' => 'heroicon-o-building-library',
+                    'wallet' => 'heroicon-o-wallet',
+                    default => 'heroicon-o-credit-card',
+                })
+                ->description($method['account_name'] ?? null)
+                ->compact()
+                ->columns(['default' => 2])
+                ->columnSpanFull()
+                ->extraAttributes(['class' => 'fox-pos-tender-card'])
+                ->headerActions([
+                    Action::make('removeTender'.$methodId)
+                        ->label(__('pos.actions.remove'))->icon('heroicon-o-trash')->color('danger')->iconButton()
+                        ->visible(count($this->tenders) > 1)
+                        ->action(fn () => $this->removePaymentMethod($methodId)),
+                ])
+                ->schema([
+                    TextInput::make('tenders.'.$methodId.'.amount')
+                        ->label(__('pos.payment.applied_amount'))
+                        ->numeric()->minValue(0)->step('0.01')->inputMode('decimal')
+                        ->maxValue(fn (): string => $this->checkoutTotals['max_amounts'][$methodId] ?? $this->cartQuote['total_amount'])
+                        ->suffix(__('pos.currency'))
+                        ->columnSpan($method['type'] === 'cash' ? 1 : 'full')
+                        ->live(debounce: 300),
+                    TextInput::make('cashReceived')
+                        ->label(__('pos.payment.cash_received'))
+                        ->numeric()->minValue(0)->step('0.01')->inputMode('decimal')
+                        ->suffix(__('pos.currency'))
+                        ->visible($method['type'] === 'cash')
+                        ->live(onBlur: true),
+                    TextInput::make('tenders.'.$methodId.'.external_reference')
+                        ->label(__('pos.payment.reference'))
+                        ->prefixIcon('heroicon-o-hashtag')
+                        ->maxLength(191)
+                        ->extraInputAttributes(['dir' => 'ltr'])
+                        ->visible((bool) $method['requires_reference'])
+                        ->required(fn (): bool => $this->checkoutDecimal($this->tenders[$methodId]['amount'] ?? '0')->isPositive())
+                        ->live(onBlur: true)
+                        ->columnSpanFull(),
+                ]);
+        })->filter()->values()->all());
+    }
+
+    public function confirmCheckoutAction(): Action
+    {
+        return Action::make('confirmCheckout')
+            ->label(__('pos.actions.pay_complete'))->icon('heroicon-o-check-circle')->color('primary')->button()
+            ->disabled(fn (): bool => $this->tenders === [] || ! $this->checkoutTotals['fully_allocated']
+                || ! $this->checkoutTotals['valid_cash_received'] || $this->showAdditionalPaymentMethodSelector || $this->hasMissingTenderReferences())
+            ->action(fn () => $this->checkout());
+    }
+
+    public function cancelCheckoutAction(): Action
+    {
+        return Action::make('cancelCheckout')
+            ->label(__('pos.actions.cancel'))->icon('heroicon-o-x-mark')->color('gray')->button()
+            ->action(function (): void {
+                $this->showCheckout = false;
+                $this->renderPayment();
+            });
+    }
+
+    public function addTenderAction(): Action
+    {
+        return Action::make('addTender')
+            ->label(__('pos.payment.add_another_method'))->icon('heroicon-o-plus')->color('primary')->outlined()->button()
+            ->disabled(fn (): bool => ! BigDecimal::of($this->checkoutTotals['remaining'])->isPositive())
+            ->action(fn () => $this->beginAddPaymentMethod());
     }
 
     public function dehydrate(): void
@@ -1142,6 +1332,7 @@ class PosTerminal extends Page
 
         $this->tenders = [];
         $method = collect($methods)->firstWhere('type', 'cash') ?? $methods[0];
+        $this->selectedPaymentMethodId = (int) $method['id'];
         $this->tenders[$method['id']] = [
             'amount' => $this->formatDecimalInput($this->cartQuote['total_amount']),
             'external_reference' => '',
@@ -1160,6 +1351,7 @@ class PosTerminal extends Page
         $this->resetValidation();
         $method = collect($this->checkoutMethods)->firstWhere('id', $paymentMethodId);
         abort_unless($method !== null, 403);
+        $this->selectedPaymentMethodId = $paymentMethodId;
         $this->tenders = [$paymentMethodId => [
             'amount' => $this->formatDecimalInput((string) BigDecimal::of($this->cartQuote['total_amount'])->toScale(4)),
             'external_reference' => '',
@@ -1232,6 +1424,7 @@ class PosTerminal extends Page
         }
 
         unset($this->tenders[$paymentMethodId]);
+        $this->selectedPaymentMethodId = (int) array_key_first($this->tenders);
         $cashTenderId = collect($this->tenders)->keys()->first(function (int|string $methodId): bool {
             $method = collect($this->checkoutMethods)->firstWhere('id', (int) $methodId);
 

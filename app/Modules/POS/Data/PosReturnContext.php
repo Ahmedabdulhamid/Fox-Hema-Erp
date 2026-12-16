@@ -112,7 +112,8 @@ final readonly class PosReturnContext
             || (int) $return->location_id !== (int) $session->location_id
             || (int) $return->sales_order_id !== (int) $invoice->sales_order_id || (int) $return->sales_invoice_id !== (int) $invoice->id
             || $return->return_date->toDateString() !== $this->data['return_date']
-            || $return->reason !== ($this->data['reason'] ?? null) || $return->notes !== null) {
+            || $return->reason !== ($this->data['reason'] ?? null)
+            || $return->notes !== ($this->data['notes'] ?? null)) {
             self::invalid();
         }
         app(SalesInvoiceService::class)->verifyPosted($invoice);
@@ -171,13 +172,26 @@ final readonly class PosReturnContext
             $credit->items()->orderBy('id')->lockForUpdate()->get()->map(fn ($item): array => [
                 'sales_return_posted_allocation_id' => $item->sales_return_posted_allocation_id, 'quantity' => $item->quantity,
             ])->all());
-        $expectedKey = (string) Uuid::uuid5(Uuid::NAMESPACE_URL, 'fox-hema:pos:return:'.$this->submissionId.':refund');
-        if ($key !== $expectedKey || $credit->status !== 'posted' || $credit->cancelled_at !== null
-            || ! BigDecimal::of($amount)->isPositive() || ! BigDecimal::of($amount)->isEqualTo($credit->total_amount)) {
+        $fullRefundKey = $this->refundIdempotencyKey();
+        $receiptRefundKey = $this->refundIdempotencyKey($payment);
+        $isFullRefund = $key === $fullRefundKey && BigDecimal::of($amount)->isEqualTo($credit->total_amount);
+        $isReceiptRefund = $key === $receiptRefundKey && BigDecimal::of($amount)->isLessThanOrEqualTo($credit->total_amount);
+        if ((! $isFullRefund && ! $isReceiptRefund) || $credit->status !== 'posted' || $credit->cancelled_at !== null
+            || ! BigDecimal::of($amount)->isPositive()) {
             self::invalid();
         }
 
         return PosRefundContext::fromPayment($actor, $payment, $credit, false, $this->sessionId, $refundMethod);
+    }
+
+    public function refundIdempotencyKey(?Payment $payment = null): string
+    {
+        $purpose = $payment === null ? 'refund' : 'refund:payment:'.$payment->id;
+
+        return (string) Uuid::uuid5(
+            Uuid::NAMESPACE_URL,
+            'fox-hema:pos:return:'.$this->submissionId.':'.$purpose,
+        );
     }
 
     public function validateRefundPayment(User $actor, Payment $payment): SalesCreditNote
@@ -185,7 +199,7 @@ final readonly class PosReturnContext
         $return = SalesReturn::where('uuid', $this->submissionId)->lockForUpdate()->firstOrFail();
         $creditKey = (string) Uuid::uuid5(Uuid::NAMESPACE_URL, 'fox-hema:pos:return:'.$return->uuid.':credit');
         $credit = SalesCreditNote::where('uuid', $creditKey)->lockForUpdate()->firstOrFail();
-        $refundKey = (string) Uuid::uuid5(Uuid::NAMESPACE_URL, 'fox-hema:pos:return:'.$return->uuid.':refund');
+        $refundKey = $this->refundIdempotencyKey();
         $this->validateRefund($actor, $payment, $credit, $credit->total_amount, $refundKey);
 
         return $credit;

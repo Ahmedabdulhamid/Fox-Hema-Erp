@@ -395,8 +395,10 @@
 
                     @if ($this->cartQuote['items'] === [])
                         <div class="fox-pos-cart-empty">
-                            @svg('heroicon-o-shopping-bag')
-                            <span>{{ __('pos.cart.empty') }}</span>
+                            @svg('heroicon-o-shopping-cart')
+                            <strong>{{ __('pos.cart.empty') }}</strong>
+                            <p>{{ __('pos.cart.empty_hint') }}</p>
+                            <button type="button" class="fox-pos-browse-products" x-on:click="document.querySelector('[data-pos-online] .fox-pos-search input')?.focus()">@svg('heroicon-o-squares-2x2') {{ __('pos.cart.browse') }}</button>
                         </div>
                     @else
                         <div class="fox-pos-cart-items">
@@ -477,8 +479,8 @@
                         <div><dt>{{ __('pos.cart.tax') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['tax_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
                         <div class="fox-pos-total"><dt>{{ __('pos.cart.total') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['total_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
                     </dl>
-                    <section class="fox-pos-manual-discount-panel" aria-label="{{ __('pos.cart.manual_discount_type') }}">
-                        <div class="fox-pos-manual-discount-heading">
+                    <details class="fox-pos-manual-discount-panel" @if(filled($this->manualDiscountType)) open @endif>
+                        <summary class="fox-pos-manual-discount-heading">
                             <span aria-hidden="true">@svg('heroicon-o-tag')</span>
                             <div>
                                 <strong>{{ __('pos.cart.manual_discount_type') }}</strong>
@@ -488,34 +490,9 @@
                                         ? __('pos.discount_types.percentage')
                                         : __('pos.cart.no_manual_discount')) }}</small>
                             </div>
-                        </div>
-                        <div class="fox-pos-manual-discount-options" role="group" aria-label="{{ __('pos.cart.manual_discount_type') }}">
-                            <button
-                                type="button"
-                                @class(['is-selected' => $this->manualDiscountType === null])
-                                aria-pressed="{{ $this->manualDiscountType === null ? 'true' : 'false' }}"
-                                wire:click="$set('manualDiscountType', null)"
-                            >{{ __('pos.cart.no_manual_discount') }}</button>
-                            <button
-                                type="button"
-                                @class(['is-selected' => $this->manualDiscountType === 'fixed'])
-                                aria-pressed="{{ $this->manualDiscountType === 'fixed' ? 'true' : 'false' }}"
-                                wire:click="$set('manualDiscountType', 'fixed')"
-                            >{{ __('pos.discount_types.fixed') }}</button>
-                            <button
-                                type="button"
-                                @class(['is-selected' => $this->manualDiscountType === 'percentage'])
-                                aria-pressed="{{ $this->manualDiscountType === 'percentage' ? 'true' : 'false' }}"
-                                wire:click="$set('manualDiscountType', 'percentage')"
-                            >{{ __('pos.discount_types.percentage') }}</button>
-                        </div>
-                        @if ($this->manualDiscountType !== null)
-                            <label class="fox-pos-manual-discount-value">
-                                <span>{{ __('pos.cart.manual_discount_value') }}</span>
-                                <input type="number" min="0" step="0.01" wire:model.blur="manualDiscountValue">
-                            </label>
-                        @endif
-                    </section>
+                        </summary>
+                        {{ $this->discountForm }}
+                    </details>
 
                     <button
                         class="fox-pos-checkout-button"
@@ -1176,190 +1153,86 @@
         @island(name: 'payment', always: true)
         <div @if (! $this->showCheckout) hidden @endif>
             @if ($this->showCheckout)
-                @php($selectedMethodId = array_key_first($this->tenders))
-                @php($requiredReferenceMethodIds = collect($this->checkoutMethods)->filter(fn (array $method): bool => $method['requires_reference'])->pluck('id')->map(fn ($id): string => (string) $id)->values()->all())
                 <div class="fox-pos-modal-backdrop" wire:click.self="$set('showCheckout', false)">
-                    <section
-                        class="fox-pos-payment-modal"
-                        role="dialog"
-                        aria-modal="true"
-                        aria-labelledby="pos-payment-heading"
-                        wire:key="pos-payment-{{ $selectedMethodId }}-{{ (int) ($selectedMethod['requires_reference'] ?? false) }}"
-                        x-data="{
-                            requiredReferenceMethodIds: @js($requiredReferenceMethodIds),
-                            referenceMissingFor(methodId) {
-                                const tender = $wire.tenders?.[methodId];
-                                return this.requiredReferenceMethodIds.includes(String(methodId))
-                                    && Number(tender?.amount ?? 0) > 0
-                                    && !String(tender?.external_reference ?? '').trim();
-                            },
-                            referenceMissing() {
-                                return Object.keys($wire.tenders ?? {}).some((methodId) => this.referenceMissingFor(methodId));
-                            }
-                        }"
-                    >
-                        <header>
-                            <div>
-                                <p>{{ __('pos.actions.checkout') }}</p>
-                                <h2 id="pos-payment-heading">{{ __('pos.payment.title') }}</h2>
-                            </div>
-                            <button type="button" class="fox-pos-remove" wire:click="$set('showCheckout', false)" aria-label="{{ __('pos.actions.close') }}">@svg('heroicon-o-x-mark')</button>
+                    <section class="fox-pos-payment-modal fox-pos-checkout" role="dialog" aria-modal="true" aria-labelledby="pos-payment-heading"
+                        x-data x-trap.inert.noscroll="true" x-on:keydown.escape.window="$wire.set('showCheckout', false)">
+                        <header class="fox-pos-checkout-header">
+                            <span class="fox-pos-checkout-emblem">@svg('heroicon-o-credit-card')</span>
+                            <div><h2 id="pos-payment-heading">{{ __('pos.payment.title') }}</h2><p>{{ __('pos.payment.checkout_hint') }}</p></div>
+                            <button type="button" class="fox-pos-drawer-close" wire:click="$set('showCheckout', false)" aria-label="{{ __('pos.actions.close') }}">@svg('heroicon-o-x-mark')</button>
                         </header>
-                        @if ($errors->any())
-                            <div class="fox-pos-errors" role="alert">
-                                <strong>{{ __('pos.validation.review_errors') }}</strong>
-                                <ul>
+                        <div class="fox-pos-checkout-body">
+                            <aside class="fox-pos-checkout-summary">
+                                <div class="fox-pos-payable">
+                                    <span class="fox-pos-payable-icon">@svg('heroicon-o-wallet')</span>
+                                    <div><span>{{ __('pos.payment.final_payable') }}</span><strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['payable']) }} <small>{{ __('pos.currency') }}</small></bdi></strong></div>
+                                </div>
+                                <section class="fox-pos-invoice-summary">
+                                    <h3>@svg('heroicon-o-receipt-percent') {{ __('pos.payment.invoice_summary') }}</h3>
+                                    <dl>
+                                        <div><dt>{{ __('pos.cart.subtotal') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['subtotal']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                                        <div class="fox-pos-discount-total"><dt>{{ __('pos.cart.discount') }}</dt><dd><bdi>? {{ \App\Models\MoneyFormatter::amount($this->cartQuote['discount_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                                        <div><dt>{{ __('pos.cart.tax') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['tax_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                                        <div><dt>{{ __('pos.payment.surcharge') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['surcharge']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                                        <div class="fox-pos-invoice-net"><dt>{{ __('pos.cart.net_total') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['total_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                                    </dl>
+                                </section>
+                                <details class="fox-pos-customer-panel" @if(filled($this->customerName) || filled($this->customerPhone)) open @endif>
+                                    <summary>@svg('heroicon-o-user-circle') <span>{{ __('pos.payment.customer') }} <small>{{ __('pos.payment.optional') }}</small></span>@svg('heroicon-o-chevron-down')</summary>
+                                    <div class="fox-pos-payment-customer">{{ $this->customerDetailsForm }}</div>
+                                </details>
+                            </aside>
+                            <div class="fox-pos-checkout-payments">
+                                <div class="fox-pos-checkout-section-heading"><h3>@svg('heroicon-o-square-3-stack-3d') {{ __('pos.payment.methods') }}</h3><p>{{ __('pos.payment.split_hint') }}</p></div>
+                                {{ $this->paymentMethodForm }}
+                                <div class="fox-pos-tender-list">{{ $this->tenderForm }}</div>
+                                @foreach ($this->tenders as $methodId => $tender)
+                                    @php($method = collect($this->checkoutMethods)->firstWhere('id', (int) $methodId))
+                                    @if ($method && $method['surcharge_enabled'])
+                                        <div class="fox-pos-surcharge-note">@svg('heroicon-o-information-circle')
+                                            <span>{{ $method['name'] }} ? {{ __('pos.payment.surcharge_rule', ['type' => __('pos.discount_types.'.$method['surcharge_type']), 'value' => rtrim(rtrim($method['surcharge_value'], '0'), '.')]) }}</span>
+                                            <strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['method_surcharges'][$methodId] ?? 0) }} {{ __('pos.currency') }}</bdi></strong>
+                                        </div>
+                                    @endif
+                                @endforeach
+                                <div class="fox-pos-tender-tools">
+                                    @if ($this->additionalCheckoutMethods !== [] && ! $this->showAdditionalPaymentMethodSelector)
+                                        {{ $this->addTenderAction }}
+                                    @endif
+                                    @if ($this->showAdditionalPaymentMethodSelector)
+                                        {{ $this->additionalPaymentMethodForm }}
+                                        <div class="fox-pos-add-tender-actions">
+                                            <x-filament::button icon="heroicon-o-plus" wire:click="addPaymentMethod" :disabled="$this->pendingPaymentMethodId === null">{{ __('pos.payment.add_selected_method') }}</x-filament::button>
+                                            <x-filament::button color="gray" icon="heroicon-o-x-mark" wire:click="cancelAddPaymentMethod">{{ __('pos.actions.cancel') }}</x-filament::button>
+                                        </div>
+                                    @endif
+                                </div>
+                                <div class="fox-pos-allocation-summary" aria-live="polite">
+                                    <div><span>{{ __('pos.payment.allocated_amount') }}</span><strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['allocated']) }} {{ __('pos.currency') }}</bdi></strong></div>
+                                    <div @class(['is-overallocated' => \Brick\Math\BigDecimal::of($this->checkoutTotals['remaining'])->isNegative(), 'is-balanced' => $this->checkoutTotals['fully_allocated']])><span>{{ __('pos.payment.remaining_amount') }}</span><strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['remaining']) }} {{ __('pos.currency') }}</bdi></strong></div>
+                                    @if (\Brick\Math\BigDecimal::of($this->checkoutTotals['cash_allocation'])->isPositive())
+                                        <div><span>{{ __('pos.receipt.change') }}</span><strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['cash_change']) }} {{ __('pos.currency') }}</bdi></strong></div>
+                                    @endif
+                                </div>
+                            </div>
+                        </div>
+                        <footer class="fox-pos-checkout-footer">
+                            @if ($errors->any())
+                                <div class="fox-pos-errors" role="alert"><strong>{{ __('pos.validation.review_errors') }}</strong><ul>
                                     @foreach ($errors->all() as $error)
                                         <li>{{ preg_match('/[0-9a-f]{8}-[0-9a-f-]{27,}|SQLSTATE|Exception|\b\w+_id\b|idempotency/i', $error) ? __('pos.offline.syncErrorHelp') : $error }}</li>
                                     @endforeach
-                                </ul>
-                            </div>
-                        @endif
-                        <div class="fox-pos-payment-total">
-                            <span>{{ __('pos.cart.net_total') }}</span>
-                            <strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['total_amount']) }} {{ __('pos.currency') }}</bdi></strong>
-                            <span>{{ __('pos.payment.surcharge') }}</span>
-                            <strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['surcharge']) }} {{ __('pos.currency') }}</bdi></strong>
-                            <span>{{ __('pos.payment.final_payable') }}</span>
-                            <strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['payable']) }} {{ __('pos.currency') }}</bdi></strong>
-                        </div>
-                        <div class="fox-pos-payment-customer">
-                            @if ($this->canSelectCustomer)
-                                <label>{{ __('pos.payment.customer') }}
-                                    <input type="search" wire:model.live.debounce.300ms="customerSearch" placeholder="{{ __('pos.payment.search_customer') }}">
-                                </label>
-                                <label>{{ __('pos.payment.customer') }}
-                                    <select wire:model.live="customerId">
-                                        <option value="">{{ __('pos.payment.walk_in') }}</option>
-                                        @foreach ($this->customers as $customer)
-                                            <option value="{{ $customer['id'] }}">{{ $customer['name'] }}{{ $customer['phone'] ? ' — '.$customer['phone'] : '' }}</option>
-                                        @endforeach
-                                    </select>
-                                </label>
+                                </ul></div>
                             @endif
-                            <label>{{ __('pos.payment.customer_name') }}<input type="text" wire:model.blur="customerName" maxlength="255" @readonly($this->customerId !== null)></label>
-                            <label>{{ __('pos.payment.customer_phone') }}<input type="text" wire:model.blur="customerPhone" maxlength="30" dir="ltr" @readonly($this->customerId !== null)></label>
-                        </div>
-
-                        <div class="fox-pos-tenders">
-                            <div class="fox-pos-tender-heading">
-                                <h3>{{ __('pos.payment.methods') }}</h3>
-                                <label>{{ __('pos.payment.select_method') }}
-                                    <select wire:change="selectPaymentMethod($event.target.value)">
-                                        @foreach ($this->checkoutMethods as $method)
-                                            <option value="{{ $method['id'] }}" @selected((int) array_key_first($this->tenders) === (int) $method['id'])>
-                                                {{ $method['name'] }}
-                                            </option>
-                                        @endforeach
-                                    </select>
-                                </label>
-                            </div>
-                            <div class="fox-pos-tender-tools">
-                                @if ($this->additionalCheckoutMethods !== [])
-                                    <button
-                                        class="fox-pos-button"
-                                        type="button"
-                                        wire:click="beginAddPaymentMethod"
-                                        @disabled(! \Brick\Math\BigDecimal::of($this->checkoutTotals['remaining'])->isPositive() || $this->showAdditionalPaymentMethodSelector)
-                                    >{{ __('pos.payment.add_another_method') }}</button>
-                                @endif
-                                @if ($this->showAdditionalPaymentMethodSelector)
-                                    <label>
-                                        <span>{{ __('pos.payment.select_additional_method') }}</span>
-                                        <select wire:model.live="pendingPaymentMethodId">
-                                            <option value="">{{ __('pos.payment.select_method') }}</option>
-                                            @foreach ($this->additionalCheckoutMethods as $method)
-                                                <option value="{{ $method['id'] }}">{{ $method['name'] }}</option>
-                                            @endforeach
-                                        </select>
-                                    </label>
-                                    <button class="fox-pos-button" type="button" wire:click="addPaymentMethod" @disabled($this->pendingPaymentMethodId === null)>
-                                        {{ __('pos.payment.add_selected_method') }}
-                                    </button>
-                                    <button class="fox-pos-button" type="button" wire:click="cancelAddPaymentMethod">
-                                        {{ __('pos.actions.cancel') }}
-                                    </button>
+                            <div class="fox-pos-payment-reasons" role="status" aria-live="polite">
+                                @if ($this->hasMissingTenderReferences()) <span>{{ __('pos.offline.referenceRequired') }}</span>
+                                @elseif (! $this->checkoutTotals['fully_allocated']) <span>{{ __('pos.offline.tenderTotalMismatch') }}</span>
+                                @elseif (! $this->checkoutTotals['valid_cash_received']) <span>{{ __('pos.offline.invalidTenderAmount') }}</span>
+                                @elseif ($this->showAdditionalPaymentMethodSelector) <span>{{ __('pos.payment.select_additional_method') }}</span>
                                 @endif
                             </div>
-                            <div class="fox-pos-allocation-summary">
-                                <div>
-                                    <span>{{ __('pos.payment.allocated_amount') }}</span>
-                                    <strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['allocated']) }} {{ __('pos.currency') }}</bdi></strong>
-                                </div>
-                                <div @class(['is-overallocated' => \Brick\Math\BigDecimal::of($this->checkoutTotals['remaining'])->isNegative()])>
-                                    <span>{{ __('pos.payment.remaining_amount') }}</span>
-                                    <strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['remaining']) }} {{ __('pos.currency') }}</bdi></strong>
-                                </div>
-                                @if (\Brick\Math\BigDecimal::of($this->checkoutTotals['cash_allocation'])->isPositive())
-                                    <div>
-                                        <span>{{ __('pos.receipt.change') }}</span>
-                                        <strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['cash_change']) }} {{ __('pos.currency') }}</bdi></strong>
-                                    </div>
-                                @endif
-                            </div>
-                            @foreach ($this->tenders as $methodId => $tender)
-                                @php($method = collect($this->checkoutMethods)->firstWhere('id', (int) $methodId))
-                                @if ($method)
-                                    <article class="fox-pos-tender-row">
-                                        <div>
-                                            <strong>{{ $method['name'] }}</strong>
-                                            @if ($method['account_name'] !== null)
-                                                <small>{{ $method['account_name'] }}</small>
-                                            @endif
-                                        </div>
-                                        @if (count($this->tenders) > 1)
-                                            <button type="button" class="fox-pos-remove" wire:click="removePaymentMethod({{ $methodId }})">{{ __('pos.actions.remove') }}</button>
-                                        @endif
-                                        <label>
-                                            <span>{{ __('pos.payment.applied_amount') }}</span>
-                                            <input type="number" step="0.01" min="0" max="{{ $this->checkoutTotals['max_amounts'][$methodId] ?? $this->cartQuote['total_amount'] }}" inputmode="decimal" wire:model.live.debounce.200ms="tenders.{{ $methodId }}.amount">
-                                        </label>
-                                        @if ($method['surcharge_enabled'])
-                                            <div class="col-span-full grid gap-1">
-                                                <small>{{ __('pos.payment.surcharge_rule', ['type' => __('pos.discount_types.'.$method['surcharge_type']), 'value' => rtrim(rtrim($method['surcharge_value'], '0'), '.')]) }}</small>
-                                                <small>{{ __('pos.payment.surcharge') }}: <bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['method_surcharges'][$methodId] ?? 0) }} {{ __('pos.currency') }}</bdi></small>
-                                            </div>
-                                        @endif
-                                        @if ($method['requires_reference'])
-                                            <label>
-                                                <span>{{ __('pos.payment.reference') }} <span aria-hidden="true">*</span></span>
-                                                <input
-                                                    type="text"
-                                                    maxlength="191"
-                                                    aria-describedby="pos-payment-reference-error-{{ $methodId }}"
-                                                    x-bind:aria-invalid="referenceMissingFor({{ (int) $methodId }})"
-                                                    wire:model="tenders.{{ $methodId }}.external_reference"
-                                                >
-                                                <small id="pos-payment-reference-error-{{ $methodId }}" x-show="referenceMissingFor({{ (int) $methodId }})" role="status">
-                                                    {{ __('payment_methods.validation.reference') }}
-                                                </small>
-                                            </label>
-                                        @endif
-                                    </article>
-                                    @if ($method['type'] === 'cash' && \Brick\Math\BigDecimal::of($this->checkoutTotals['cash_allocation'])->isPositive())
-                                        <label class="fox-pos-cash-received">
-                                            <span>{{ __('pos.payment.cash_received') }}</span>
-                                            <input type="number" step="0.01" min="0" inputmode="decimal" wire:model.blur="cashReceived">
-                                        </label>
-                                    @endif
-                                @endif
-                            @endforeach
-                        </div>
-
-                        <footer>
-                            <button class="fox-pos-button" type="button" wire:click="$set('showCheckout', false)">{{ __('pos.actions.cancel') }}</button>
-                            <button
-                                class="fox-pos-button fox-pos-button--primary"
-                                type="button"
-                                x-on:click="if (!referenceMissing() && @js($this->checkoutTotals['fully_allocated']) && @js($this->checkoutTotals['valid_cash_received'])) $wire.checkout()"
-                                x-bind:disabled="referenceMissing() || !@js($this->checkoutTotals['fully_allocated']) || !@js($this->checkoutTotals['valid_cash_received']) || $wire.tenders === null || Object.keys($wire.tenders).length < 1"
-                                wire:loading.attr="disabled"
-                                wire:target="checkout"
-                                @disabled($this->tenders === [] || ! $this->checkoutTotals['fully_allocated'] || ! $this->checkoutTotals['valid_cash_received'] || $this->showAdditionalPaymentMethodSelector || $this->hasMissingTenderReferences())
-                            >
-                                <span wire:loading.remove wire:target="checkout">{{ __('pos.actions.pay_complete') }}</span>
-                                <span wire:loading wire:target="checkout">{{ __('pos.actions.processing') }}</span>
-                            </button>
+                            {{ $this->confirmCheckoutAction }}
+                            {{ $this->cancelCheckoutAction }}
                         </footer>
                     </section>
                 </div>

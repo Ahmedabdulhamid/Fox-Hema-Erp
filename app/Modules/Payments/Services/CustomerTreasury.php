@@ -45,9 +45,8 @@ class CustomerTreasury
             abort_unless($returnPayment !== null && CustomerRefunds::isProcessingPosReturn($returnContext, $actor, $returnPayment), 403);
             $credit = $returnContext->validateRefundPayment($actor, $returnPayment);
             $key = (string) Uuid::uuid5(Uuid::NAMESPACE_URL, 'fox-hema:pos:return:'.$credit->salesReturn->uuid.':refund');
-            $context = $returnContext->validateRefund($actor, $returnPayment, $credit, $credit->total_amount, $key);
-            abort_unless($method->type === 'cash' && (int) $context->treasuryAccountId === $id
-                && (int) $returnPayment->payment_method_id === $methodId, 403);
+            $context = $returnContext->validateRefund($actor, $returnPayment, $credit, $credit->total_amount, $key, $method);
+            abort_unless($method->type === 'cash' && (int) $context->treasuryAccountId === $id, 403);
         }
         $accountTypes = $this->compatibleAccountTypes($method);
         if (! $account->is_active || $account->currency !== 'EGP' || (int) $account->location_id !== $location

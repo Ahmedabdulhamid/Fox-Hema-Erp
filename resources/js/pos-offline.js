@@ -15,7 +15,7 @@ const catalogContexts = new Map();
 const contextCookie = () => document.cookie.split('; ').find((item) => item.startsWith('fox_pos_context='))?.slice(16) ?? '';
 function assertScope(key) {
     if (!scopeContexts.get(key) || scopeContexts.get(key) !== contextCookie()) {
-        throw new Error('Reconnect and sign in to verify this offline POS scope. Saved transactions are preserved.');
+        throw new Error(labels.unavailableScope);
     }
 }
 async function scopedDatabase(key, requireCatalog = true) {
@@ -60,6 +60,18 @@ const labels = {
     clearCart: 'Clear cart',
     payment: 'Payment and checkout',
     paymentMethod: 'Payment method',
+    checkoutHint: 'Review the sale and complete the payment.',
+    splitHint: 'Pay with one method or split the amount.',
+    invoiceSummary: 'Invoice summary',
+    optional: 'Optional',
+    netTotal: 'Net total',
+    customerName: 'Customer name',
+    customerPhone: 'Phone number',
+    manualDiscount: 'Order discount',
+    discountValue: 'Discount value',
+    invalidDiscount: 'The discount must not exceed the net sale amount.',
+    emptyHint: 'Add products from the catalog to start a new sale.',
+    browseProducts: 'Browse products',
     received: 'Cash received',
     cashReceivedShort: 'Cash received is less than the applied cash amount.',
     reference: 'Payment reference',
@@ -87,6 +99,10 @@ const labels = {
     reference: 'Payment reference',
     retryScheduled: 'Temporary synchronization failure. Retrying in :seconds seconds.',
     unavailable: 'Offline sales are unavailable until a shift, catalog, and payment method are cached.',
+    unavailableScope: 'Reconnect and sign in to verify this offline POS scope. Saved transactions are preserved.',
+    signInAgain: 'Sign in again, then retry synchronization.',
+    syncRejected: 'Synchronization was rejected (HTTP :status).',
+    syncUnconfirmed: 'The server did not confirm a completed sale with an official invoice number.',
     syncing: 'Synchronization is running in the background…',
     backgroundSync: 'You can continue selling. Synchronization is running in the background.',
     pendingSummary: 'Pending synchronization',
@@ -128,6 +144,12 @@ const labels = {
     nextPage: 'Next page',
     returnQuantity: 'Return quantity',
     returnReason: 'Return reason',
+    returnDetails: 'Return details',
+    returnItemsTitle: 'Original invoice items',
+    returnNotes: 'Notes (optional)',
+    returnPersistence: 'Saved locally on this device and synchronized automatically when connected.',
+    returnOfflineMode: 'Offline mode',
+    returnOnlineMode: 'Connected',
     returnReasonPlaceholder: 'Example: wrong size or damaged product',
     returnDisposition: 'Disposition',
     returnNote: 'A queued return is not a refund and does not restore stock until it is approved and posted online.',
@@ -135,7 +157,7 @@ const labels = {
     returnQueued: 'Return saved locally and queued for secure synchronization.',
     returnSelectItemBeforeSave: 'Select at least one item before saving the return.',
     returnSyncing: 'Synchronizing offline returns…',
-    returnSynced: 'Return draft synchronized for server review. No refund or stock change has been posted.',
+    returnSynced: 'Return synchronized and posted. Inventory restoration and refund are complete.',
     returnConflict: 'Return synchronization failed; the return is preserved for review.',
     returnPermissionExpired: 'Offline return permission is missing or expired. Reconnect and refresh authorization.',
     returnSourceUnavailable: 'The original sale is not synchronized or is not eligible for an offline return.',
@@ -603,7 +625,7 @@ async function queueOfflineReturn(offlineReturn) {
     });
 }
 
-function localQuote(catalog, cart) {
+function localQuote(catalog, cart, manualDiscountType = null, manualDiscountValue = '0') {
     const variants = new Map(catalog.products.flatMap((product) => product.variants.map((variant) => [
         variant.id,
         { ...variant, product, discounts: product.discounts ?? [] },
@@ -639,6 +661,29 @@ function localQuote(catalog, cart) {
             line_total: decimalText(taxable + taxAmount),
         };
     }).sort((left, right) => left.variant_id - right.variant_id);
+    const discountValue = manualDiscountType ? decimalUnits(manualDiscountValue || '0') : 0n;
+    const discountBase = items.reduce((sum, item) => sum + decimalUnits(item.subtotal) - decimalUnits(item.discount_amount), 0n);
+    const manualDiscount = manualDiscountType === 'percentage' ? roundedRatio(discountBase * discountValue, 1000000n) : discountValue;
+    if ((manualDiscountType && !['fixed', 'percentage'].includes(manualDiscountType))
+        || (manualDiscountType === 'percentage' && discountValue > 1000000n) || manualDiscount > discountBase) {
+        throw new Error(labels.invalidDiscount);
+    }
+    let allocatedDiscount = 0n;
+    for (const [index, item] of items.entries()) {
+        const base = decimalUnits(item.subtotal) - decimalUnits(item.discount_amount);
+        const remaining = manualDiscount - allocatedDiscount;
+        const proportional = index === items.length - 1 ? remaining
+            : discountBase > 0n ? roundedRatio(manualDiscount * base, discountBase) : 0n;
+        const allocation = [proportional, remaining, base].reduce((minimum, value) => value < minimum ? value : minimum);
+        allocatedDiscount += allocation;
+        item.manual_discount_amount = decimalText(allocation);
+        if (allocation === 0n) continue;
+        const taxable = base - allocation;
+        const tax = (variants.get(item.variant_id).taxes ?? []).reduce((sum, rate) => sum + roundedRatio(taxable * decimalUnits(rate.rate), 1000000n), 0n);
+        item.discount_amount = decimalText(decimalUnits(item.discount_amount) + allocation);
+        item.tax_amount = decimalText(tax);
+        item.line_total = decimalText(taxable + tax);
+    }
     const totals = {
         subtotal: items.reduce((sum, item) => sum + decimalUnits(item.subtotal), 0n),
         discount_amount: items.reduce((sum, item) => sum + decimalUnits(item.discount_amount), 0n),
@@ -648,6 +693,9 @@ function localQuote(catalog, cart) {
 
     return Object.fromEntries([
         ['items', items],
+        ['manual_discount_type', manualDiscount > 0n ? manualDiscountType : null],
+        ['manual_discount_value', decimalText(discountValue)],
+        ['manual_discount_amount', decimalText(manualDiscount)],
         ...Object.entries(totals).map(([field, amount]) => [field, decimalText(amount)]),
     ]);
 }
@@ -666,6 +714,42 @@ function makeElement(tag, className, text) {
     if (className) element.className = className;
     if (text !== undefined) element.textContent = cashierText(text);
     return element;
+}
+
+function checkoutIcon(name) {
+    const paths = {
+        cart: 'M2.25 3h1.5l2.7 12h12.6l2.7-9H4.5M8.25 20.25h.01M17.25 20.25h.01',
+        card: 'M3 5.25h18v13.5H3zM3 9h18M6 14.25h4.5',
+        cash: 'M2.25 6h19.5v12H2.25zM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5.25 12h.01M18.75 12h.01',
+        bank: 'm3 9 9-6 9 6H3Zm2.25 3v6m4.5-6v6m4.5-6v6m4.5-6v6M3 21h18',
+        wallet: 'M3 5.25h15v3M3 5.25v13.5h18V8.25H6a3 3 0 0 1-3-3ZM16.5 12v3H21M17.25 13.5h.01',
+        layers: 'm3 7 9-4 9 4-9 4-9-4Zm0 5 9 4 9-4M3 17l9 4 9-4',
+        receipt: 'M6 3h12v18l-3-1.5-3 1.5-3-1.5L6 21V3Zm3 4.5h6m-6 4.5h6m-6 4.5h3',
+        user: 'M15.75 6.75a3.75 3.75 0 1 1-7.5 0a3.75 3.75 0 0 1 7.5 0ZM4.5 21v-2.25a7.5 7.5 0 0 1 15 0V21',
+        trash: 'M4.5 6h15M9 6V3h6v3M6 6l.75 15h10.5L18 6M10 10v7m4-7v7',
+        close: 'm6 6 12 12M6 18 18 6',
+        plus: 'M12 4.5v15M4.5 12h15',
+        check: 'm5 12 4 4L19 6',
+        down: 'm6 9 6 6 6-6',
+        grid: 'M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h6v6h-6z',
+        tag: 'M3 3h7.5L21 13.5 13.5 21 3 10.5V3Zm4.5 4.5h.01',
+    };
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) icon.setAttribute(key, value);
+    const path = document.createElementNS(icon.namespaceURI, 'path');
+    path.setAttribute('d', paths[name] ?? paths.card);
+    icon.append(path);
+    return icon;
+}
+
+function wrapFilamentInput(input, suffix = null) {
+    input.classList.add(input.tagName === 'SELECT' ? 'fi-select-input' : 'fi-input');
+    const wrapper = makeElement('div', 'fi-input-wrp');
+    const content = makeElement('div', 'fi-input-wrp-content-ctn');
+    content.append(input);
+    wrapper.append(content);
+    if (suffix) wrapper.append(makeElement('span', 'fox-pos-local-suffix', suffix));
+    return wrapper;
 }
 
 function cashierText(value) {
@@ -694,6 +778,15 @@ function installTerminalPresentation(root, elements, host, signal) {
         return dialog;
     };
     const returns = makeDrawer('pos-returns-drawer', labels.returnsTitle);
+    const connection = makeElement('span', 'fox-pos-return-connection');
+    const updateReturnConnection = () => {
+        connection.textContent = navigator.onLine ? labels.returnOnlineMode : labels.returnOfflineMode;
+        connection.dataset.online = String(navigator.onLine);
+    };
+    updateReturnConnection();
+    window.addEventListener('online', updateReturnConnection, { signal });
+    window.addEventListener('offline', updateReturnConnection, { signal });
+    returns.querySelector('.fox-pos-drawer-heading h2').after(connection);
     returns.append(elements.returns);
     const history = makeDrawer('pos-local-history-drawer', labels.salesHistory);
     const sync = makeDrawer('pos-sync-drawer', labels.syncTitle);
@@ -704,6 +797,8 @@ function installTerminalPresentation(root, elements, host, signal) {
     const newReturn = makeElement('button', '', labels.newReturn);
     const returnHistory = makeElement('button', '', labels.returnHistoryTitle);
     newReturn.type = returnHistory.type = 'button';
+    newReturn.prepend(checkoutIcon('plus'));
+    returnHistory.prepend(checkoutIcon('receipt'));
     newReturn.setAttribute('aria-controls', 'pos-return-form');
     returnHistory.setAttribute('aria-controls', 'pos-return-history');
     elements.returnForm.id = 'pos-return-form';
@@ -887,18 +982,21 @@ function receiptBarcode(value) {
     return svg;
 }
 
-function syncFailureMessage(response, body) {
-    if (typeof body?.message === 'string' && body.message.trim() !== '') {
-        const validationErrors = Object.values(body.errors ?? {}).flat().filter((message) => typeof message === 'string');
+function syncFailureMessage(response, body, labels) {
+    const validationErrors = Object.values(body?.errors ?? {}).flat().filter((message) => typeof message === 'string');
+    if (validationErrors.length > 0) {
+        return [...new Set(validationErrors)].join(' ');
+    }
 
-        return [...new Set([body.message, ...validationErrors])].join(' ');
+    if (typeof body?.message === 'string' && body.message.trim() !== '') {
+        return body.message.trim();
     }
 
     if (response.redirected) {
-        return 'Sign in again, then retry synchronization.';
+        return labels.signInAgain;
     }
 
-    return `Synchronization rejected: ${response.status} ${response.statusText || 'Unknown server response'}`;
+    return labels.syncRejected.replace(':status', String(response.status));
 }
 
 function appendSyncError(sale, status, message) {
@@ -1180,16 +1278,33 @@ function mountOfflineUi(panel) {
     const cartSale = makeElement('div', 'fox-pos-cart-sale');
     const cartHeading = makeElement('div', 'fox-pos-section-heading');
     const cartTitle = makeElement('h2', '', labels.cart);
+    cartTitle.prepend(checkoutIcon('cart'));
     cartTitle.id = 'pos-cart-heading';
     const cartCount = makeElement('span', '', '(0)');
     cartTitle.append(' ', cartCount);
     const clearCart = makeElement('button', 'fox-pos-clear', labels.clearCart);
     clearCart.type = 'button';
     clearCart.dataset.localClear = '';
+    clearCart.prepend(checkoutIcon('trash'));
     cartHeading.append(cartTitle, clearCart);
     const cart = makeElement('div', 'fox-pos-cart-items');
     cart.dataset.localCart = '';
-    const emptyCart = makeElement('div', 'fox-pos-cart-empty', labels.empty);
+    const emptyCart = makeElement('div', 'fox-pos-cart-empty');
+    const emptyCartIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    emptyCartIcon.setAttribute('viewBox', '0 0 24 24');
+    emptyCartIcon.setAttribute('fill', 'none');
+    emptyCartIcon.setAttribute('stroke', 'currentColor');
+    emptyCartIcon.setAttribute('stroke-width', '1.5');
+    emptyCartIcon.setAttribute('aria-hidden', 'true');
+    const emptyCartPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    emptyCartPath.setAttribute('d', 'M2 3h2l2.4 11.2a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6L22 7H5 M9 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm9 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z');
+    emptyCartIcon.append(emptyCartPath);
+    emptyCart.append(emptyCartIcon, makeElement('strong', '', labels.empty));
+    const browseProducts = makeElement('button', 'fox-pos-browse-products', labels.browseProducts);
+    browseProducts.type = 'button';
+    browseProducts.prepend(checkoutIcon('grid'));
+    browseProducts.addEventListener('click', () => search.focus());
+    emptyCart.append(makeElement('p', '', labels.emptyHint), browseProducts);
     const footer = makeElement('div', 'fox-pos-cart-footer');
     const totals = makeElement('dl', 'fox-pos-totals');
     const totalRow = (title, key, className = '') => {
@@ -1208,41 +1323,116 @@ function mountOfflineUi(panel) {
     const complete = makeElement('button', 'fox-pos-checkout-button', labels.checkout);
     complete.type = 'button';
     complete.dataset.localCheckout = '';
-    footer.append(totals, complete);
+    complete.prepend(checkoutIcon('card'));
+    const discountPanel = makeElement('details', 'fox-pos-manual-discount-panel');
+    const discountHeading = makeElement('summary', 'fox-pos-manual-discount-heading');
+    const discountIcon = makeElement('span');
+    discountIcon.append(checkoutIcon('tag'));
+    discountHeading.append(discountIcon, makeElement('strong', '', labels.manualDiscount));
+    const discountFields = makeElement('div', 'fi-sc fox-pos-local-discount');
+    const discountTypes = makeElement('div', 'fox-pos-local-toggle-buttons');
+    for (const [value, title] of [['', labels.noDiscount], ['fixed', labels.fixed], ['percentage', labels.percentage]]) {
+        const option = makeElement('label');
+        const radio = makeElement('input');
+        radio.type = 'radio';
+        radio.name = 'offline-manual-discount-type';
+        radio.value = value;
+        radio.checked = value === '';
+        radio.dataset.localDiscountType = '';
+        option.append(radio, makeElement('span', '', title));
+        discountTypes.append(option);
+    }
+    const discountValueLabel = makeElement('label', 'fox-pos-local-field', labels.discountValue);
+    const discountValue = makeElement('input');
+    discountValue.type = 'number';
+    discountValue.min = '0';
+    discountValue.step = '0.01';
+    discountValue.value = '0';
+    discountValue.inputMode = 'decimal';
+    discountValue.dataset.localDiscountValue = '';
+    discountValueLabel.hidden = true;
+    discountValueLabel.append(wrapFilamentInput(discountValue));
+    discountFields.append(discountTypes, discountValueLabel);
+    discountPanel.append(discountHeading, discountFields);
+    footer.append(totals, discountPanel, complete);
     cartSale.append(cartHeading, cart, emptyCart, footer);
 
     const paymentModal = makeElement('div', 'fox-pos-modal-backdrop');
     paymentModal.hidden = true;
     paymentModal.dataset.localPaymentModal = '';
-    const paymentDialog = makeElement('section', 'fox-pos-payment-modal');
+    const paymentDialog = makeElement('section', 'fox-pos-payment-modal fox-pos-checkout');
     paymentDialog.setAttribute('role', 'dialog');
     paymentDialog.setAttribute('aria-modal', 'true');
     paymentDialog.setAttribute('aria-labelledby', 'pos-offline-payment-heading');
-    const paymentHeader = makeElement('header');
+    const paymentHeader = makeElement('header', 'fox-pos-checkout-header');
     const paymentHeading = makeElement('div');
-    paymentHeading.append(makeElement('p', '', labels.checkout), makeElement('h2', '', labels.payment));
-    paymentHeading.lastChild.id = 'pos-offline-payment-heading';
-    const closePayment = makeElement('button', 'fox-pos-remove', labels.cancel);
+    paymentHeading.append(makeElement('h2', '', labels.payment), makeElement('p', '', labels.checkoutHint));
+    paymentHeading.firstChild.id = 'pos-offline-payment-heading';
+    const closePayment = makeElement('button', 'fox-pos-drawer-close');
     closePayment.type = 'button';
+    closePayment.setAttribute('aria-label', labels.cancel);
+    closePayment.append(checkoutIcon('close'));
     closePayment.dataset.localPaymentClose = '';
-    paymentHeader.append(paymentHeading, closePayment);
-    const paymentTotal = makeElement('div', 'fox-pos-payment-total');
-    paymentTotal.append(makeElement('span', '', labels.total));
-    const paymentBaseAmount = makeElement('strong');
+    const paymentEmblem = makeElement('span', 'fox-pos-checkout-emblem');
+    paymentEmblem.append(checkoutIcon('card'));
+    paymentHeader.append(paymentEmblem, paymentHeading, closePayment);
+    const paymentTotal = makeElement('section', 'fox-pos-invoice-summary');
+    const invoiceHeading = makeElement('h3', '', labels.invoiceSummary);
+    invoiceHeading.prepend(checkoutIcon('receipt'));
+    const invoiceTotals = makeElement('dl');
+    const invoiceRow = (title, className = '') => {
+        const row = makeElement('div', className);
+        const value = makeElement('dd');
+        row.append(makeElement('dt', '', title), value);
+        invoiceTotals.append(row);
+        return value;
+    };
+    const invoiceSubtotal = invoiceRow(labels.subtotal);
+    const invoiceDiscount = invoiceRow(labels.discount, 'fox-pos-discount-total');
+    const invoiceTax = invoiceRow(labels.tax);
+    const paymentSurchargeAmount = invoiceRow(labels.surcharge);
+    const paymentBaseAmount = invoiceRow(labels.netTotal, 'fox-pos-invoice-net');
+    paymentTotal.append(invoiceHeading, invoiceTotals);
     paymentBaseAmount.dataset.localPaymentBase = '';
-    paymentTotal.append(paymentBaseAmount, makeElement('span', '', labels.surcharge));
-    const paymentSurchargeAmount = makeElement('strong');
     paymentSurchargeAmount.dataset.localPaymentSurcharge = '';
-    paymentTotal.append(paymentSurchargeAmount, makeElement('span', '', labels.finalPayable));
     const paymentAmount = makeElement('strong');
     paymentAmount.dataset.localPaymentTotal = '';
-    paymentTotal.append(paymentAmount);
-    const paymentFields = makeElement('div', 'fox-pos-payment-customer');
-    const paymentMethodLabel = makeElement('label', 'fox-pos-payment-method', labels.paymentMethod);
+    const payable = makeElement('div', 'fox-pos-payable');
+    const payableIcon = makeElement('span', 'fox-pos-payable-icon');
+    payableIcon.append(checkoutIcon('wallet'));
+    const payableText = makeElement('div');
+    payableText.append(makeElement('span', '', labels.finalPayable), paymentAmount);
+    payable.append(payableIcon, payableText);
+    const customerPanel = makeElement('details', 'fox-pos-customer-panel');
+    const customerHeading = makeElement('summary');
+    const customerTitle = makeElement('span', '', labels.customer);
+    customerTitle.append(makeElement('small', '', labels.optional));
+    customerHeading.append(checkoutIcon('user'), customerTitle, checkoutIcon('down'));
+    const customerFields = makeElement('div', 'fox-pos-payment-customer');
+    const customerField = (name, title, type, maxLength) => {
+        const label = makeElement('label', 'fox-pos-local-field', title);
+        const input = makeElement('input');
+        input.type = type;
+        input.maxLength = maxLength;
+        input.dataset[name] = '';
+        if (type === 'tel') input.dir = 'ltr';
+        label.append(wrapFilamentInput(input));
+        customerFields.append(label);
+        return input;
+    };
+    const customerName = customerField('localCustomerName', labels.customerName, 'text', 255);
+    const customerPhone = customerField('localCustomerPhone', labels.customerPhone, 'tel', 30);
+    customerPanel.append(customerHeading, customerFields);
+    const paymentMethodLabel = makeElement('label', 'fox-pos-payment-method fox-pos-local-field', labels.paymentMethod);
     const paymentMethod = makeElement('select');
     paymentMethod.dataset.localPaymentMethod = '';
-    paymentMethodLabel.append(paymentMethod);
-    const paymentTenders = makeElement('div', 'fox-pos-tenders');
+    paymentMethodLabel.append(wrapFilamentInput(paymentMethod));
+    const paymentSection = makeElement('div', 'fox-pos-checkout-payments');
+    const paymentMethodHeading = makeElement('div', 'fox-pos-checkout-section-heading');
+    const methodsTitle = makeElement('h3', '', labels.paymentMethod);
+    methodsTitle.prepend(checkoutIcon('layers'));
+    paymentMethodHeading.append(methodsTitle, makeElement('p', '', labels.splitHint));
+    const paymentTenders = makeElement('div', 'fox-pos-tender-list');
     paymentTenders.dataset.localTenderRows = '';
     const paymentAllocation = makeElement('div', 'fox-pos-allocation-summary');
     const allocatedLabel = makeElement('div');
@@ -1259,39 +1449,51 @@ function mountOfflineUi(panel) {
     cashChangeLabel.append(cashChange);
     paymentAllocation.append(allocatedLabel, remainingLabel, cashChangeLabel);
     const paymentTools = makeElement('div', 'fox-pos-tender-tools');
-    const addAnotherMethod = makeElement('button', 'fox-pos-button', labels.addAnotherPaymentMethod);
+    const addAnotherMethod = makeElement('button', 'fox-pos-button fox-pos-add-payment');
+    const addPaymentIcon = checkoutIcon('plus');
+    addAnotherMethod.append(addPaymentIcon, makeElement('span', '', labels.addAnotherPaymentMethod));
     addAnotherMethod.type = 'button';
     addAnotherMethod.dataset.localAddPaymentMethod = '';
-    const additionalMethodLabel = makeElement('label', '', labels.selectAdditionalPaymentMethod);
+    const additionalMethodLabel = makeElement('label', 'fox-pos-local-field', labels.selectAdditionalPaymentMethod);
     additionalMethodLabel.hidden = true;
     const additionalMethod = makeElement('select');
     additionalMethod.dataset.localAdditionalPaymentMethod = '';
     const additionalMethodPlaceholder = makeElement('option', '', labels.paymentMethod);
     additionalMethodPlaceholder.value = '';
     additionalMethod.append(additionalMethodPlaceholder);
-    additionalMethodLabel.append(additionalMethod);
+    additionalMethodLabel.append(wrapFilamentInput(additionalMethod));
     const cancelAdditionalMethod = makeElement('button', 'fox-pos-button', labels.cancel);
     cancelAdditionalMethod.type = 'button';
     cancelAdditionalMethod.dataset.localCancelAdditionalPaymentMethod = '';
     cancelAdditionalMethod.hidden = true;
     paymentTools.append(addAnotherMethod, additionalMethodLabel, cancelAdditionalMethod);
-    const cashLabel = makeElement('label', '', labels.received);
+    const cashLabel = makeElement('label', 'fox-pos-cash-received', labels.received);
     const cashReceived = makeElement('input');
     cashReceived.type = 'number';
     cashReceived.min = '0';
     cashReceived.step = '0.01';
     cashReceived.dataset.localCashReceived = '';
-    cashLabel.append(cashReceived);
-    paymentFields.append(paymentMethodLabel, cashLabel);
-    const paymentActions = makeElement('footer');
+    cashReceived.inputMode = 'decimal';
+    cashLabel.append(wrapFilamentInput(cashReceived, labels.currency));
+    const paymentActions = makeElement('footer', 'fox-pos-checkout-footer');
+    const paymentReasons = makeElement('div', 'fox-pos-payment-reasons');
+    paymentReasons.setAttribute('role', 'status');
+    paymentReasons.setAttribute('aria-live', 'polite');
     const cancelPayment = makeElement('button', 'fox-pos-button', labels.cancel);
     cancelPayment.type = 'button';
     cancelPayment.dataset.localPaymentClose = '';
     const completeSale = makeElement('button', 'fox-pos-button fox-pos-button--primary', labels.complete);
     completeSale.type = 'button';
     completeSale.dataset.localComplete = '';
-    paymentActions.append(cancelPayment, completeSale);
-    paymentDialog.append(paymentHeader, paymentTotal, paymentFields, paymentTenders, paymentAllocation, paymentTools, paymentActions);
+    completeSale.prepend(checkoutIcon('check'));
+    cancelPayment.prepend(checkoutIcon('close'));
+    paymentActions.append(paymentReasons, completeSale, cancelPayment);
+    paymentSection.append(paymentMethodHeading, paymentMethodLabel, paymentTenders, paymentTools, paymentAllocation);
+    const paymentBody = makeElement('div', 'fox-pos-checkout-body');
+    const paymentSummary = makeElement('aside', 'fox-pos-checkout-summary');
+    paymentSummary.append(payable, paymentTotal, customerPanel);
+    paymentBody.append(paymentSummary, paymentSection);
+    paymentDialog.append(paymentHeader, paymentBody, paymentActions);
     paymentModal.append(paymentDialog);
 
     const sales = makeElement('section', 'fox-pos-recent');
@@ -1348,14 +1550,21 @@ function mountOfflineUi(panel) {
     returnReference.dataset.localReturnReference = '';
     returnReference.placeholder = labels.transactionReference || 'Transaction reference';
     const offlineReturnPaymentLabel = makeElement('label', 'fox-pos-return-payment-method-label', labels.paymentMethod || 'Payment method');
-    offlineReturnPaymentLabel.append(returnPaymentMethod);
+    offlineReturnPaymentLabel.append(wrapFilamentInput(returnPaymentMethod));
     const referenceLabel = makeElement('label', 'fox-pos-return-reference-label', labels.transactionReference || 'Transaction reference');
-    referenceLabel.append(returnReference);
+    referenceLabel.append(wrapFilamentInput(returnReference));
     returnReason.maxLength = 255;
     returnReason.rows = 2;
     returnReason.placeholder = labels.returnReasonPlaceholder;
     const reasonLabel = makeElement('label', 'fox-pos-return-reason-label', labels.returnReason);
     reasonLabel.append(returnReason);
+    const returnNotes = makeElement('textarea', 'fox-pos-return-notes fi-input');
+    returnNotes.rows = 3;
+    returnNotes.maxLength = 16000;
+    const notesLabel = makeElement('label', 'fox-pos-return-notes-label', labels.returnNotes);
+    notesLabel.append(returnNotes);
+    returnReason.classList.add('fi-input');
+    returnSourceSearch.classList.add('fi-input');
     const returnHistory = makeElement('div');
     returnHistory.dataset.localReturnHistory = '';
     const returnHistoryPagination = makeElement('nav', 'fox-pos-return-history-pagination');
@@ -1374,7 +1583,17 @@ function mountOfflineUi(panel) {
     const sourceLabel = makeElement('label', 'fox-pos-return-source-label', labels.returnSource);
     sourceLabel.append(returnSourcePicker);
     returnNote.className = 'fox-pos-return-notice';
-    returnForm.append(returnAvailability, sourceLabel, returnItems, returnSummary, offlineReturnPaymentLabel, referenceLabel, reasonLabel, returnNote, completeReturn,
+    const details = makeElement('details', 'fox-pos-return-details');
+    details.open = true;
+    details.append(makeElement('summary', '', labels.returnDetails), sourceLabel, reasonLabel, offlineReturnPaymentLabel, referenceLabel, notesLabel);
+    const returnProducts = makeElement('details', 'fox-pos-return-products');
+    returnProducts.open = true;
+    returnProducts.append(makeElement('summary', '', labels.returnItemsTitle), returnItems);
+    const returnFooter = makeElement('footer', 'fox-pos-return-footer');
+    returnSummary.setAttribute('aria-live', 'polite');
+    returnFooter.append(returnSummary, completeReturn);
+    const persistence = makeElement('p', 'fox-pos-return-persistence', labels.returnPersistence);
+    returnForm.append(returnAvailability, persistence, details, returnProducts, returnNote, returnFooter,
         makeElement('p', 'fox-pos-return-hint', labels.returnSourcesHint));
     returns.append(returnStatus, authorizationRow, returnForm, returnHistory);
     const receipt = makeElement('section', 'fox-pos-receipt');
@@ -1388,11 +1607,12 @@ function mountOfflineUi(panel) {
         status, refresh, search, products, productPaginationWrap, productPaginationSummary, productPagination, categories, cartSection, cartShortcut, brand: brandFilter.select, size: sizeFilter.select,
         color: colorFilter.select, productCount, cart, cartCount, emptyCart, clearCart, subtotal, discount,
         tax, total, checkout: complete, paymentModal, paymentMethod, paymentBaseAmount, paymentSurchargeAmount,
+        invoiceSubtotal, invoiceDiscount, invoiceTax, customerName, customerPhone, discountTypes, discountValue, discountValueLabel,
         paymentTotal: paymentAmount, paymentTenders, allocatedAmount, remainingAmount, cashChange,
         cashChangeLabel, addAnotherMethod, additionalMethodLabel, additionalMethod, cancelAdditionalMethod,
-        cashLabel, cashReceived, complete: completeSale, closePayment, cancelPayment, receipt, sales,
+        cashLabel, cashReceived, paymentReasons, complete: completeSale, closePayment, cancelPayment, receipt, sales,
         returns, returnSourceSearch, returnSourceDropdown, returnSourcePicker, returnSourcePagination, returnSourcePrevious, returnSourcePage, returnSourceNext,
-        returnItems, returnSummary, returnReason, returnPaymentMethod, returnReference, referenceLabel, completeReturn, returnHistory, returnHistoryPagination, returnHistoryPrevious, returnHistoryPage, returnHistoryNext,
+        returnItems, returnSummary, returnReason, returnNotes, returnPaymentMethod, returnReference, referenceLabel, completeReturn, returnHistory, returnHistoryPagination, returnHistoryPrevious, returnHistoryPage, returnHistoryNext,
         returnStatus, returnNotification, returnAvailability, refreshReturns, returnForm, returnAuthorization,
     };
 }
@@ -1413,7 +1633,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     const context = panel.dataset.posContext;
     if (!context || context !== contextCookie() || !authorizedScope
         || scopeKey(scope ?? authorizedScope) !== scopeKey(authorizedScope)) {
-        root.replaceChildren(makeElement('p', '', 'Reconnect and sign in to verify this offline POS scope. Saved transactions are preserved.'));
+        root.replaceChildren(makeElement('p', '', labels.unavailableScope));
         root.hidden = false;
         return;
     }
@@ -1462,6 +1682,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     let recoveryEvidenceVisible = false;
     let savingReturn = false;
     let cashReceivedEdited = false;
+    let localDiscountType = null;
+    let localCustomerId = null;
     let isAddingAdditionalPaymentMethod = false;
     const hasReturnAuthorization = () => catalog?.return_authorization?.can_create_returns === true
         && Boolean(catalog.return_authorization.token)
@@ -1566,7 +1788,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     root.foxHemaOfflineCleanup = cleanup;
     const cleanupForPageHide = () => {
         cleanup();
-        root.replaceChildren(makeElement('p', '', 'Reconnect and sign in to verify this offline POS scope. Saved transactions are preserved.'));
+        root.replaceChildren(makeElement('p', '', labels.unavailableScope));
     };
     const checkContext = () => {
         try {
@@ -1575,7 +1797,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             return true;
         } catch {
             cleanup();
-            root.replaceChildren(makeElement('p', '', 'Reconnect and sign in to verify this offline POS scope. Saved transactions are preserved.'));
+            root.replaceChildren(makeElement('p', '', labels.unavailableScope));
             return false;
         }
     };
@@ -1606,9 +1828,21 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             if (offline) {
                 const onlineCart = wire.$get('cart');
                 if (onlineCart && !offlineCartDirty) cart = snapshotCart(onlineCart);
+                if (!offlineCartDirty) {
+                    localDiscountType = wire.$get('manualDiscountType') || null;
+                    elements.discountValue.value = wire.$get('manualDiscountValue') || '0';
+                    for (const radio of elements.discountTypes.querySelectorAll('input')) radio.checked = radio.value === (localDiscountType || '');
+                    elements.discountValueLabel.hidden = !localDiscountType;
+                }
+                if (!offlinePaymentDirty) {
+                    localCustomerId = wire.$get('customerId') || null;
+                    elements.customerName.value = wire.$get('customerName') || '';
+                    elements.customerPhone.value = wire.$get('customerPhone') || '';
+                    elements.customerName.readOnly = elements.customerPhone.readOnly = localCustomerId !== null;
+                }
                 const onlineTenders = wire.$get('tenders');
                 const tenderEntries = onlineTenders && Object.entries(onlineTenders);
-                if (tenderEntries?.length) {
+                if (tenderEntries?.length && !offlinePaymentDirty) {
                     offlineTenders = Object.fromEntries(tenderEntries.map(([methodId, tender]) => [String(methodId), {
                         amount: String(tender.amount ?? '0'),
                         external_reference: String(tender.external_reference ?? ''),
@@ -1629,6 +1863,11 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             } else if ((offlineCartDirty || offlinePaymentDirty) && typeof wire.$set === 'function') {
                 Promise.resolve(wire.$set('cart', structuredClone(cart)))
                     .then(async () => {
+                        await wire.$set('manualDiscountType', localDiscountType, false);
+                        await wire.$set('manualDiscountValue', elements.discountValue.value || '0', false);
+                        await wire.$set('customerId', localCustomerId, false);
+                        await wire.$set('customerName', elements.customerName.value || null, false);
+                        await wire.$set('customerPhone', elements.customerPhone.value || null, false);
                         await wire.$set('tenders', structuredClone(offlineTenders));
                         const cashApplied = Object.entries(offlineTenders).reduce((sum, [methodId, tender]) => {
                             const method = catalog?.payment_methods.find((item) => String(item.id) === methodId);
@@ -1708,7 +1947,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         if ([...elements.paymentMethod.options].some((option) => option.value === selected)) {
             elements.paymentMethod.value = selected;
         }
-        if (!elements.paymentMethod.value) {
+        else {
             const defaultMethod = catalog?.payment_methods?.find((method) => method.type === 'cash')
                 ?? catalog?.payment_methods?.[0];
             elements.paymentMethod.value = String(defaultMethod?.id ?? '');
@@ -1734,7 +1973,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         const body = await response.json().catch(() => null);
         if (!response.ok || response.redirected || body?.outbox_id !== outbox.id
             || body?.status !== (action === 'verify' ? 'verified' : 'registered')) {
-            const error = new Error(syncFailureMessage(response, body));
+            const error = new Error(syncFailureMessage(response, body, labels));
             error.outboxAuthorizationFailed = action === 'verify' && (response.redirected || [401, 403, 404, 409].includes(response.status));
             error.missingOutbox = action === 'verify' && !response.redirected && response.status === 409;
             throw error;
@@ -2164,7 +2403,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         return method?.type === 'cash' ? sum + unitsOrZero(tender.amount) : sum;
     }, 0n);
 
-    const renderPayment = (quote, isEmpty = false) => {
+    const renderPayment = (quote, isEmpty = false, rebuildFields = true) => {
         if (isEmpty) {
             offlineTenders = {};
             lastOfflineQuoteTotal = null;
@@ -2212,23 +2451,27 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         const change = cashAllocated > 0n && cashReceived > cashAllocated ? cashReceived - cashAllocated : 0n;
 
         elements.paymentBaseAmount.textContent = formatMoney(quote.total_amount);
+        elements.invoiceSubtotal.textContent = formatMoney(quote.subtotal);
+        elements.invoiceDiscount.textContent = `− ${formatMoney(quote.discount_amount)}`;
+        elements.invoiceTax.textContent = formatMoney(quote.tax_amount);
         elements.paymentSurchargeAmount.textContent = formatMoneyUnits(surcharge);
         elements.paymentTotal.textContent = formatMoneyUnits(decimalUnits(quote.total_amount) + surcharge);
         elements.allocatedAmount.textContent = formatMoneyUnits(allocated);
         elements.remainingAmount.textContent = formatMoneyUnits(remaining);
         elements.remainingAmount.parentElement.classList.toggle('is-overallocated', remaining < 0n);
+        elements.remainingAmount.parentElement.classList.toggle('is-balanced', remaining === 0n);
         elements.cashChange.textContent = formatMoneyUnits(change);
         elements.cashChangeLabel.hidden = cashAllocated <= 0n;
         elements.cashLabel.hidden = cashAllocated <= 0n;
 
-        elements.paymentTenders.replaceChildren();
-        for (const [methodId, tender] of entries) {
+        if (rebuildFields) elements.paymentTenders.replaceChildren();
+        for (const [methodId, tender] of rebuildFields ? entries : []) {
             const method = catalog?.payment_methods.find((item) => String(item.id) === methodId);
             if (!method) continue;
             const row = makeElement('article', 'fox-pos-tender-row');
             row.dataset.methodId = methodId;
-            const methodDetails = makeElement('div');
-            methodDetails.append(makeElement('strong', '', method.name));
+            const methodDetails = makeElement('div', 'fox-pos-tender-identity');
+            methodDetails.append(checkoutIcon(({ cash: 'cash', bank_transfer: 'bank', wallet: 'wallet' })[method.type] ?? 'card'), makeElement('strong', '', method.name));
             const amount = unitsOrZero(tender.amount);
             const methodSurcharge = amount > 0n ? paymentSurcharge(method, tender.amount) : 0n;
             let surchargeDetails = null;
@@ -2247,6 +2490,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             if (entries.length > 1) {
                 const remove = makeElement('button', 'fox-pos-remove', labels.remove);
                 remove.type = 'button';
+                remove.setAttribute('aria-label', labels.remove);
+                remove.append(checkoutIcon('trash'));
                 remove.addEventListener('click', () => {
                     delete offlineTenders[methodId];
                     isAddingAdditionalPaymentMethod = false;
@@ -2257,14 +2502,16 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                     offlinePaymentDirty = activeMode === true;
                     renderPayment(quote, false);
                 });
-                row.append(remove);
+                methodDetails.append(remove);
             }
             const amountLabel = makeElement('label');
+            if (method.type !== 'cash') amountLabel.classList.add('is-full-width');
             amountLabel.append(makeElement('span', '', labels.invoiceAmount));
             const amountInput = makeElement('input');
             amountInput.type = 'number';
             amountInput.min = '0';
             amountInput.step = '0.01';
+            amountInput.inputMode = 'decimal';
             amountInput.value = tender.amount === '' ? '' : normalizeNumericInput(tender.amount);
             amountInput.dataset.tenderAmount = methodId;
             const otherAllocated = allocated - amount;
@@ -2277,13 +2524,13 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                     elements.cashReceived.value = amountInput.value || '0';
                 }
                 offlinePaymentDirty = activeMode === true;
-                renderPayment(quote, false);
-                requestAnimationFrame(() => elements.paymentTenders.querySelector(`[data-tender-amount="${methodId}"]`)?.focus());
+                renderPayment(quote, false, false);
             });
-            amountLabel.append(amountInput);
+            amountLabel.append(wrapFilamentInput(amountInput, labels.currency));
             row.append(amountLabel);
+            if (method.type === 'cash' && cashAllocated > 0n) row.append(elements.cashLabel);
             if (surchargeDetails) row.append(surchargeDetails);
-            if (method.requires_reference && method.type !== 'cash') {
+            if (method.requires_reference) {
                 const referenceLabel = makeElement('label', 'fox-pos-tender-reference');
                 referenceLabel.append(makeElement('span', '', labels.reference));
                 const reference = makeElement('input');
@@ -2291,18 +2538,17 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 reference.maxLength = 191;
                 reference.value = tender.external_reference ?? '';
                 reference.dataset.tenderReference = methodId;
-                referenceLabel.append(reference);
-                if (amount > 0n && !reference.value.trim()) {
-                    referenceLabel.append(makeElement('small', '', labels.referenceRequired));
-                }
+                referenceLabel.append(wrapFilamentInput(reference));
+                reference.dir = 'ltr';
+                reference.required = amount > 0n;
+                const referenceHint = makeElement('small', '', labels.referenceRequired);
+                referenceHint.hidden = amount <= 0n || Boolean(reference.value.trim());
+                referenceLabel.append(referenceHint);
                 reference.addEventListener('input', () => {
                     tender.external_reference = reference.value;
                     offlinePaymentDirty = activeMode === true;
-                    const wasFocused = document.activeElement === reference;
-                    renderPayment(quote, false);
-                    if (wasFocused) {
-                        requestAnimationFrame(() => elements.paymentTenders.querySelector(`[data-tender-reference="${methodId}"]`)?.focus());
-                    }
+                    referenceHint.hidden = unitsOrZero(tender.amount) <= 0n || Boolean(reference.value.trim());
+                    renderPayment(quote, false, false);
                 });
                 row.append(referenceLabel);
             }
@@ -2340,6 +2586,12 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         elements.complete.disabled = elements.checkout.disabled || !isAllocated || hasMissingReference || hasInvalidAmount
             || cashReceivedInvalid || cashShort
             || (!selectedMethod && entries.length === 0) || isAddingAdditionalPaymentMethod;
+        elements.paymentReasons.textContent = elements.checkout.disabled ? (elements.checkout.title || labels.unavailable)
+            : hasInvalidAmount || cashReceivedInvalid ? labels.invalidTenderAmount
+                : !isAllocated ? labels.tenderTotalMismatch
+                    : hasMissingReference ? labels.referenceRequired
+                        : cashShort ? labels.cashReceivedShort
+                            : isAddingAdditionalPaymentMethod || (!selectedMethod && entries.length === 0) ? labels.selectAdditionalPaymentMethod : '';
     };
 
     const renderCart = () => {
@@ -2355,7 +2607,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         let quote = { items: [], subtotal: '0.0000', discount_amount: '0.0000', tax_amount: '0.0000', total_amount: '0.0000' };
         if (!isEmpty) {
             try {
-                quote = localQuote(catalog, cart);
+                quote = localQuote(catalog, cart, localDiscountType, elements.discountValue.value);
             } catch (error) {
                 elements.status.textContent = error instanceof Error ? error.message : labels.unavailable;
                 elements.checkout.disabled = true;
@@ -2457,6 +2709,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             details.append(controls);
             const remove = makeElement('button', 'fox-pos-remove', labels.remove);
             remove.type = 'button';
+            remove.setAttribute('aria-label', labels.remove);
+            remove.replaceChildren(checkoutIcon('trash'));
             remove.addEventListener('click', () => {
                 delete cart[line.variant_id];
                 offlineCartDirty = activeMode === true;
@@ -2543,8 +2797,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                         } else {
                             const temporary = !response.redirected && (response.status === 408 || response.status === 429 || response.status >= 500);
                             result = temporary ? null : { state: 'blocked', status: response.status,
-                                message: syncFailureMessage(response, body), until: Date.now() + 300000 };
-                            if (!temporary) historicalFailureMessage = elements.status.textContent = syncFailureMessage(response, body);
+                                message: syncFailureMessage(response, body, labels), until: Date.now() + 300000 };
+                            if (!temporary) historicalFailureMessage = elements.status.textContent = syncFailureMessage(response, body, labels);
                         }
                     } catch {
                         result = null;
@@ -2588,7 +2842,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         localReturns = returns;
         await refreshLocalStock();
         renderProducts();
-        const pendingCount = allDeviceSales.filter((sale) => !['completed', 'cancelled', 'archived'].includes(sale.status)).length;
+        const pendingCount = allDeviceSales.filter((sale) => sale.status === 'queued').length;
         const errorCount = allDeviceSales.filter((sale) => sale.status === 'conflict').length;
         const syncIndicator = root.querySelector('[data-pos-sync-indicator]');
         if (syncIndicator) syncIndicator.dataset.state = errorCount ? 'failed' : pendingCount ? 'pending' : 'synced';
@@ -2634,7 +2888,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 const cashCorrectionRequired = cashApplied > 0n
                     || sale.error?.includes(labels.cashReceivedShort);
                 if (cashCorrectionRequired) {
-                    const cashLabel = makeElement('label', '', labels.received);
+    const cashLabel = makeElement('label', 'fox-pos-cash-received', labels.received);
                     cashCorrection = makeElement('input');
                     cashCorrection.type = 'number';
                     cashCorrection.min = '0';
@@ -2751,7 +3005,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             });
         }
         elements.returnAuthorization.textContent = hasReturnAuthorization()
-            ? `${labels.authorized} · ${labels.validUntil}: ${new Date(catalog.return_authorization.expires_at).toLocaleString()}`
+            ? `${labels.authorized} · ${labels.validUntil}: ${new Date(catalog.return_authorization.expires_at).toLocaleString(root.lang || document.documentElement.lang || undefined)}`
             : labels.returnPermissionExpired;
         elements.returnAuthorization.dataset.authorized = String(hasReturnAuthorization());
         const originalSales = returnSources(catalog, scopedSales, key)
@@ -2789,14 +3043,21 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         const updateReturnSummary = () => {
             const selectedInputs = [...elements.returnItems.querySelectorAll('[data-return-quantity]')]
                 .filter((input) => !input.disabled);
-            const selectedQuantity = selectedInputs.reduce((total, input) => total + wholeQuantityUnits(input.value || '0'), 0n);
+            const selectedQuantity = selectedInputs.reduce((total, input) => total + (input.validity.valid ? wholeQuantityUnits(input.value || '0') : 0n), 0n);
             const estimatedRefund = selectedInputs.reduce((total, input) => {
                 const line = eligibleSales.find((sale) => sale.client_transaction_id === selectedReturnSaleId)
                     ?.result?.return_lines?.find((candidate) =>
                         String(candidate.sales_delivery_item_id) === String(input.dataset.deliveryItemId));
-                return total + decimalUnits(line?.refundable_per_unit ?? '0') * wholeQuantityUnits(input.value || '0') / 10000n;
+                const refund = input.validity.valid
+                    ? decimalUnits(line?.refundable_per_unit ?? '0') * wholeQuantityUnits(input.value || '0') / 10000n : 0n;
+                input.closest('.fox-pos-return-item').querySelector('.fox-pos-return-refund').textContent = `${labels.estimatedRefund}: ${formatMoney(decimalText(refund))}`;
+                return total + refund;
             }, 0n);
-            elements.returnSummary.textContent = `${labels.quantity}: ${formatScaledDecimal(selectedQuantity)} · ${labels.estimatedRefund}: ${formatMoney(decimalText(estimatedRefund))}`;
+            elements.returnSummary.replaceChildren(
+                makeElement('span', '', `${labels.quantity}: ${formatScaledDecimal(selectedQuantity)}`),
+                makeElement('span', '', labels.estimatedRefund),
+                makeElement('strong', '', formatMoney(decimalText(estimatedRefund))),
+            );
         };
         updateReturnSaveState();
         const pageStart = (returnSourcePage - 1) * 20;
@@ -2811,7 +3072,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             option.disabled = !eligibleSaleIds.has(sale.client_transaction_id);
             option.append(
                 makeElement('strong', '', invoice),
-                makeElement('span', '', `${new Date(sale.created_at).toLocaleDateString()} · ${formatMoney(sale.quote.total_amount)}`),
+                makeElement('span', '', `${new Date(sale.created_at).toLocaleDateString(root.lang || document.documentElement.lang || undefined)} · ${formatMoney(sale.quote.total_amount)}`),
             );
             if (option.disabled) {
                 option.append(makeElement('small', 'fox-pos-return-source-unavailable', labels.returnUnavailable));
@@ -2838,7 +3099,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         if (!returnSourceQuery) {
             const selectedSale = eligibleSales.find((sale) => sale.client_transaction_id === selectedReturnSaleId);
             elements.returnSourceSearch.value = selectedSale
-                ? `${selectedSale.result?.invoice_number || labels.pendingDocument} · ${new Date(selectedSale.created_at).toLocaleDateString()} · ${formatMoney(selectedSale.quote.total_amount)}`
+                ? `${selectedSale.result?.invoice_number || labels.pendingDocument} · ${new Date(selectedSale.created_at).toLocaleDateString(root.lang || document.documentElement.lang || undefined)} · ${formatMoney(selectedSale.quote.total_amount)}`
                 : '';
         }
         elements.returnSourcePage.textContent = labels.returnInvoicePage
@@ -2890,12 +3151,15 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             const returned = decimalUnits(line.returned_quantity ?? decimalText(decimalUnits(soldQuantity) - decimalUnits(remainingQuantity)));
             detail.append(makeElement('small', 'fox-pos-return-quantities',
                 `${labels.soldQuantity}: ${formatQuantity(soldQuantity)} · ${labels.returnedQuantity}: ${formatScaledDecimal(returned)} · ${labels.remainingQuantity}: ${formatScaledDecimal(available)}`));
+            const originalPrice = line.unit_price ?? source.quote?.items?.find((item) => Number(item.variant_id) === Number(line.variant_id))?.unit_price;
+            detail.append(makeElement('small', '', `${labels.unitPrice}: ${originalPrice == null ? '—' : formatMoney(originalPrice)}`));
             const refundableUnits = decimalUnits(line.refundable_per_unit ?? '0') * (available / 10000n);
             detail.append(makeElement('small', 'fox-pos-return-refund', `${labels.estimatedRefund}: ${formatMoney(decimalText(refundableUnits))}`));
             const quantityLabel = makeElement('label');
             quantityLabel.append(makeElement('span', '', labels.returnQuantity));
             const quantity = makeElement('input');
             quantity.type = 'number';
+            quantity.classList.add('fi-input');
             quantity.inputMode = 'numeric';
             quantity.min = '1';
             quantity.max = normalizeNumericInput(decimalText(available));
@@ -2954,6 +3218,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             const selectLabel = makeElement('label', 'fox-pos-return-select');
             const selected = makeElement('input');
             selected.type = 'checkbox';
+            selected.classList.add('fi-checkbox-input');
             selected.disabled = !authorized || savingReturn;
             selected.addEventListener('change', () => {
                 quantity.disabled = !selected.checked;
@@ -2961,6 +3226,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 returnSelections.set(selectionKey, { selected: selected.checked, quantity: quantity.value });
                 for (const button of quantityControls.querySelectorAll('button')) button.disabled = !selected.checked;
                 updateReturnSaveState();
+                updateReturnSummary();
             });
             selected.checked = Boolean(savedSelection?.selected);
             for (const button of quantityControls.querySelectorAll('button')) button.disabled = !selected.checked;
@@ -2981,7 +3247,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 option.value = value;
                 disposition.append(option);
             }
-            dispositionLabel.append(disposition);
+            dispositionLabel.append(wrapFilamentInput(disposition));
             const fields = makeElement('div', 'fox-pos-return-fields');
             fields.append(quantityLabel, dispositionLabel);
             row.append(image, detail, fields);
@@ -3011,7 +3277,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         elements.returnHistoryPrevious.disabled = returnHistoryPage <= 1;
         elements.returnHistoryNext.disabled = returnHistoryPage >= pageCount;
         for (const offlineReturn of sortedReturns.slice((returnHistoryPage - 1) * 20, returnHistoryPage * 20)) {
-            const row = makeElement('div', 'fox-pos-recent-sale');
+            const row = makeElement('div', 'fox-pos-return-history-entry');
             const result = offlineReturn.result?.return_number || labels.pendingDocument;
             const state = offlineReturn.status === 'queued' ? labels.returnPendingState
                 : offlineReturn.status === 'synced' ? labels.returnSyncedState
@@ -3316,7 +3582,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         let lockAcquired = true;
         try {
             const synchronize = async () => {
-                for (const sale of [...await listSales(key, false), ...await historicalSalesForSynchronization()]) {
+                for (let sale of [...await listSales(key, false), ...await historicalSalesForSynchronization()]) {
                     const historicalAcknowledgement = sale.status === 'completed' && !sale.outbox_id
                         && (sale.acknowledgement_outbox_id || catalog?.offline_outbox?.transaction_ids?.includes(sale.client_transaction_id));
                     if ((sale.status !== 'queued' && !historicalAcknowledgement)
@@ -3333,7 +3599,10 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                             failureMessage = elements.status.textContent = labels.outboxMembership;
                             continue;
                         }
-                        if (!await validateSyncQuantities(sale, [...sale.sale.items, ...(sale.quote?.items ?? [])], updateSale)) {
+                        if (!await validateSyncQuantities(sale, [
+                            ...(Array.isArray(sale.sale?.items) ? sale.sale.items : []),
+                            ...(Array.isArray(sale.quote?.items) ? sale.quote.items : []),
+                        ], updateSale)) {
                             failureMessage = elements.status.textContent = labels.wholeQuantity;
                             continue;
                         }
@@ -3358,7 +3627,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                         });
                         const body = await response.json().catch(() => null);
                         if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('application/json')) {
-                            const serverError = syncFailureMessage(response, body);
+                            const serverError = syncFailureMessage(response, body, labels);
                             const temporary = response.status === 408 || response.status === 429 || response.status >= 500;
                             const pauseSynchronization = response.status === 401 || response.status === 403
                                 || response.status === 419 || response.status === 429 || response.status >= 500;
@@ -3403,7 +3672,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                             || body.result.invoice_number.trim() === '') {
                             const serverError = typeof body?.message === 'string'
                                 ? body.message
-                                : 'Server did not confirm a completed sale with an official invoice number.';
+                                : labels.syncUnconfirmed;
                             const error = `${labels.permanentFailure} ${serverError}`;
                             await updateSale(sale.client_transaction_id, {
                                 status: 'conflict',
@@ -3500,6 +3769,18 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                         || (transactionIds && !transactionIds.includes(offlineReturn.client_transaction_id))
                         || (offlineReturn.next_retry_at && Date.parse(offlineReturn.next_retry_at) > Date.now())) continue;
                     try {
+                        const returnAuthorization = catalog.return_authorization;
+                        if (scopeKey(offlineReturn.scope) === key
+                            && returnAuthorization?.can_create_returns === true
+                            && typeof returnAuthorization.token === 'string'
+                            && returnAuthorization.token.length > 0
+                            && Number.isFinite(Date.parse(returnAuthorization.expires_at))
+                            && Date.parse(returnAuthorization.expires_at) > Date.now()) {
+                            offlineReturn.authorization_token = returnAuthorization.token;
+                            await updateReturn(offlineReturn.client_transaction_id, {
+                                authorization_token: returnAuthorization.token,
+                            });
+                        }
                         if (!await validateSyncQuantities(offlineReturn, offlineReturn.return.items, updateReturn)) {
                             failureMessage = labels.wholeQuantity;
                             setReturnStatus(failureMessage);
@@ -3526,7 +3807,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                         const body = await response.json().catch(() => null);
                         if (!response.ok || response.redirected
                             || !response.headers.get('content-type')?.includes('application/json')) {
-                            const serverError = syncFailureMessage(response, body);
+                            const serverError = syncFailureMessage(response, body, labels);
                             const temporary = response.status === 408 || response.status === 429 || response.status >= 500;
                             if (temporary) {
                                 const retryCount = (offlineReturn.retry_count ?? 0) + 1;
@@ -3557,12 +3838,13 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                         if (body?.client_transaction_id !== offlineReturn.client_transaction_id
                             || body?.status !== 'completed'
                             || typeof body?.result?.return_number !== 'string'
-                            || body.result.return_status !== 'draft'
-                            || body.result.refund_status !== 'not_started'
-                            || body.result.inventory_status !== 'not_posted') {
+                            || body.result.return_status !== 'posted'
+                            || body.result.credit_note_status !== 'posted'
+                            || body.result.refund_status !== 'posted'
+                            || body.result.inventory_status !== 'posted') {
                             const serverError = typeof body?.message === 'string'
                                 ? body.message
-                                : 'The server did not confirm an unposted return draft.';
+                                : 'The server did not confirm a posted return, credit note, refund, and inventory update.';
                             const error = `${labels.returnConflict} ${serverError}`;
                             await updateReturn(offlineReturn.client_transaction_id, {
                                 status: 'conflict',
@@ -3641,7 +3923,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         if (!catalog || Object.keys(cart).length === 0) return;
         elements.complete.disabled = true;
         try {
-            const quote = localQuote(catalog, cart);
+            const quote = localQuote(catalog, cart, localDiscountType, elements.discountValue.value);
             if (Object.values(offlineTenders).some((tender) => !validTenderAmount(tender.amount))) {
                 throw new Error(labels.invalidTenderAmount);
             }
@@ -3671,9 +3953,11 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 throw new Error(labels.cashReceivedShort);
             }
             const sale = {
-                customer_id: null,
-                customer_name: null,
-                customer_phone: null,
+                customer_id: localCustomerId,
+                customer_name: elements.customerName.value.trim() || null,
+                customer_phone: elements.customerPhone.value.trim() || null,
+                manual_discount_type: quote.manual_discount_type,
+                manual_discount_value: quote.manual_discount_value,
                 items: quote.items.map((item) => ({
                     variant_id: item.variant_id,
                     quantity: item.quantity,
@@ -3729,7 +4013,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             if (navigator.onLine) await syncSales();
         } catch (error) {
             elements.status.textContent = error instanceof Error ? error.message : labels.unavailable;
-            renderPayment(localQuote(catalog, cart));
+            renderPayment(localQuote(catalog, cart, localDiscountType, elements.discountValue.value));
         }
     };
 
@@ -3806,7 +4090,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 return: {
                     return_date: occurredAt.slice(0, 10),
                     reason: returnReason,
-                    notes: null,
+                    notes: elements.returnNotes.value.trim() || null,
                     refund_payment_method_id: Number(refundMethod.id),
                     external_reference: externalReference || null,
                     items,
@@ -3820,6 +4104,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             setReturnStatus(labels.returnQueued);
             returnSelections.clear();
             elements.returnReason.value = '';
+            elements.returnNotes.value = '';
             returnSourceQuery = '';
             stockChannel?.postMessage({ type: 'returns-updated' });
             await renderSales();
@@ -3951,6 +4236,19 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         renderCart();
         elements.paymentModal.hidden = false;
     });
+    elements.discountTypes.addEventListener('change', (event) => {
+        localDiscountType = event.target.value || null;
+        elements.discountValueLabel.hidden = !localDiscountType;
+        offlineCartDirty = activeMode === true;
+        renderCart();
+    });
+    elements.discountValue.addEventListener('input', () => {
+        offlineCartDirty = activeMode === true;
+        renderCart();
+    });
+    for (const input of [elements.customerName, elements.customerPhone]) {
+        input.addEventListener('input', () => { offlinePaymentDirty = activeMode === true; });
+    }
     elements.closePayment.addEventListener('click', () => { elements.paymentModal.hidden = true; });
     elements.cancelPayment.addEventListener('click', () => { elements.paymentModal.hidden = true; });
     elements.paymentModal.addEventListener('click', (event) => {
@@ -3968,7 +4266,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     });
     elements.paymentMethod.addEventListener('change', () => {
         const method = catalog?.payment_methods.find((item) => String(item.id) === elements.paymentMethod.value);
-        const quote = localQuote(catalog, cart);
+        const quote = localQuote(catalog, cart, localDiscountType, elements.discountValue.value);
         if (!method) return;
         offlineTenders = {
             [method.id]: { amount: quote.total_amount, external_reference: '' },
@@ -3983,15 +4281,15 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     elements.addAnotherMethod.addEventListener('click', () => {
         if (elements.addAnotherMethod.disabled) return;
         isAddingAdditionalPaymentMethod = true;
-        renderPayment(localQuote(catalog, cart));
+        renderPayment(localQuote(catalog, cart, localDiscountType, elements.discountValue.value));
     });
     elements.cancelAdditionalMethod.addEventListener('click', () => {
         isAddingAdditionalPaymentMethod = false;
-        renderPayment(localQuote(catalog, cart));
+        renderPayment(localQuote(catalog, cart, localDiscountType, elements.discountValue.value));
     });
     elements.additionalMethod.addEventListener('change', () => {
         const method = catalog?.payment_methods.find((item) => String(item.id) === elements.additionalMethod.value);
-        const quote = localQuote(catalog, cart);
+        const quote = localQuote(catalog, cart, localDiscountType, elements.discountValue.value);
         const remaining = decimalUnits(quote.total_amount) - tenderAllocatedUnits();
         if (!method || remaining <= 0n || Object.prototype.hasOwnProperty.call(offlineTenders, String(method.id))) {
             return;
@@ -4007,7 +4305,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     elements.cashReceived.addEventListener('input', () => {
         offlinePaymentDirty = activeMode === true;
         cashReceivedEdited = true;
-        renderPayment(localQuote(catalog, cart));
+        renderPayment(localQuote(catalog, cart, localDiscountType, elements.discountValue.value), false, false);
     });
     const onTerminalKeydown = (event) => {
         if (event.key === 'F12' && activeMode === true && !elements.checkout.disabled) {

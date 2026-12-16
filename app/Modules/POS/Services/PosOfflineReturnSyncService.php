@@ -4,22 +4,24 @@ namespace App\Modules\POS\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
+use App\Modules\Payments\Models\Payment;
+use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\Payments\Models\PaymentRefund;
+use App\Modules\Payments\Services\CustomerRefunds;
+use App\Modules\POS\Data\PosReturnContext;
 use App\Modules\POS\Models\PosDevice;
 use App\Modules\POS\Models\PosSession;
 use App\Modules\POS\Models\PosTransaction;
 use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
+use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesInvoiceDeliveryMatch;
 use App\Modules\Sales\Models\SalesReturn;
-use App\Modules\Sales\Services\SalesReturnService;
+use App\Modules\Sales\Services\SalesCreditNoteService;
 use App\Modules\Sales\Services\SalesReturnApprovalService;
 use App\Modules\Sales\Services\SalesReturnPostingService;
-use App\Modules\Sales\Services\SalesCreditNoteService;
-use App\Modules\Payments\Services\CustomerRefunds;
-use App\Modules\POS\Data\PosReturnContext;
-use App\Modules\Sales\Models\SalesInvoice;
-use App\Modules\Payments\Models\Payment;
-use App\Modules\Payments\Models\PaymentMethod;
+use App\Modules\Sales\Services\SalesReturnService;
+use Brick\Math\BigDecimal;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -52,7 +54,7 @@ class PosOfflineReturnSyncService
             'scope.cashier_id' => ['required', 'integer', 'min:1'],
             'return' => ['required', 'array:return_date,reason,notes,items,refund_payment_method_id,external_reference'],
             'return.return_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
-            'return.reason' => ['nullable', 'string', 'max:255'],
+            'return.reason' => ['required', 'string', 'max:255'],
             'return.notes' => ['nullable', 'string', 'max:16000'],
             'return.refund_payment_method_id' => ['nullable', 'integer', 'min:1'],
             'return.external_reference' => ['nullable', 'string', 'max:191'],
@@ -199,14 +201,17 @@ class PosOfflineReturnSyncService
             'items' => $payload['return']['items'],
         ];
         $invoice = SalesInvoice::query()->whereKey($source->sales_invoice_id)->lockForUpdate()->firstOrFail();
-        $payment = Payment::query()->where('location_id', $invoice->location_id)->where('status', 'posted')
-            ->whereHas('allocations', fn ($query) => $query->where('sales_invoice_id', $invoice->id)->whereNull('released_at'))
-            ->orderBy('id')->lockForUpdate()->first();
-        if ($payment === null) {
+        $payments = Payment::query()->where('pos_transaction_id', $source->id)->where('location_id', $invoice->location_id)
+            ->where('status', 'posted')->where('direction', 'in')
+            ->whereHas('allocations', fn ($query) => $query->where('sales_invoice_id', $invoice->id))
+            ->orderBy('id')->lockForUpdate()->get();
+        if ($payments->isEmpty() && BigDecimal::of($credit->total_amount)->isPositive()) {
             throw ValidationException::withMessages(['payment_id' => __('pos.invoice_search.refund_method_required')]);
         }
-        $refundMethod = PaymentMethod::query()->whereKey($payload['return']['refund_payment_method_id'] ?? $payment->payment_method_id)
-            ->where('is_active', true)->firstOrFail();
+        $refundMethod = $payments->isEmpty()
+            ? null
+            : PaymentMethod::query()->whereKey($payload['return']['refund_payment_method_id'] ?? $payments->first()->payment_method_id)
+                ->where('is_active', true)->firstOrFail();
         $context = PosReturnContext::forReturn($actor, (int) $session->id, $clientTransactionId, $returnData);
         $return = app(SalesReturnService::class)->create($actor, $returnData, $clientTransactionId, $context);
         $return = app(SalesReturnApprovalService::class)->approve($actor, $return, app(SalesReturnService::class)->revision($return), $context);
@@ -227,14 +232,16 @@ class PosOfflineReturnSyncService
             ])->all(),
         ], $this->derivedUuid((string) $return->uuid, 'credit'), $context);
         $credit = $creditService->post($actor, $credit, $creditService->revision($credit), $context);
-        $refund = app(CustomerRefunds::class)->refundCreditNote($actor, $credit, [
-            'payment_id' => $payment->id,
-            'refund_payment_method_id' => $refundMethod->id,
-            'amount' => $credit->total_amount,
+        $refunds = BigDecimal::of($credit->total_amount)->isPositive()
+        ? app(CustomerRefunds::class)->refundPosReturnAcrossReceipts($actor, $credit, $payments, [
+            'refund_payment_method_id' => $refundMethod?->id,
+            'amount' => (string) BigDecimal::of($credit->total_amount),
             'refund_date' => today()->toDateString(),
             'external_reference' => $payload['return']['external_reference'] ?? null,
             'reason' => $payload['return']['reason'] ?? null,
-        ], $this->derivedUuid($clientTransactionId, 'refund'), (int) $session->id, $context);
+        ], (int) $session->id, $context)
+        : collect();
+        $refundNumbers = $refunds->pluck('refund_number')->values()->all();
         $transaction = PosTransaction::query()->create([
             'client_transaction_id' => $clientTransactionId,
             'source_pos_transaction_id' => $source->id,
@@ -256,8 +263,14 @@ class PosOfflineReturnSyncService
                 'return_number' => $return->return_number,
                 'return_status' => $return->status,
                 'credit_note_status' => $credit->status,
-                'refund_status' => $refund->status,
-                'refund_number' => $refund->refund_number,
+                'credit_amount' => (string) $credit->total_amount,
+                'refund_status' => $refunds->isEmpty() ? 'not_started' : ($refunds->every(fn (PaymentRefund $refund): bool => $refund->status === 'posted') ? 'posted' : 'draft'),
+                'refund_number' => $refundNumbers[0] ?? null,
+                'refund_numbers' => $refundNumbers,
+                'refund_amount' => $refunds->isEmpty() ? null : (string) $refunds->reduce(
+                    fn (BigDecimal $amount, PaymentRefund $refund): BigDecimal => $amount->plus($refund->amount),
+                    BigDecimal::of('0.0000'),
+                ),
                 'inventory_status' => 'posted',
             ],
             'attempts' => 1,
