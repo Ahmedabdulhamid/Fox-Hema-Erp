@@ -119,6 +119,44 @@ class PurchaseOrderProductSelectionTest extends TestCase
         $this->assertSame($this->sized->id, (int) $order->items()->value('variant_id'));
     }
 
+    public function test_grouped_purchase_order_accepts_a_product_found_beyond_the_preloaded_options(): void
+    {
+        foreach (range(1, 50) as $index) {
+            Product::factory()->create([
+                'name' => sprintf('A catalog product %02d', $index),
+                'status' => 'active',
+                'is_active' => false,
+            ]);
+        }
+        $brand = Brand::factory()->create();
+        $product = Product::factory()->create([
+            'brand_id' => $brand->id,
+            'name' => 'Zulu unknown-size product',
+            'status' => 'active',
+            'is_active' => false,
+        ]);
+
+        $page = Livewire::test(CreatePurchaseOrder::class)->fillForm([
+            'supplier_id' => $this->supplier->id,
+            'location_id' => $this->location->id,
+            'order_date' => today()->toDateString(),
+            'product_groups' => [[
+                'brand_id' => $brand->id,
+                'product_id' => $product->id,
+                'receiving_mode' => 'unknown',
+                'quantity' => '3',
+                'unit_price' => '20',
+            ]],
+        ]);
+        $productField = collect($page->instance()->form->getFlatFields(withHidden: true))
+            ->first(fn ($field): bool => $field instanceof Select && $field->getName() === 'product_id');
+
+        $this->assertNotNull($productField);
+        $this->assertArrayHasKey($product->id, $productField->getSearchResults('Zulu unknown-size product'));
+        $this->assertSame($product->name, $productField->getOptionLabel());
+        $page->call('create')->assertHasNoFormErrors();
+    }
+
     public function test_receipt_product_color_and_size_filters_enable_in_dependency_order(): void
     {
         $black = Color::factory()->create(['name' => 'Receipt Black']);

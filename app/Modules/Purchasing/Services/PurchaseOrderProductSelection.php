@@ -24,6 +24,13 @@ class PurchaseOrderProductSelection
         }) : $query;
     }
 
+    public function selectableProducts(?User $actor): Builder
+    {
+        return $this->products($actor)->where(fn (Builder $query): Builder => $query
+            ->whereHas('variants', fn (Builder $variants): Builder => $variants->where('is_active', true))
+            ->orWhereDoesntHave('variants'));
+    }
+
     public function managesSizes(Product $product): bool
     {
         return RequestDisplayData::remember('purchase-product-sizes:'.$product->id,

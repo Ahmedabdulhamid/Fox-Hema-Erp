@@ -73,7 +73,7 @@ class PurchaseOrderForm
                                     Select::make('product_id')->label(__('Product'))->required()->searchable()->preload()->live()
                                         ->options(fn (Get $get): array => self::productOptions('', $get('brand_id')))
                                         ->getSearchResultsUsing(fn (Get $get, string $search): array => self::productOptions($search, $get('brand_id')))
-                                        ->getOptionLabelUsing(fn ($value): ?string => self::productOptions('', null)[$value] ?? null)
+                                        ->getOptionLabelUsing(fn (Get $get, $value): ?string => self::selectedProductOptionLabel($value, $get('brand_id')))
                                         ->afterStateUpdated(function (Get $get, Set $set): void {
                                             $product = self::selectedProduct($get);
                                             $set('brand_id', $product?->brand_id);
@@ -311,10 +311,8 @@ class PurchaseOrderForm
 
     private static function productOptions(string $search = '', mixed $brandId = null): array
     {
-        $query = app(PurchaseOrderProductSelection::class)->products(auth()->user())
+        $query = app(PurchaseOrderProductSelection::class)->selectableProducts(auth()->user())
             ->when(filled($brandId), fn ($query) => $query->where('brand_id', $brandId))
-            ->where(fn ($query) => $query->whereHas('variants', fn ($query) => $query->where('is_active', true))
-                ->orWhereDoesntHave('variants'))
             ->when(trim($search) !== '', fn ($query) => $query->where(fn ($query) => $query
                 ->where('name', 'like', '%'.trim($search).'%')->orWhere('default_sku', 'like', '%'.trim($search).'%')
                 ->orWhereHas('variants', fn ($variants) => $variants->where('is_active', true)->where(fn ($variants) => $variants
@@ -323,6 +321,19 @@ class PurchaseOrderForm
 
         return RequestDisplayData::remember('purchase-form-product-options:'.json_encode([$search, $brandId], JSON_THROW_ON_ERROR),
             fn (): array => app(ReadModelCache::class)->options('catalog', $query));
+    }
+
+    private static function selectedProductOptionLabel(mixed $value, mixed $brandId): ?string
+    {
+        if (! is_scalar($value) || blank($value)) {
+            return null;
+        }
+
+        $query = app(PurchaseOrderProductSelection::class)->selectableProducts(auth()->user())
+            ->when(filled($brandId), fn ($query) => $query->where('brand_id', $brandId));
+
+        return RequestDisplayData::remember('purchase-form-product-label:'.$value.':'.($brandId ?? ''),
+            fn (): ?string => $query->whereKey($value)->value('name'));
     }
 
     private static function variantOptionsForColors(Get $get, array $colorIds): array

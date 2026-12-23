@@ -914,6 +914,7 @@
     "purchasing.purchase_orders.cancel": "إلغاء أوامر الشراء غير المستلمة",
     "Purchase Order": "أمر شراء",
     "Purchase Orders": "أوامر الشراء",
+    "Purchase price": "سعر الشراء",
     "Supplier purchase-price history": "سجل أسعار الشراء من الموردين",
     "Save draft": "حفظ المسودة",
     "Mark RFQ": "تحويل إلى طلب عرض سعر",
