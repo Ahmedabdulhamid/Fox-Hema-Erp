@@ -325,6 +325,8 @@ return [
     'shifts' => 'Cashier shifts',
     'shift' => 'Cashier shift',
     'sections' => [
+        'drawer_reconciliation' => 'Physical cash drawer reconciliation',
+        'payment_reconciliation' => 'Payment method reconciliation',
         'session_overview' => 'Shift overview',
         'session_details' => 'Cashier and terminal',
         'session_timeline' => 'Shift timeline',
@@ -338,6 +340,12 @@ return [
         'payment_method_setup' => 'Payment method setup',
     ],
     'fields' => [
+        'collections' => 'Total collections',
+        'refunds' => 'Total refunds',
+        'expected_net' => 'Expected net amount',
+        'declared_net' => 'Declared net amount',
+        'net_difference' => 'Difference (declared − expected)',
+        'difference_reason_help' => 'Required only when a declared amount differs from the expected amount.',
         'late_reconciliation' => 'Late synchronization',
         'device_code' => 'Device code',
         'name' => 'Name',

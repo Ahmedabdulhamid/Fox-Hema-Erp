@@ -325,6 +325,8 @@ return [
     'shifts' => 'ورديات الكاشير',
     'shift' => 'وردية الكاشير',
     'sections' => [
+        'drawer_reconciliation' => 'مطابقة النقدية الفعلية في الدرج',
+        'payment_reconciliation' => 'مطابقة طرق الدفع',
         'session_overview' => 'نظرة عامة على الوردية',
         'session_details' => 'الكاشير والجهاز',
         'session_timeline' => 'التسلسل الزمني للوردية',
@@ -338,6 +340,12 @@ return [
         'payment_method_setup' => 'إعداد طرق الدفع',
     ],
     'fields' => [
+        'collections' => 'إجمالي التحصيلات',
+        'refunds' => 'إجمالي المبالغ المستردة',
+        'expected_net' => 'صافي المبلغ المتوقع',
+        'declared_net' => 'صافي المبلغ المعلن',
+        'net_difference' => 'الفرق (المعلن − المتوقع)',
+        'difference_reason_help' => 'مطلوب فقط عندما يختلف المبلغ المعلن عن المبلغ المتوقع.',
         'late_reconciliation' => 'المزامنة المتأخرة',
         'device_code' => 'رمز الجهاز',
         'name' => 'الاسم',

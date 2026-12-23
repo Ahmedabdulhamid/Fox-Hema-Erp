@@ -18,7 +18,12 @@ use App\Modules\InventoryCosting\Models\InventoryCostState;
 use App\Modules\InventoryCosting\Models\InventoryStandardCost;
 use App\Modules\InventoryCosting\Models\InventoryValuationSetting;
 use App\Modules\InventoryCosting\Services\StockTransferValuationService;
+use App\Modules\Products\Models\Brand;
+use App\Modules\Products\Models\Color;
+use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductVariant;
+use App\Modules\Products\Models\Size;
+use App\Modules\StockTransfer\Filament\Resources\StockTransfers\Pages\CreateStockTransfer;
 use App\Modules\StockTransfer\Filament\Resources\StockTransfers\Pages\EditStockTransfer;
 use App\Modules\StockTransfer\Models\StockTransfer;
 use App\Modules\StockTransfer\Models\StockTransferReceipt;
@@ -54,6 +59,102 @@ class StockTransferWorkflowTest extends TestCase
     }
 
     protected Location $warehouse;
+
+    public function test_create_selector_shows_actual_color_sizes_and_source_location_availability(): void
+    {
+        $brand = Brand::factory()->create();
+        $product = Product::factory()->create(['brand_id' => $brand->id, 'name' => 'Brand Product One', 'is_active' => true]);
+        $otherBrand = Brand::factory()->create();
+        $otherProduct = Product::factory()->create(['brand_id' => $otherBrand->id, 'name' => 'Other Brand Product', 'is_active' => true]);
+        $blue = Color::factory()->create(['name' => 'Blue']);
+        $black = Color::factory()->create(['name' => 'Black']);
+        $sizeSmall = Size::factory()->create(['name' => 'S']);
+        $sizeMedium = Size::factory()->create(['name' => 'M']);
+        $blueSmall = ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $blue->id,
+            'size_id' => $sizeSmall->id,
+        ]);
+        ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $blue->id,
+            'size_id' => $sizeMedium->id,
+        ]);
+        $blackSmall = ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $black->id,
+            'size_id' => $sizeSmall->id,
+        ]);
+        $this->postPurchase($blueSmall, $this->warehouse, '4.0000', 'selector-source-stock');
+        $this->postPurchase($blueSmall, $this->location, '12.0000', 'selector-other-location-stock');
+
+        $component = Livewire::test(CreateStockTransfer::class)
+            ->set('data.from_location_id', $this->warehouse->id)
+            ->set('data.brand_id', (string) $brand->id);
+        $component->assertSee($product->name)->assertDontSee($otherProduct->name);
+        $component->set('data.product_id', (string) $product->id);
+
+        $catalog = $component->instance()->variantCatalog($product->id, $this->warehouse->id);
+        $this->assertCount(2, $catalog);
+        $colorsByName = collect($catalog)->keyBy('name');
+        $blueSizes = collect($colorsByName[$blue->name]['variants'])->keyBy('size');
+        $this->assertSame('4.0000', $blueSizes['S']['available']);
+        $this->assertSame('0.0000', $blueSizes['M']['available']);
+        $this->assertSame($blackSmall->id, $colorsByName[$black->name]['variants'][0]['id']);
+        $this->assertSame([], $component->instance()->variantCatalog($product->id, $this->location->id));
+        $component->set('data.from_location_id', $this->location->id);
+        $otherLocationCatalog = $component->instance()->variantCatalog($product->id, $this->location->id);
+        $otherBlueSizes = collect(collect($otherLocationCatalog)->keyBy('name')[$blue->name]['variants']);
+        $this->assertSame(
+            '12.0000',
+            $otherBlueSizes->firstWhere('id', $blueSmall->id)['available'],
+        );
+        $component->assertSee('Apply to All')->assertSee('Add Sizes to Transfer');
+    }
+
+    public function test_create_selector_merges_duplicate_variants_and_rejects_excess_quantity(): void
+    {
+        $brand = Brand::factory()->create();
+        $product = Product::factory()->create(['brand_id' => $brand->id, 'is_active' => true]);
+        $color = Color::factory()->create(['name' => 'Blue']);
+        $otherColor = Color::factory()->create(['name' => 'Black']);
+        $size = Size::factory()->create(['name' => 'S']);
+        $otherSize = Size::factory()->create(['name' => 'M']);
+        $variant = ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $color->id,
+            'size_id' => $size->id,
+        ]);
+        $otherVariant = ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $otherColor->id,
+            'size_id' => $otherSize->id,
+        ]);
+        $this->postPurchase($variant, $this->warehouse, '4.0000', 'selector-merge-stock');
+        $this->postPurchase($otherVariant, $this->warehouse, '5.0000', 'selector-other-color-stock');
+
+        $component = Livewire::test(CreateStockTransfer::class)
+            ->set('data.from_location_id', $this->warehouse->id)
+            ->set('data.to_location_id', $this->location->id)
+            ->set('data.brand_id', (string) $brand->id)
+            ->set('data.product_id', (string) $product->id)
+            ->set('selectorColorId', (string) $color->id)
+            ->set('selectorQuantities.'.$variant->id, '2')
+            ->set('selectorQuantities.'.$otherVariant->id, '3')
+            ->call('addSelectorVariants')
+            ->assertSet('selectedTransferItems.0.requested_quantity', '2')
+            ->assertSet('selectorQuantities.'.$otherVariant->id, '3')
+            ->assertSet('selectorQuantities.'.$variant->id, null)
+            ->set('selectorQuantities.'.$variant->id, '2')
+            ->call('addSelectorVariants')
+            ->assertSet('selectedTransferItems.0.requested_quantity', '4')
+            ->set('selectorQuantities.'.$variant->id, '1')
+            ->call('addSelectorVariants')
+            ->assertHasErrors(['selectedTransferItems.0.requested_quantity', 'selectorQuantities.'.$variant->id])
+            ->assertSet('selectedTransferItems.0.requested_quantity', '4');
+
+        $this->assertSame(0, StockTransfer::query()->count());
+    }
 
     public function test_editing_a_saved_transfer_hydrates_its_quantity_field(): void
     {

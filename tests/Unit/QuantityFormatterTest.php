@@ -69,6 +69,11 @@ class QuantityFormatterTest extends TestCase
         $this->assertSame('EGP 0', MoneyFormatter::format('0.0000'));
         $this->assertSame('EGP -1,500', MoneyFormatter::format('-1500.0000'));
         $this->assertSame('EGP 1.000000001', MoneyFormatter::precise('1.0000000010'));
+        $this->assertSame('1,000', MoneyFormatter::amount('1000.0000'));
+        $this->assertSame('2,240', MoneyFormatter::amount('2240.0000'));
+        $this->assertSame('500.5', MoneyFormatter::amount('500.5000'));
+        $this->assertSame('125.75', MoneyFormatter::amount('125.7500'));
+        $this->assertSame('-335', MoneyFormatter::amount('-335.0000'));
         $this->assertSame('—', MoneyFormatter::format(null));
     }
 

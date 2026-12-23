@@ -42,23 +42,47 @@ class AdjustmentValuationService
         if (! BigDecimal::of($physicalQuantity)->isGreaterThan($observedQuantity)) {
             return false;
         }
-        $method = InventoryValuationSetting::where('category_id', $variant->product->category_id)->value('costing_method');
-        if ($method === 'fifo') {
-            return true;
-        }
-        if ($method !== 'avco') {
-            return false;
-        }
-        $state = InventoryCostState::where('variant_id', $variant->id)->where('location_id', $locationId)->first();
-        if ($state === null) {
-            return true;
-        }
-        $quantity = BigDecimal::of($state->on_hand_qty);
-        if (! $quantity->isZero()) {
-            return false;
+
+        return $this->acquisitionCostRequirements(
+            $variant->product->category_id,
+            $locationId,
+            [(int) $variant->id],
+        )[(int) $variant->id] ?? false;
+    }
+
+    /**
+     * @param  array<int>  $variantIds
+     * @return array<int, bool>
+     */
+    public function acquisitionCostRequirements(?int $categoryId, int $locationId, array $variantIds): array
+    {
+        $variantIds = array_values(array_unique(array_map('intval', $variantIds)));
+        if ($variantIds === []) {
+            return [];
         }
 
-        return BigDecimal::of($state->total_value)->isZero() && BigDecimal::of($state->avg_cost)->isZero();
+        $method = InventoryValuationSetting::where('category_id', $categoryId)->value('costing_method');
+        if ($method === 'fifo') {
+            return array_fill_keys($variantIds, true);
+        }
+        if ($method !== 'avco') {
+            return array_fill_keys($variantIds, false);
+        }
+
+        $states = InventoryCostState::whereIn('variant_id', $variantIds)
+            ->where('location_id', $locationId)
+            ->get(['variant_id', 'on_hand_qty', 'total_value', 'avg_cost'])
+            ->keyBy('variant_id');
+        $requirements = [];
+        foreach ($variantIds as $variantId) {
+            $state = $states->get($variantId);
+            $requirements[$variantId] = $state === null
+                || (BigDecimal::of($state->on_hand_qty)->isZero()
+                    && BigDecimal::of($state->total_value)->isZero()
+                    && BigDecimal::of($state->avg_cost)->isZero());
+        }
+
+        return $requirements;
     }
 
     public function post(InventoryAdjustment $adjustment, User $actor): StockMovement
@@ -374,7 +398,7 @@ class AdjustmentValuationService
     private function explicitCost(?string $cost): string
     {
         if ($cost === null || ! preg_match('/^\d{1,12}(?:\.\d{1,6})?$/D', $cost) || ! BigDecimal::of($cost)->isPositive()) {
-            $this->invalid('inventory.adjustments.validation.acquisition_cost_required');
+            $this->invalid('inventory.adjustments.validation.acquisition_cost_required', 'acquisition_unit_cost');
         }
 
         return $cost;
@@ -457,8 +481,8 @@ class AdjustmentValuationService
         }
     }
 
-    private function invalid(string $message): never
+    private function invalid(string $message, string $attribute = 'valuation'): never
     {
-        throw ValidationException::withMessages(['valuation' => __($message)]);
+        throw ValidationException::withMessages([$attribute => __($message)]);
     }
 }

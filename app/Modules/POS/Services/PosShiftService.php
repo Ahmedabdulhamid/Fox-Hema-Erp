@@ -384,7 +384,7 @@ class PosShiftService
     }
 
     /**
-     * @return list<array{payment_method_id: int, code: string, name: string, expected_amount: string}>
+     * @return list<array{payment_method_id: int, code: string, name: string, collections: string, refunds: string, expected_amount: string}>
      */
     public function expectedTenders(User $actor, int $sessionId): array
     {
@@ -396,6 +396,8 @@ class PosShiftService
                 'payment_method_id' => $methodId,
                 'code' => $tender['code'],
                 'name' => $tender['name'],
+                'collections' => $tender['collections'],
+                'refunds' => $tender['refunds'],
                 'expected_amount' => $tender['expected_amount'],
             ])
             ->values()
@@ -560,6 +562,8 @@ class PosShiftService
                 'code' => $receipt->code,
                 'name' => $receipt->name,
                 'type' => $receipt->type,
+                'collections' => (string) BigDecimal::of($receipt->amount)->toScale(4),
+                'refunds' => '0.0000',
                 'expected_amount' => BigDecimal::of($receipt->amount)->toScale(4),
             ];
         }
@@ -587,8 +591,11 @@ class PosShiftService
                 'code' => $refund->code,
                 'name' => $refund->name,
                 'type' => $refund->type,
+                'collections' => '0.0000',
+                'refunds' => '0.0000',
                 'expected_amount' => BigDecimal::zero()->toScale(4),
             ];
+            $totals[$methodId]['refunds'] = (string) BigDecimal::of($refund->amount)->toScale(4);
             $totals[$methodId]['expected_amount'] = $totals[$methodId]['expected_amount']
                 ->minus($refund->amount)->toScale(4);
         }

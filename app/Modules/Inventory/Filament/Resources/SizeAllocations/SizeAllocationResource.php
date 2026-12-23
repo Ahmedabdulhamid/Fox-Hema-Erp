@@ -207,7 +207,7 @@ class SizeAllocationResource extends Resource
         $key = 'fox.allocation-color.'.hash('sha256', json_encode([$productId, $record?->getKey(), $variantIds], JSON_THROW_ON_ERROR));
         if (! request()->attributes->has($key)) {
             $variants = app(SizeAllocationPresentation::class)->targets(auth()->user(), $productId, record: $record)
-                ->whereKey($variantIds)->with(['color', 'size'])->get()->keyBy('id');
+                ->whereKey($variantIds)->with(['color', 'size', 'images'])->get()->keyBy('id');
             request()->attributes->set($key, $variants);
         }
 

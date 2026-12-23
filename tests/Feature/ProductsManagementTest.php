@@ -360,6 +360,55 @@ class ProductsManagementTest extends TestCase
         $this->assertDatabaseHas('product_images', ['product_variant_id' => $newSharedImageVariant->id, 'path' => $image->path]);
     }
 
+    public function test_removing_unused_colors_and_sizes_deletes_their_variants_on_save(): void
+    {
+        $this->admin();
+        $product = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $colors = Color::factory()->count(2)->create(['is_active' => true]);
+        $sizes = Size::factory()->count(2)->create(['is_active' => true]);
+        $variants = collect([
+            [$colors[0], $sizes[0]],
+            [$colors[0], $sizes[1]],
+            [$colors[1], $sizes[0]],
+        ])->map(fn (array $combination): ProductVariant => ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $combination[0]->id,
+            'size_id' => $combination[1]->id,
+        ]));
+
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->set('variantEditorData.color_ids', [$colors[0]->id])
+            ->set('variantEditorData.size_ids', [$sizes[0]->id])
+            ->call('saveVariantEditor')
+            ->assertHasNoErrors();
+
+        $this->assertDatabaseHas('product_variants', ['id' => $variants[0]->id]);
+        $this->assertDatabaseMissing('product_variants', ['id' => $variants[1]->id]);
+        $this->assertDatabaseMissing('product_variants', ['id' => $variants[2]->id]);
+    }
+
+    public function test_removing_a_color_is_blocked_when_its_variant_has_a_stock_balance(): void
+    {
+        $this->admin();
+        $product = Product::factory()->create(['status' => 'active', 'is_active' => true]);
+        $colors = Color::factory()->count(2)->create(['is_active' => true]);
+        $size = Size::factory()->create(['is_active' => true]);
+        $variants = $colors->map(fn (Color $color): ProductVariant => ProductVariant::factory()->create([
+            'product_id' => $product->id,
+            'color_id' => $color->id,
+            'size_id' => $size->id,
+        ]));
+        $this->stockBalance($variants[1], '5.0000', '0.0000', '5.0000');
+
+        Livewire::test(VariantsRelationManager::class, ['ownerRecord' => $product, 'pageClass' => EditProduct::class])
+            ->set('variantEditorData.color_ids', [$colors[0]->id])
+            ->call('saveVariantEditor')
+            ->assertHasErrors(['variantEditorData.color_ids']);
+
+        $this->assertDatabaseHas('product_variants', ['id' => $variants[0]->id]);
+        $this->assertDatabaseHas('product_variants', ['id' => $variants[1]->id]);
+    }
+
     public function test_inline_price_mutations_require_variant_and_price_permissions_and_roll_back_product_changes(): void
     {
         [$actor] = $this->scoped(['products.view', 'products.update', 'products.variants.update']);

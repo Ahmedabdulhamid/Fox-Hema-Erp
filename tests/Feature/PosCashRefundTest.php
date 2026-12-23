@@ -249,6 +249,47 @@ class PosCashRefundTest extends TestCase
         $this->assertNull($this->shift->closing_key);
     }
 
+    #[TestWith(['en', '-100', false])]
+    #[TestWith(['ar', '-100.0000', false])]
+    #[TestWith(['en', '-99.5', true])]
+    public function test_closing_reconciles_refunds_through_a_different_method(string $locale, string $declared, bool $hasDifference): void
+    {
+        app()->setLocale($locale);
+        $wallet = PaymentMethod::factory()->create(['name' => 'Refund wallet', 'type' => 'wallet', 'requires_reference' => false, 'available_in_pos' => true]);
+        app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $wallet->id, null);
+        [$credit, $payment] = $this->creditedSale();
+        app(CustomerRefunds::class)->refundCreditNote($this->actor, $credit, $this->refundData($payment) + ['refund_payment_method_id' => $wallet->id], (string) Str::uuid7());
+        $summary = collect(app(PosShiftService::class)->expectedTenders($this->actor, (int) $this->shift->id))->keyBy('payment_method_id');
+        $this->assertSame('100.0000', $summary[$this->method->id]['collections']);
+        $this->assertSame('0.0000', $summary[$wallet->id]['collections']);
+        $this->assertSame('100.0000', $summary[$wallet->id]['refunds']);
+        $this->assertSame('-100.0000', $summary[$wallet->id]['expected_amount']);
+        if ($hasDifference) {
+            try {
+                app(PosShiftService::class)->close($this->actor, (int) $this->shift->id, [
+                    'counted_cash' => '100', 'tender_counts' => [$this->method->id => '100', $wallet->id => $declared],
+                ], (string) Str::uuid7());
+                $this->fail('A genuine discrepancy requires an explanation in the service too.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('difference_reason', $exception->errors());
+            }
+        }
+        $page = Livewire::test(ViewPosSession::class, ['record' => $this->shift->uuid])->mountAction('closeShift')
+            ->setActionData(['counted_cash' => '100', 'tender_counts' => [$this->method->id => '100', $wallet->id => $declared]])
+            ->assertSee('EGP -100')
+            ->assertFormFieldExists('tender_counts.'.$wallet->id, fn (TextInput $field): bool => $field->getExtraInputAttributes()['data-discrepancy'] === ($hasDifference ? 'true' : 'false'))
+            ->assertFormFieldExists('tender_counts.'.$this->method->id, fn (TextInput $field): bool => $field->getExtraInputAttributes()['data-discrepancy'] === 'false');
+        if ($hasDifference) {
+            $page->assertSee('EGP 0.5')->callMountedAction()->assertHasActionErrors(['difference_reason' => 'required']);
+            $this->assertSame('open', $this->shift->refresh()->status);
+            $page->setActionData(['counted_cash' => '100', 'tender_counts' => [$this->method->id => '100', $wallet->id => '-100']]);
+        }
+        $page->callMountedAction()->assertHasNoActionErrors();
+        $this->assertSame('closed', $this->shift->refresh()->status);
+        $this->assertSame('0.0000', $this->shift->cash_difference);
+        $this->assertDatabaseHas('pos_session_tenders', ['pos_session_id' => $this->shift->id, 'payment_method_id' => $wallet->id, 'verified_amount' => '-100.0000', 'difference_amount' => '0.0000']);
+    }
+
     public function test_close_shift_form_includes_opening_cash_and_reports_discrepancy(): void
     {
         $shifts = app(PosShiftService::class);
@@ -267,12 +308,11 @@ class PosCashRefundTest extends TestCase
         $page = Livewire::test(ViewPosSession::class, ['record' => $this->shift->uuid])
             ->mountAction('closeShift')
             ->assertFormFieldExists('counted_cash', fn (TextInput $field): bool => str_contains($field->toHtml(), e(__('pos.fields.closing_cash_help', [
-                'expected' => '25290.0000', 'opening' => '25290.0000',
+                'expected' => '25,290', 'opening' => '25,290',
             ]))))
             ->setActionData(['counted_cash' => '0', 'tender_counts' => [$this->method->id => '0']])
             ->callMountedAction()
-            ->assertHasActionErrors(['difference_reason'])
-            ->assertNotified(__('pos.notifications.shift_close_failed'));
+            ->assertHasActionErrors(['difference_reason']);
         $this->assertSame(__('pos.validation.discrepancy_reason_required'), $page->instance()->getErrorBag()->first('mountedActions.0.data.difference_reason'));
         $this->assertSame('open', $this->shift->refresh()->status);
         $this->assertNull($this->shift->closing_key);

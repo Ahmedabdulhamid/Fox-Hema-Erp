@@ -11,6 +11,9 @@ use App\Modules\POS\Services\PosAccess;
 use App\Modules\POS\Services\PosCashMovementService;
 use App\Modules\POS\Services\PosPermissions;
 use App\Modules\POS\Services\PosShiftService;
+use Brick\Math\BigDecimal;
+use Brick\Math\Exception\MathException;
+use Brick\Math\RoundingMode;
 use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\Hidden;
@@ -23,6 +26,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
@@ -204,33 +208,63 @@ class PosSessionResource extends Resource
                 && app(PosAccess::class)->can(auth()->user(), PosPermissions::SHIFTS_CLOSE)
                 && ((int) $record->opened_by === (int) auth()->id()
                     || app(PosAccess::class)->can(auth()->user(), PosPermissions::SHIFTS_APPROVE)))
-            ->schema(fn (PosSession $record): array => [
-                Hidden::make('closing_key')
-                    ->default($record->closing_key ?? (string) Str::uuid7())
-                    ->required(),
-                TextInput::make('counted_cash')
-                    ->label(__('pos.fields.counted_cash'))
-                    ->helperText(fn (PosSession $record): string => __('pos.fields.closing_cash_help', [
-                        'expected' => app(PosShiftService::class)->expectedClosingCash(auth()->user(), (int) $record->id),
-                        'opening' => $record->opening_cash,
-                    ]))
-                    ->inputMode('decimal')
-                    ->required(),
-                ...array_map(
-                    fn (array $tender): TextInput => TextInput::make('tender_counts.'.$tender['payment_method_id'])
-                        ->label(__('pos.fields.tender_count', [
-                            'name' => $tender['name'],
-                            'expected' => $tender['expected_amount'],
-                        ]))
-                        ->inputMode('decimal')
+            ->schema(function (PosSession $record): array {
+                $service = app(PosShiftService::class);
+                $expectedCash = $service->expectedClosingCash(auth()->user(), (int) $record->id);
+                $tenders = $service->expectedTenders(auth()->user(), (int) $record->id);
+
+                return [
+                    Hidden::make('closing_key')
+                        ->default($record->closing_key ?? (string) Str::uuid7())
                         ->required(),
-                    app(PosShiftService::class)->expectedTenders(auth()->user(), (int) $record->id),
-                ),
-                Textarea::make('difference_reason')
-                    ->label(__('pos.fields.difference_reason'))
-                    ->maxLength(16000),
-                Textarea::make('notes')->label(__('pos.fields.notes'))->maxLength(16000),
-            ])
+                    Section::make(__('pos.sections.drawer_reconciliation'))->schema([
+                        TextInput::make('counted_cash')
+                            ->label(__('pos.fields.counted_cash'))
+                            ->helperText(fn (PosSession $record): string => __('pos.fields.closing_cash_help', [
+                                'expected' => MoneyFormatter::amount($expectedCash),
+                                'opening' => MoneyFormatter::amount($record->opening_cash),
+                            ]))
+                            ->inputMode('decimal')
+                            ->live(debounce: 300)
+                            ->extraInputAttributes(fn (Get $get): array => static::differenceAttributes(static::closingDifference($get('counted_cash'), $expectedCash)))
+                            ->required(),
+                        TextEntry::make('drawer_difference')->label(__('pos.fields.cash_difference'))
+                            ->state(fn (Get $get): ?string => static::closingDifference($get('counted_cash'), $expectedCash))
+                            ->formatStateUsing(fn (?string $state): string => MoneyFormatter::precise($state))
+                            ->color(fn (?string $state): string => static::hasDifference($state) ? 'danger' : 'gray'),
+                    ]),
+                    Section::make(__('pos.sections.payment_reconciliation'))->schema([
+                        ...array_map(
+                            fn (array $tender): Section => Section::make($tender['name'])->columns(['default' => 1, 'sm' => 2])->schema([
+                                TextEntry::make('collections_'.$tender['payment_method_id'])->label(__('pos.fields.collections'))
+                                    ->state(MoneyFormatter::precise($tender['collections'])),
+                                TextEntry::make('refunds_'.$tender['payment_method_id'])->label(__('pos.fields.refunds'))
+                                    ->state(MoneyFormatter::precise($tender['refunds'])),
+                                TextEntry::make('expected_'.$tender['payment_method_id'])->label(__('pos.fields.expected_net'))
+                                    ->state(MoneyFormatter::precise($tender['expected_amount'])),
+                                TextInput::make('tender_counts.'.$tender['payment_method_id'])
+                                    ->label(__('pos.fields.declared_net'))
+                                    ->inputMode('decimal')
+                                    ->live(debounce: 300)
+                                    ->extraInputAttributes(fn (Get $get): array => static::differenceAttributes(static::closingDifference($get('tender_counts.'.$tender['payment_method_id']), $tender['expected_amount'])))
+                                    ->required(),
+                                TextEntry::make('difference_'.$tender['payment_method_id'])->label(__('pos.fields.net_difference'))
+                                    ->state(fn (Get $get): ?string => static::closingDifference($get('tender_counts.'.$tender['payment_method_id']), $tender['expected_amount']))
+                                    ->formatStateUsing(fn (?string $state): string => MoneyFormatter::precise($state))
+                                    ->color(fn (?string $state): string => static::hasDifference($state) ? 'danger' : 'gray'),
+                            ]),
+                            $tenders,
+                        ),
+                    ]),
+                    Textarea::make('difference_reason')
+                        ->label(__('pos.fields.difference_reason'))
+                        ->required(fn (Get $get): bool => static::closingHasDifference($get, $expectedCash, $tenders))
+                        ->validationMessages(['required' => __('pos.validation.discrepancy_reason_required')])
+                        ->helperText(__('pos.fields.difference_reason_help'))
+                        ->maxLength(16000),
+                    Textarea::make('notes')->label(__('pos.fields.notes'))->maxLength(16000),
+                ];
+            })
             ->action(function (Action $action, PosSession $record, array $data): void {
                 $closingKey = (string) Arr::pull($data, 'closing_key');
                 try {
@@ -255,6 +289,44 @@ class PosSessionResource extends Resource
                 }
                 Notification::make()->title(__('pos.notifications.closing_pending'))->warning()->send();
             });
+    }
+
+    private static function closingDifference(mixed $declared, string $expected): ?string
+    {
+        if ((! is_string($declared) && ! is_int($declared)) || ! preg_match('/^-?\d+(?:\.\d+)?$/D', (string) $declared)) {
+            return null;
+        }
+        try {
+            return (string) BigDecimal::of((string) $declared)->toScale(4, RoundingMode::Unnecessary)->minus($expected);
+        } catch (MathException) {
+            return null;
+        }
+    }
+
+    private static function hasDifference(?string $difference): bool
+    {
+        return $difference !== null && ! BigDecimal::of($difference)->isZero();
+    }
+
+    /** @return array<string, string> */
+    private static function differenceAttributes(?string $difference): array
+    {
+        return ['dir' => 'ltr', 'style' => static::hasDifference($difference) ? 'box-shadow: inset 0 0 0 1px var(--danger-500);' : '', 'data-discrepancy' => static::hasDifference($difference) ? 'true' : 'false'];
+    }
+
+    /** @param list<array{payment_method_id: int, expected_amount: string}> $tenders */
+    private static function closingHasDifference(Get $get, string $expectedCash, array $tenders): bool
+    {
+        if (static::hasDifference(static::closingDifference($get('counted_cash'), $expectedCash))) {
+            return true;
+        }
+        foreach ($tenders as $tender) {
+            if (static::hasDifference(static::closingDifference($get('tender_counts.'.$tender['payment_method_id']), $tender['expected_amount']))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static function approveAction(): Action
@@ -313,10 +385,10 @@ class PosSessionResource extends Resource
             TextColumn::make('location.name')->label(__('pos.fields.branch'))->searchable(),
             TextColumn::make('posDevice.device_code')->label(__('pos.fields.device_code'))->searchable()->sortable(),
             TextColumn::make('cashTreasuryAccount.name')->label(__('pos.fields.cash_drawer')),
-            TextColumn::make('opening_cash')->label(__('pos.fields.opening_cash')),
-            TextColumn::make('expected_cash')->label(__('pos.fields.expected_cash'))->placeholder('—'),
-            TextColumn::make('counted_cash')->label(__('pos.fields.counted_cash'))->placeholder('—'),
-            TextColumn::make('cash_difference')->label(__('pos.fields.cash_difference'))->placeholder('—'),
+            TextColumn::make('opening_cash')->label(__('pos.fields.opening_cash'))->formatStateUsing(fn (?string $state): string => MoneyFormatter::precise($state)),
+            TextColumn::make('expected_cash')->label(__('pos.fields.expected_cash'))->placeholder('—')->formatStateUsing(fn (?string $state): string => MoneyFormatter::precise($state)),
+            TextColumn::make('counted_cash')->label(__('pos.fields.counted_cash'))->placeholder('—')->formatStateUsing(fn (?string $state): string => MoneyFormatter::precise($state)),
+            TextColumn::make('cash_difference')->label(__('pos.fields.cash_difference'))->placeholder('—')->formatStateUsing(fn (?string $state): string => MoneyFormatter::precise($state)),
             TextColumn::make('late_reconciliation')->label(__('pos.fields.late_reconciliation'))
                 ->state(function (PosSession $record): string {
                     if ($record->status !== 'closed') {
@@ -325,7 +397,7 @@ class PosSessionResource extends Resource
                     $summary = app(PosShiftService::class)->lateReconciliation(auth()->user(), (int) $record->id);
 
                     return $summary['late_sales'] === 0 ? '—' : __('pos.late_summary', [
-                        'count' => $summary['late_sales'], 'amount' => $summary['late_amount'], 'difference' => $summary['cash_difference'],
+                        'count' => $summary['late_sales'], 'amount' => MoneyFormatter::amount($summary['late_amount']), 'difference' => MoneyFormatter::amount($summary['cash_difference']),
                     ]).($summary['requires_review'] ? ' · '.__('pos.late_review_required') : '');
                 })->wrap(),
             TextColumn::make('incomplete_transactions_count')->label(__('pos.fields.incomplete_transactions'))->numeric(),

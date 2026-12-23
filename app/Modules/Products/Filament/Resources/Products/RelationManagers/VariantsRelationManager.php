@@ -204,8 +204,44 @@ class VariantsRelationManager extends RelationManager
                 $newVariants[] = Arr::only($state, ['sale_price', 'cost_price', 'is_active']);
             }
 
-            if (array_diff($existing->keys()->map(fn ($id): int => (int) $id)->all(), array_keys($submittedExisting)) !== []) {
-                throw ValidationException::withMessages(['variants' => __('product_lifecycle.invalid_variant_data')]);
+            $removedVariants = $existing->reject(fn (ProductVariant $variant, int|string $id): bool => isset($submittedExisting[(int) $id]));
+            foreach ($removedVariants as $variant) {
+                $colorWasRemoved = $variant->color_id !== null && ! in_array((int) $variant->color_id, $selectedColors, true);
+                $sizeWasRemoved = $variant->size_id !== null && ! in_array((int) $variant->size_id, $selectedSizes, true);
+                if (! $colorWasRemoved && ! $sizeWasRemoved) {
+                    throw ValidationException::withMessages(['variants' => __('product_lifecycle.invalid_variant_data')]);
+                }
+
+                if (! app(ProductsAccess::class)->allows(auth()->user(), 'products.variants.delete')) {
+                    $permissionError = __('product_lifecycle.blockers.dimension_delete_permission');
+                    $errors = [];
+                    if ($colorWasRemoved) {
+                        $errors['color_ids'] = [$permissionError];
+                    }
+                    if ($sizeWasRemoved) {
+                        $errors['size_ids'] = [$permissionError];
+                    }
+
+                    throw ValidationException::withMessages($errors);
+                }
+
+                $blockers = app(ProductLifecycleManager::class)->variantDeletionBlockers($variant);
+                if ($blockers !== []) {
+                    $removalErrors = [__('product_lifecycle.blockers.dimension_removal'), ...$blockers];
+                    $errors = [];
+                    if ($colorWasRemoved) {
+                        $errors['color_ids'] = $removalErrors;
+                    }
+                    if ($sizeWasRemoved) {
+                        $errors['size_ids'] = $removalErrors;
+                    }
+
+                    throw ValidationException::withMessages($errors);
+                }
+            }
+
+            foreach ($removedVariants as $variant) {
+                app(ProductLifecycleManager::class)->deleteVariant(auth()->user(), $variant);
             }
 
             if ($newVariants !== []) {

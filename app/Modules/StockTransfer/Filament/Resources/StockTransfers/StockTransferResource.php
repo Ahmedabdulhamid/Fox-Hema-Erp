@@ -3,6 +3,7 @@
 namespace App\Modules\StockTransfer\Filament\Resources\StockTransfers;
 
 use App\Filament\ActionMenu;
+use App\Filament\ReadModelCache;
 use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Models\StockBalance;
@@ -30,8 +31,10 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
+use Filament\Schemas\Components\View as SchemaView;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
@@ -112,6 +115,10 @@ class StockTransferResource extends Resource
         $locations = app(StockTransferAccess::class)->locations(auth()->user(), StockTransferPermissions::MANAGE)
             ->orderBy('name')->pluck('name', 'id')->all();
 
+        if ($schema->getOperation() === 'create') {
+            return self::createForm($schema, $locations);
+        }
+
         return $schema->components([
             Select::make('from_location_id')->label(__('Source location'))->required()->searchable()->live()
                 ->options(fn (Get $get): array => self::locationOptions($locations, $get('to_location_id')))
@@ -175,6 +182,85 @@ class StockTransferResource extends Resource
         ]);
     }
 
+    /**
+     * @param  array<int|string, string>  $locations
+     */
+    private static function createForm(Schema $schema, array $locations): Schema
+    {
+        return $schema->components([
+            Section::make(__('stock_transfer.ui.transfer_details'))
+                ->columns(2)
+                ->schema([
+                    Select::make('from_location_id')->label(__('Source location'))->required()->searchable()->live()
+                        ->options(fn (Get $get): array => self::locationOptions($locations, $get('to_location_id')))
+                        ->afterStateUpdated(function (Set $set, Get $get, $state): void {
+                            if (filled($get('to_location_id')) && (int) $get('to_location_id') === (int) $state) {
+                                $set('to_location_id', null);
+                            }
+                        }),
+                    Select::make('to_location_id')->label(__('Destination location'))->required()->searchable()->live()
+                        ->options(fn (Get $get): array => self::locationOptions($locations, $get('from_location_id')))
+                        ->afterStateUpdated(function (Set $set, Get $get, $state): void {
+                            if (filled($get('from_location_id')) && (int) $get('from_location_id') === (int) $state) {
+                                $set('from_location_id', null);
+                            }
+                        }),
+                    Textarea::make('notes')->label(__('Notes'))->rows(2)->maxLength(2000)->columnSpanFull(),
+                ]),
+            Section::make(__('stock_transfer.ui.product_selection'))
+                ->icon('heroicon-o-swatch')
+                ->columnSpanFull()
+                ->schema([
+                    Select::make('brand_id')
+                        ->label(__('stock_transfer.ui.brand'))
+                        ->options(fn (Get $get): array => self::brandOptions($get('brand_id')))
+                        ->searchable()
+                        ->live()
+                        ->disabled(fn (Get $get): bool => blank($get('from_location_id')))
+                        ->dehydrated(false)
+                        ->afterStateUpdated(function (Set $set, CreateStockTransfer $livewire): void {
+                            $set('product_id', null);
+                            $livewire->selectorColorId = null;
+                            $livewire->selectorQuantities = ['_empty' => null];
+                        }),
+                    Select::make('product_id')
+                        ->label(__('stock_transfer.ui.product'))
+                        ->searchable()
+                        ->live()
+                        ->disabled(fn (Get $get): bool => blank($get('from_location_id')) || blank($get('brand_id')))
+                        ->preload()
+                        ->options(fn (Get $get): array => self::searchableProductOptions($get('brand_id'), ''))
+                        ->getSearchResultsUsing(fn (Get $get, string $search): array => self::searchableProductOptions($get('brand_id'), $search))
+                        ->getOptionLabelUsing(fn (Get $get, mixed $value): ?string => self::productOptionLabel($get('brand_id'), $value))
+                        ->noOptionsMessage(__('stock_transfer.ui.no_matching_products'))
+                        ->noSearchResultsMessage(__('stock_transfer.ui.no_matching_products'))
+                        ->dehydrated(false)
+                        ->afterStateUpdated(function (CreateStockTransfer $livewire): void {
+                            $livewire->selectorColorId = null;
+                            $livewire->selectorQuantities = ['_empty' => null];
+                        }),
+                    SchemaView::make('stock-transfers.create-variant-selector')
+                        ->viewData(fn (Get $get, CreateStockTransfer $livewire): array => [
+                            'colors' => $livewire->variantCatalog($get('product_id'), $get('from_location_id')),
+                        ])
+                        ->columnSpanFull(),
+                ]),
+            Section::make(__('stock_transfer.ui.selected_items'))
+                ->icon('heroicon-o-clipboard-document-list')
+                ->columnSpanFull()
+                ->schema([
+                    SchemaView::make('stock-transfers.create-selected-items')
+                        ->viewData(fn (Get $get, CreateStockTransfer $livewire): array => [
+                            'lines' => $livewire->selectedItemPresentation(
+                                $livewire->selectedTransferItems,
+                                $get('from_location_id'),
+                            ),
+                        ])
+                        ->columnSpanFull(),
+                ]),
+        ]);
+    }
+
     /** @param array<int|string, string> $locations */
     private static function locationOptions(array $locations, mixed $excludedLocationId): array
     {
@@ -216,6 +302,43 @@ class StockTransferResource extends Resource
             ->when(self::isUnbranded($brandId), fn (Builder $query) => $query->whereNull('brand_id'),
                 fn (Builder $query) => $query->where('brand_id', (int) $brandId))
             ->orderBy('name')->pluck('name', 'id')->all());
+    }
+
+    /** @return array<int, string> */
+    private static function searchableProductOptions(mixed $brandId, string $search): array
+    {
+        if (blank($brandId)) {
+            return [];
+        }
+
+        $query = Product::query()
+            ->where(function (Builder $query) use ($brandId): void {
+                if (self::isUnbranded($brandId)) {
+                    $query->whereNull('brand_id');
+
+                    return;
+                }
+
+                $query->where('brand_id', (int) $brandId);
+            })
+            ->when(filled($search), fn (Builder $query) => $query->where('name', 'like', '%'.$search.'%'))
+            ->orderBy('name')
+            ->limit(50);
+
+        return app(ReadModelCache::class)->options('catalog', $query);
+    }
+
+    private static function productOptionLabel(mixed $brandId, mixed $productId): ?string
+    {
+        if (blank($brandId) || blank($productId)) {
+            return null;
+        }
+
+        return Product::query()
+            ->whereKey($productId)
+            ->when(self::isUnbranded($brandId), fn (Builder $query) => $query->whereNull('brand_id'),
+                fn (Builder $query) => $query->where('brand_id', (int) $brandId))
+            ->value('name');
     }
 
     private static function isUnbranded(mixed $brandId): bool

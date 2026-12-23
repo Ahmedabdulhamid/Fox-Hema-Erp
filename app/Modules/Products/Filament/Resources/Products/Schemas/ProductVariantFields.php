@@ -118,6 +118,7 @@ class ProductVariantFields
             ->options(fn (): array => array_map(fn (array $color): string => $color['label'], $loadColorCatalog()))
             ->multiple()->searchable()->preload()->allowHtml()->disabled(fn (): bool => ! $access->allows(auth()->user(), 'products.variants.create'))
             ->hint(fn (Get $get): string => __(':count selected', ['count' => count(self::selectedIds($get('color_ids')))]))
+            ->helperText($isEditMode ? __('product_lifecycle.dimension_removal_help') : null)
             ->extraAttributes(['class' => 'fox-variant-multi-select fox-variant-color-select'])
             ->live(debounce: 250)
             ->afterStateUpdated(function (mixed $state, Select $component, $livewire, Set $set) use ($readMatrixState, $sync): void {
@@ -133,6 +134,7 @@ class ProductVariantFields
             ->options(fn (): array => $loadSizeCatalog())
             ->multiple()->searchable()->preload()->disabled(fn (): bool => ! $access->allows(auth()->user(), 'products.variants.create'))
             ->hint(fn (Get $get): string => __(':count selected', ['count' => count(self::selectedIds($get('size_ids')))]))
+            ->helperText($isEditMode ? __('product_lifecycle.dimension_removal_help') : null)
             ->extraAttributes(['class' => 'fox-variant-multi-select fox-variant-size-select'])
             ->live(debounce: 250)
             ->afterStateUpdated(function (mixed $state, Select $component, $livewire, Set $set) use ($readMatrixState, $sync): void {
@@ -522,9 +524,13 @@ class ProductVariantFields
         if ($isEditMode) {
             foreach ($existingVariants as $initialVariant) {
                 $variantId = (int) $initialVariant['variant_id'];
-                $variant = $currentById->get($variantId, $initialVariant);
                 $colorId = $initialVariant['color_id'] ?? null;
                 $sizeId = $initialVariant['size_id'] ?? null;
+                if (($colorId !== null && ! in_array((int) $colorId, $colorIds, true))
+                    || ($sizeId !== null && ! in_array((int) $sizeId, $sizeIds, true))) {
+                    continue;
+                }
+                $variant = $currentById->get($variantId, $initialVariant);
                 $color = $colorId === null ? null : ($colors[$colorId] ?? null);
                 $variants[] = [
                     ...$initialVariant,

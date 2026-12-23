@@ -20,6 +20,7 @@ use App\Modules\InventoryCosting\Models\InventoryCostState;
 use App\Modules\Products\Models\Brand;
 use App\Modules\Products\Models\Color;
 use App\Modules\Products\Models\Product;
+use App\Modules\Products\Models\ProductImage;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Products\Models\Size;
 use App\Modules\Products\Services\UnallocatedVariantService;
@@ -27,6 +28,7 @@ use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Tests\Concerns\UsesIsolatedDatabase;
@@ -199,6 +201,27 @@ class SizeAllocationInterfaceTest extends TestCase
         $page->callFormComponentAction('items.'.$secondColorKey.'.quantity', 'increase')->assertHasNoFormComponentActionErrors();
         $this->assertSame('2', $page->get('data.items.'.$secondColorKey.'.quantity'));
         $this->assertSame('4', $page->get('data.items.variant-'.$this->target->id.'.quantity'));
+    }
+
+    public function test_allocation_variant_cell_shows_its_color_image_when_available(): void
+    {
+        Storage::fake('public');
+        $imagePath = 'products/allocation-variant.jpg';
+        Storage::disk('public')->put($imagePath, 'test image');
+        ProductImage::create([
+            'product_id' => $this->product->id,
+            'product_variant_id' => $this->target->id,
+            'is_color_shared' => true,
+            'disk' => 'public',
+            'path' => $imagePath,
+            'is_primary' => true,
+            'sort_order' => 0,
+        ]);
+
+        $page = Livewire::test(CreateSizeAllocation::class)->fillForm($this->state())->assertSuccessful();
+
+        $this->assertStringContainsString('allocation-variant-image', $page->html());
+        $this->assertStringContainsString(Storage::disk('public')->url($imagePath), $page->html());
     }
 
     public function test_quantity_actions_keep_targeting_the_same_existing_variant_after_each_rerender(): void
