@@ -174,8 +174,9 @@ final readonly class PosReturnContext
             ])->all());
         $fullRefundKey = $this->refundIdempotencyKey();
         $receiptRefundKey = $this->refundIdempotencyKey($payment);
+        $methodRefundKey = $refundMethod === null ? null : $this->refundIdempotencyKey($payment, $refundMethod);
         $isFullRefund = $key === $fullRefundKey && BigDecimal::of($amount)->isEqualTo($credit->total_amount);
-        $isReceiptRefund = $key === $receiptRefundKey && BigDecimal::of($amount)->isLessThanOrEqualTo($credit->total_amount);
+        $isReceiptRefund = in_array($key, [$receiptRefundKey, $methodRefundKey], true) && BigDecimal::of($amount)->isLessThanOrEqualTo($credit->total_amount);
         if ((! $isFullRefund && ! $isReceiptRefund) || $credit->status !== 'posted' || $credit->cancelled_at !== null
             || ! BigDecimal::of($amount)->isPositive()) {
             self::invalid();
@@ -184,9 +185,12 @@ final readonly class PosReturnContext
         return PosRefundContext::fromPayment($actor, $payment, $credit, false, $this->sessionId, $refundMethod);
     }
 
-    public function refundIdempotencyKey(?Payment $payment = null): string
+    public function refundIdempotencyKey(?Payment $payment = null, ?PaymentMethod $refundMethod = null): string
     {
         $purpose = $payment === null ? 'refund' : 'refund:payment:'.$payment->id;
+        if ($payment !== null && $refundMethod !== null) {
+            $purpose .= ':method:'.$refundMethod->id;
+        }
 
         return (string) Uuid::uuid5(
             Uuid::NAMESPACE_URL,

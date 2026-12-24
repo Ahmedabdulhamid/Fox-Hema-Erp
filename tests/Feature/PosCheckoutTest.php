@@ -66,9 +66,13 @@ use App\Modules\Treasury\Models\TreasuryAccount;
 use App\Modules\Treasury\Models\TreasuryEntry;
 use App\Modules\Treasury\Services\TreasuryPermissions;
 use App\Modules\Treasury\Services\TreasuryService;
+use Brick\Math\BigDecimal;
 use Closure;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Events\QueryExecuted;
@@ -78,6 +82,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
@@ -1212,6 +1217,218 @@ class PosCheckoutTest extends TestCase
         $this->assertSame('posted', $return->status);
     }
 
+    #[TestWith([false, false, false])]
+    #[TestWith([true, false, false])]
+    #[TestWith([false, true, false])]
+    #[TestWith([true, true, false])]
+    #[TestWith([false, false, true])]
+    #[TestWith([true, false, true])]
+    public function test_pos_return_uses_independent_refund_methods(bool $offline, bool $splitReceipts, bool $walletOnly): void
+    {
+        $wallet = PaymentMethod::factory()->create(['type' => 'wallet', 'requires_reference' => true, 'available_in_pos' => true]);
+        app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $wallet->id, null);
+        $saleData = $this->payload();
+        if ($splitReceipts) {
+            $saleData['tenders'] = [
+                ['payment_method_id' => $this->method->id, 'amount' => '60'],
+                ['payment_method_id' => $wallet->id, 'amount' => '40', 'external_reference' => 'SALE-WALLET'],
+            ];
+            $saleData['cash_received'] = '60';
+        }
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $saleData);
+        $originalPayments = Payment::where('pos_transaction_id', $sale->id)->orderBy('id')->get()->toJson();
+        $line = $sale->result_payload['return_lines'][0];
+        $refundPayments = $walletOnly ? [
+            ['payment_method_id' => (int) $wallet->id, 'amount' => '100', 'external_reference' => 'RETURN-WALLET'],
+        ] : [
+            ['payment_method_id' => (int) $this->method->id, 'amount' => '30.1234', 'external_reference' => null],
+            ['payment_method_id' => (int) $wallet->id, 'amount' => '69.8766', 'external_reference' => 'RETURN-WALLET'],
+        ];
+        $data = [
+            'refund_payments' => $refundPayments,
+            'reason' => 'Split refund',
+            'items' => [[
+                'sales_delivery_item_id' => $line['sales_delivery_item_id'],
+                'sales_invoice_item_id' => $line['sales_invoice_item_id'],
+                'quantity' => '1', 'disposition' => 'restock', 'notes' => null,
+            ]],
+        ];
+        $key = (string) Str::uuid7();
+        if ($offline) {
+            $scope = ['branch_id' => (int) $this->branch->id, 'device_id' => (int) $this->shift->pos_device_id,
+                'session_id' => (int) $this->shift->id, 'cashier_id' => (int) $this->actor->id];
+            $envelope = ['client_transaction_id' => $key, 'source_client_transaction_id' => $sale->client_transaction_id,
+                'client_occurred_at' => now()->toIso8601String(), 'scope' => $scope,
+                'authorization_token' => app(PosOfflineAuthorizationLease::class)->issue($this->actor, $scope)['token'],
+                'return' => $data + ['return_date' => today()->toDateString()]];
+            $complete = fn (): array => app(PosOfflineReturnSyncService::class)->synchronize($this->actor, $this->shift->posDevice, $envelope);
+        } else {
+            request()->setMethod('POST');
+            $complete = fn (): array => app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id, $key,
+                $data + ['sales_invoice_id' => (int) $sale->sales_invoice_id]);
+        }
+        $first = $complete();
+        $beforeReplay = $this->snapshot();
+        $retry = $complete();
+        $this->assertSame($first['result'], $retry['result']);
+        $this->assertSame($beforeReplay, $this->snapshot());
+        $this->assertSame('posted', $first['result']['refund_status']);
+        $this->assertSame('100.0000', $first['result']['refund_amount']);
+        $refunds = PaymentRefund::query()->get();
+        $this->assertCount($walletOnly ? 1 : ($splitReceipts ? 3 : 2), $refunds);
+        $this->assertSame($walletOnly ? '100.0000' : '69.8766', (string) $refunds->where('payment_method_id', $wallet->id)
+            ->reduce(fn (BigDecimal $sum, PaymentRefund $refund): BigDecimal => $sum->plus($refund->amount), BigDecimal::of('0.0000')));
+        $this->assertDatabaseHas('payment_refunds', ['payment_method_id' => $wallet->id, 'external_reference' => 'RETURN-WALLET', 'status' => 'posted']);
+        $this->assertSame($originalPayments, Payment::where('pos_transaction_id', $sale->id)->orderBy('id')->get()->toJson());
+        $cashCollected = $splitReceipts ? '60' : '100';
+        $this->assertSame((string) BigDecimal::of($cashCollected)->minus($walletOnly ? '0' : '30.1234')->toScale(4), app(TreasuryService::class)->balance($this->actor, $this->cash));
+        $this->assertSame('10.0000', StockBalance::where('variant_id', $this->variant->id)->where('location_id', $this->branch->id)->sole()->quantity_on_hand);
+        $this->assertDatabaseCount('sales_returns', 1);
+        $this->assertDatabaseCount('sales_credit_notes', 1);
+    }
+
+    #[TestWith(['under'])]
+    #[TestWith(['over'])]
+    #[TestWith(['duplicate'])]
+    #[TestWith(['zero'])]
+    #[TestWith(['precision'])]
+    #[TestWith(['missing_reference'])]
+    #[TestWith(['unconfigured'])]
+    #[TestWith(['second_refund_failure'])]
+    public function test_invalid_split_refund_rolls_back_entire_return(string $case): void
+    {
+        $wallet = PaymentMethod::factory()->create(['type' => 'wallet', 'requires_reference' => true, 'available_in_pos' => true]);
+        if ($case !== 'unconfigured') {
+            app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $wallet->id, null);
+        }
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $line = $sale->result_payload['return_lines'][0];
+        $payments = [
+            ['payment_method_id' => (int) $this->method->id, 'amount' => '30'],
+            ['payment_method_id' => (int) $wallet->id, 'amount' => '70', 'external_reference' => 'RETURN-WALLET'],
+        ];
+        match ($case) {
+            'under' => $payments[1]['amount'] = '69',
+            'over' => $payments[1]['amount'] = '71',
+            'duplicate' => $payments[1]['payment_method_id'] = (string) $this->method->id,
+            'zero' => $payments[0]['amount'] = '0',
+            'precision' => $payments[0]['amount'] = '30.00001',
+            'missing_reference' => $payments[1]['external_reference'] = '',
+            default => null,
+        };
+        $before = $this->snapshot();
+        $event = 'eloquent.created: '.PaymentRefund::class;
+        $created = 0;
+        if ($case === 'second_refund_failure') {
+            Event::listen($event, function () use (&$created): void {
+                if (++$created === 2) {
+                    throw ValidationException::withMessages(['refund' => 'Injected later refund failure.']);
+                }
+            });
+        }
+        request()->setMethod('POST');
+        try {
+            $this->assertThrows(fn () => app(PosSalesReturnService::class)->complete($this->actor, (int) $this->shift->id,
+                (string) Str::uuid7(), ['sales_invoice_id' => (int) $sale->sales_invoice_id, 'refund_payments' => $payments,
+                    'reason' => 'Invalid split refund', 'items' => [[
+                        'sales_delivery_item_id' => $line['sales_delivery_item_id'], 'sales_invoice_item_id' => $line['sales_invoice_item_id'],
+                        'quantity' => '1', 'disposition' => 'restock',
+                    ]]]), ValidationException::class);
+        } finally {
+            if ($case === 'second_refund_failure') {
+                Event::forget($event);
+            }
+        }
+        $this->assertSame($before, $this->snapshot());
+        $this->assertDatabaseCount('sales_returns', 0);
+        $this->assertDatabaseCount('sales_credit_notes', 0);
+        $this->assertDatabaseCount('payment_refunds', 0);
+    }
+
+    #[TestWith(['ar'])]
+    #[TestWith(['en'])]
+    public function test_return_modal_allocates_refund_between_cash_and_wallet(string $locale): void
+    {
+        app()->setLocale($locale);
+        $wallet = PaymentMethod::factory()->create(['type' => 'wallet', 'requires_reference' => true, 'available_in_pos' => true]);
+        app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $wallet->id, null);
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $line = $sale->result_payload['return_lines'][0];
+        $returnPage = Livewire::test(PosReturns::class)->call('selectInvoice', (int) $sale->sales_invoice_id)->call('openReturnModal')
+            ->set('posReturnLines.'.$line['sales_delivery_item_id'].'.selected', true)
+            ->assertSet('posRefundPayments.0.amount', '100')
+            ->set('posRefundPayments.0.payment_method_id', (int) $this->method->id)
+            ->set('posRefundPayments.0.amount', '30')
+            ->callAction('addReturnRefund')
+            ->assertSet('posRefundPayments.1.amount', '70')
+            ->callAction('removeReturnRefund', arguments: ['index' => 1])
+            ->assertSet('posRefundPayments.0.amount', '100')
+            ->set('posRefundPayments.0.amount', '30')
+            ->callAction('addReturnRefund')
+            ->set('posRefundPayments.1.external_reference', 'WALLET-UI')
+            ->set('posReturnReason', 'Split refund from modal');
+        $this->assertInstanceOf(TextInput::class, $returnPage->instance()->getSchemaComponent('returnForm.quantity-'.$line['sales_delivery_item_id']));
+        $this->assertInstanceOf(Select::class, $returnPage->instance()->getSchemaComponent('returnForm.method-0'));
+        $this->assertInstanceOf(Textarea::class, $returnPage->instance()->getSchemaComponent('returnForm.reason'));
+        File::ensureDirectoryExists(storage_path('framework/testing'));
+        $preview = new \DOMDocument;
+        $preview->loadHTML('<?xml encoding="UTF-8">'.$returnPage->html(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        foreach (['input', 'select', 'textarea'] as $tag) {
+            foreach ($preview->getElementsByTagName($tag) as $element) {
+                foreach ($element->attributes as $attribute) {
+                    if (! str_starts_with($attribute->name, 'wire:model')) {
+                        continue;
+                    }
+                    $state = data_get($returnPage->instance(), $attribute->value);
+                    if ($tag === 'select') {
+                        foreach ($element->getElementsByTagName('option') as $option) {
+                            if ($option->getAttribute('value') === (string) $state) {
+                                $option->setAttribute('selected', 'selected');
+                            } else {
+                                $option->removeAttribute('selected');
+                            }
+                        }
+                    } elseif ($element->getAttribute('type') === 'checkbox') {
+                        if ($state) {
+                            $element->setAttribute('checked', 'checked');
+                        }
+                    } elseif ($tag === 'textarea') {
+                        $element->nodeValue = (string) $state;
+                    } else {
+                        $element->setAttribute('value', (string) $state);
+                    }
+                    break;
+                }
+            }
+        }
+        File::put(storage_path('framework/testing/pos-return-modal-'.$locale.'.html'), $preview->saveHTML());
+        $returnPage->call('submitPosReturn')->assertHasNoErrors()->assertSet('showReturnModal', false)
+            ->assertNotified(__('pos.invoice_search.return_saved'));
+        $this->assertDatabaseHas('payment_refunds', ['payment_method_id' => $this->method->id, 'amount' => '30.0000', 'status' => 'posted']);
+        $this->assertDatabaseHas('payment_refunds', ['payment_method_id' => $wallet->id, 'amount' => '70.0000', 'external_reference' => 'WALLET-UI', 'status' => 'posted']);
+    }
+
+    public function test_return_modal_preserves_quantity_and_allocation_validation(): void
+    {
+        $sale = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $this->payload());
+        $line = $sale->result_payload['return_lines'][0];
+        $page = Livewire::test(PosReturns::class)->call('selectInvoice', (int) $sale->sales_invoice_id)->call('openReturnModal')
+            ->set('posReturnLines.'.$line['sales_delivery_item_id'].'.selected', true)
+            ->set('posReturnReason', 'Quantity validation')
+            ->set('posReturnLines.'.$line['sales_delivery_item_id'].'.quantity', '0.5')
+            ->call('submitPosReturn')->assertHasErrors(['items.0.quantity']);
+        $this->assertDatabaseCount('sales_returns', 0);
+        $page->call('closeReturnModal')->call('openReturnModal')
+            ->assertSet('posRefundPayments.0.amount', '0')
+            ->assertSet('posReturnLines.'.$line['sales_delivery_item_id'].'.quantity', '1')
+            ->set('posReturnLines.'.$line['sales_delivery_item_id'].'.selected', true)
+            ->set('posReturnReason', 'Quantity validation')
+            ->set('posRefundPayments.0.amount', '99')->call('submitPosReturn')->assertHasErrors(['posRefundPayments']);
+        $this->assertDatabaseCount('payment_refunds', 0);
+        $page->set('posRefundPayments.0.amount', '100')->call('submitPosReturn')->assertHasNoErrors()->assertSet('showReturnModal', false);
+        $this->assertDatabaseCount('payment_refunds', 1);
+    }
+
     public function test_offline_return_sync_splits_refund_across_original_sale_tenders(): void
     {
         $wallet = PaymentMethod::factory()->create([
@@ -1838,7 +2055,7 @@ class PosCheckoutTest extends TestCase
         $idempotencyKey = $returnPage->instance()->posReturnIdempotencyKey;
         $returnData = [
             'sales_invoice_id' => (int) $invoice->id,
-            'payment_id' => (int) $payment->id,
+            'refund_payment_method_id' => (int) $method->id,
             'external_reference' => $externalReference,
             'reason' => 'Customer return',
             'items' => [[

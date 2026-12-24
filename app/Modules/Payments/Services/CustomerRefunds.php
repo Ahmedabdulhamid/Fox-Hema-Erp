@@ -118,6 +118,7 @@ class CustomerRefunds
      * @param  Collection<int, Payment>  $payments
      * @param  array{
      *     refund_payment_method_id?: ?int,
+     *     refund_payments?: list<array{payment_method_id: int, amount: string, external_reference?: ?string}>,
      *     amount: string,
      *     refund_date: string,
      *     external_reference?: ?string,
@@ -145,38 +146,66 @@ class CustomerRefunds
                 app(CustomerAccess::class)->invalid('payment_id', 'pos.validation.cash_refund_context');
             }
 
-            $refundMethod = PaymentMethod::query()
-                ->whereKey($data['refund_payment_method_id'] ?? $payments->first()->payment_method_id)
-                ->where('is_active', true)
-                ->lockForUpdate()
-                ->firstOrFail();
             $remainingAmount = BigDecimal::of($data['amount']);
             if (! $remainingAmount->isPositive() || ! $remainingAmount->isEqualTo($credit->total_amount)) {
                 app(CustomerAccess::class)->invalid('amount', 'payments.refund_exceeds_balance');
             }
 
-            $refunds = collect();
-            foreach ($payments as $payment) {
-                $capacity = BigDecimal::of($this->posReturnReceiptCapacity($actor, $payment, $invoice, $returnContext));
-                $refundAmount = BigDecimal::min($remainingAmount, $capacity)->toScale(4);
-                if (! $refundAmount->isPositive()) {
-                    continue;
-                }
+            $refundPayments = $data['refund_payments'] ?? [[
+                'payment_method_id' => $data['refund_payment_method_id'] ?? $payments->first()->payment_method_id,
+                'amount' => $data['amount'],
+                'external_reference' => $data['external_reference'] ?? null,
+            ]];
+            Validator::make(['refund_payments' => $refundPayments], [
+                'refund_payments' => ['required', 'array', 'list', 'min:1', 'max:20'],
+                'refund_payments.*' => ['required', 'array:payment_method_id,amount,external_reference'],
+                'refund_payments.*.payment_method_id' => ['required', 'integer', 'min:1', 'distinct'],
+                'refund_payments.*.amount' => ['required'],
+                'refund_payments.*.external_reference' => ['nullable', 'string', 'max:191'],
+            ])->validate();
+            $allocatedAmount = BigDecimal::zero();
+            foreach ($refundPayments as &$refundPayment) {
+                $refundPayment['amount'] = app(PaymentMoney::class)->normalize($refundPayment['amount']);
+                $allocatedAmount = $allocatedAmount->plus($refundPayment['amount']);
+            }
+            unset($refundPayment);
+            if (! $allocatedAmount->isEqualTo($remainingAmount)) {
+                app(CustomerAccess::class)->invalid('refund_payments', 'pos.invoice_search.refund_total_mismatch');
+            }
 
-                $refundKey = $refundAmount->isEqualTo($remainingAmount) && $refundAmount->isEqualTo($credit->total_amount)
-                    ? $returnContext->refundIdempotencyKey()
-                    : $returnContext->refundIdempotencyKey($payment);
-                $refunds->push($this->refundCreditNote($actor, $credit, [
-                    'payment_id' => $payment->id,
-                    'refund_payment_method_id' => $refundMethod->id,
-                    'amount' => (string) $refundAmount,
-                    'refund_date' => $data['refund_date'],
-                    'external_reference' => $data['external_reference'] ?? null,
-                    'reason' => $data['reason'],
-                ], $refundKey, $posSessionId, $returnContext));
-                $remainingAmount = $remainingAmount->minus($refundAmount);
-                if ($remainingAmount->isZero()) {
-                    break;
+            $refunds = collect();
+            foreach ($refundPayments as $refundPayment) {
+                $refundMethod = PaymentMethod::query()->whereKey($refundPayment['payment_method_id'])
+                    ->where('is_active', true)->lockForUpdate()->firstOrFail();
+                $methodRemaining = BigDecimal::of($refundPayment['amount']);
+                foreach ($payments as $payment) {
+                    $capacity = BigDecimal::of($this->posReturnReceiptCapacity($actor, $payment, $invoice, $returnContext));
+                    $refundAmount = BigDecimal::min($methodRemaining, $capacity)->toScale(4);
+                    if (! $refundAmount->isPositive()) {
+                        continue;
+                    }
+
+                    $refundKey = isset($data['refund_payments'])
+                        ? $returnContext->refundIdempotencyKey($payment, $refundMethod)
+                        : ($refundAmount->isEqualTo($credit->total_amount)
+                            ? $returnContext->refundIdempotencyKey()
+                            : $returnContext->refundIdempotencyKey($payment));
+                    $refunds->push($this->refundCreditNote($actor, $credit, [
+                        'payment_id' => $payment->id,
+                        'refund_payment_method_id' => $refundMethod->id,
+                        'amount' => (string) $refundAmount,
+                        'refund_date' => $data['refund_date'],
+                        'external_reference' => $refundPayment['external_reference'] ?? null,
+                        'reason' => $data['reason'],
+                    ], $refundKey, $posSessionId, $returnContext));
+                    $remainingAmount = $remainingAmount->minus($refundAmount);
+                    $methodRemaining = $methodRemaining->minus($refundAmount);
+                    if ($methodRemaining->isZero()) {
+                        break;
+                    }
+                }
+                if ($methodRemaining->isPositive()) {
+                    app(CustomerAccess::class)->invalid('amount', 'payments.refund_exceeds_balance');
                 }
             }
 

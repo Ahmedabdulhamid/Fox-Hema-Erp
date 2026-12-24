@@ -54,7 +54,7 @@ class PosInvoiceSearch
             ->with([
                 'location:id,name',
                 'createdBy:id,name',
-                'posTransaction:id,sales_invoice_id,cashier_id,uuid',
+                'posTransaction:id,sales_invoice_id,cashier_id,uuid,client_occurred_at',
                 'posTransaction.cashier:id,name',
                 'paymentAllocations' => fn ($allocations) => $allocations->whereNull('released_at')->select([
                     'id', 'sales_invoice_id', 'payment_id', 'amount',
@@ -123,6 +123,8 @@ class PosInvoiceSearch
                 'uuid' => (string) $invoice->uuid,
                 'invoice_number' => (string) $invoice->invoice_number,
                 'date' => $invoice->invoice_date?->format('Y-m-d'),
+                'date_time' => ($invoice->posTransaction?->client_occurred_at ?? $invoice->created_at)?->format('d/m/Y H:i'),
+                'customer_name' => $invoice->customer_name,
                 'location_id' => (int) $invoice->location_id,
                 'branch' => $invoice->location?->name,
                 'cashier' => $invoice->posTransaction?->cashier?->name ?? $invoice->createdBy?->name,

@@ -202,127 +202,121 @@
 
         @if ($showReturnModal && $this->returnInvoice)
             @php($returnInvoice = $this->returnInvoice)
-            <div class="fox-pos-return-modal-backdrop" wire:click.self="closeReturnModal">
+            <div class="fox-pos-return-modal-backdrop" wire:click.self="closeReturnModal"
+                x-data x-on:keydown.escape.window="$wire.closeReturnModal()">
                 <section class="fox-pos-return-modal" role="dialog" aria-modal="true" aria-labelledby="pos-return-modal-heading">
                     <header class="fox-pos-return-modal-heading">
-                        <div>
-                            <p>{{ __('pos.invoice_search.return_invoice', ['number' => $returnInvoice['invoice_number']]) }}</p>
-                            <h2 id="pos-return-modal-heading">{{ __('pos.invoice_search.return_products') }}</h2>
+                        <div class="fox-pos-return-title">
+                            @svg('heroicon-o-arrow-uturn-left')
+                            <div>
+                                <h2 id="pos-return-modal-heading">{{ __('pos.invoice_search.return_products') }}</h2>
+                                <p>{{ __('pos.invoice_search.modal_subtitle') }}</p>
+                            </div>
                         </div>
-                        <button class="fox-pos-drawer-close" type="button" wire:click="closeReturnModal" aria-label="{{ __('pos.actions.close') }}">@svg('heroicon-o-x-mark')</button>
+                        <button class="fox-pos-drawer-close" type="button" wire:click="closeReturnModal"
+                            wire:loading.attr="disabled" wire:target="submitPosReturn"
+                            aria-label="{{ __('pos.actions.close') }}">@svg('heroicon-o-x-mark')</button>
                     </header>
                     <form wire:submit="submitPosReturn">
-                        @if ($errors->any())
-                            <p class="fox-pos-return-modal-notice" role="alert">{{ $errors->first() }}</p>
-                        @endif
-                        <div class="fox-pos-return-modal-context">
-                            <span>{{ $returnInvoice['branch'] ?? '—' }}</span>
-                            <span>{{ $returnInvoice['cashier'] ?? '—' }}</span>
-                            <span>{{ implode(', ', $returnInvoice['payment_methods']) ?: '—' }}</span>
-                            <strong><bdi>{{ \App\Models\MoneyFormatter::format($returnInvoice['total'], $returnInvoice['currency']) }}</bdi></strong>
-                        </div>
-                        <div class="fox-pos-return-modal-products">
-                            @foreach ($returnInvoice['items'] as $line)
-                                @php($deliveryId = $line['sales_delivery_item_id'])
-                                <article
-                                    @class([
-                                        'fox-pos-return-modal-product',
-                                        'is-selected' => $posReturnLines[$deliveryId]['selected'] ?? false,
-                                    ])
-                                    wire:key="pos-return-modal-line-{{ $deliveryId }}"
-                                >
-                                    <label class="fox-pos-return-product-select">
-                                        <input
-                                            type="checkbox"
-                                            wire:model.live="posReturnLines.{{ $deliveryId }}.selected"
-                                            aria-label="{{ __('pos.invoice_search.select_item') }}: {{ $line['product_name'] }}"
-                                            @disabled((float) $line['remaining_quantity'] <= 0)
-                                        >
-                                        <img src="{{ $line['image'] ?: asset('images/product-placeholder.svg') }}" alt="" loading="lazy">
-                                        <span>{{ __('pos.invoice_search.select_item') }}</span>
-                                    </label>
-                                    <div class="fox-pos-return-product-info">
-                                        <strong>{{ $line['product_name'] }}</strong>
-                                        <span>{{ collect([$line['color'], $line['size']])->filter()->implode(' · ') ?: '—' }}</span>
-                                        <small>{{ __('pos.invoice_search.sold_quantity') }}: <bdi>{{ \App\Models\QuantityFormatter::format($line['sold_quantity']) }}</bdi></small>
-                                        <small>{{ __('pos.offline.returnedQuantity') }}: <bdi>{{ \App\Models\QuantityFormatter::format($line['returned_quantity']) }}</bdi></small>
-                                        <small>{{ __('pos.invoice_search.remaining_quantity') }}: <bdi>{{ \App\Models\QuantityFormatter::format($line['remaining_quantity']) }}</bdi></small>
-                                    </div>
-                                    <div class="fox-pos-return-product-controls">
-                                        <label>
-                                            <span>{{ __('pos.invoice_search.quantity') }}</span>
-                                            <input type="number" min="1" max="{{ $line['remaining_quantity'] }}" step="1"
-                                                wire:model.live="posReturnLines.{{ $deliveryId }}.quantity"
-                                                @disabled(! ($posReturnLines[$deliveryId]['selected'] ?? false))>
-                                        </label>
-                                        <label>
-                                            <span>{{ __('pos.invoice_search.condition') }}</span>
-                                            <select wire:model="posReturnLines.{{ $deliveryId }}.disposition"
-                                                @disabled(! ($posReturnLines[$deliveryId]['selected'] ?? false))>
-                                                <option value="restock">{{ __('returns.restock') }}</option>
-                                                <option value="damaged">{{ __('returns.damaged') }}</option>
-                                                <option value="scrap">{{ __('returns.scrap') }}</option>
-                                            </select>
-                                        </label>
-                                    </div>
-                                </article>
-                            @endforeach
-                        </div>
-                        @if ($this->selectedReturnLineCount === 0)
-                            <p class="fox-pos-return-modal-notice fox-pos-return-select-hint" role="status">
-                                @svg('heroicon-o-cursor-arrow-rays')
-                                {{ __('pos.invoice_search.select_item_to_continue') }}
-                            </p>
-                        @endif
-                        <div class="fox-pos-return-modal-fields">
-                            <label>
-                                <span>{{ __('pos.invoice_search.reason') }}</span>
-                                <textarea wire:model="posReturnReason" maxlength="255" required></textarea>
-                            </label>
-                            <label>
-                                <span>{{ __('pos.invoice_search.refund_method') }}</span>
-                                <select wire:model.live="posRefundPaymentId">
-                                    <option value="">{{ __('pos.invoice_search.select_refund_method') }}</option>
-                                    @foreach ($returnInvoice['refund_payment_methods'] as $payment)
-                                        <option value="{{ $payment['id'] }}">
-                                            {{ $payment['method'] }}
-                                        </option>
-                                    @endforeach
-                                </select>
-                            </label>
-                            @if ($this->selectedRefundPaymentRequiresReference)
-                                <label>
-                                    <span>{{ __('payments.fields.external_reference') }}</span>
-                                    <input
-                                        type="text"
-                                        wire:model="posRefundExternalReference"
-                                        maxlength="191"
-                                        required
-                                        autocomplete="off"
-                                    >
-                                </label>
+                        <div class="fox-pos-return-modal-body">
+                            @if ($errors->any())
+                                <div class="fox-pos-return-validation" role="alert">@svg('heroicon-o-exclamation-circle')<span>{{ $errors->first() }}</span></div>
                             @endif
-                        </div>
-                        @if ($returnInvoice['refund_payment_methods'] === [])
-                            <p class="fox-pos-return-modal-notice">{{ __('pos.invoice_search.no_eligible_refund_method') }}</p>
-                        @endif
-                        <p class="fox-pos-return-modal-notice">{{ __('pos.invoice_search.online_notice') }}</p>
-                        <div class="fox-pos-return-total">
-                            <span>{{ __('pos.offline.estimatedRefund') }}</span>
-                            <strong><bdi>{{ \App\Models\MoneyFormatter::format($this->returnRefundAmount, $returnInvoice['currency']) }}</bdi></strong>
+                            <div class="fox-pos-return-info-cards">
+                                <div>@svg('heroicon-o-user')<span>{{ __('pos.payment.customer') }}<strong>{{ $returnInvoice['customer_name'] ?: __('pos.payment.walk_in') }}</strong></span></div>
+                                <div>@svg('heroicon-o-calendar-days')<span>{{ __('pos.invoice_search.date') }}<strong><bdi>{{ $returnInvoice['date_time'] ?? $returnInvoice['date'] }}</bdi></strong></span></div>
+                                <div>@svg('heroicon-o-receipt-percent')<span>{{ __('pos.invoice_search.invoice_number') }}<strong><bdi>{{ $returnInvoice['invoice_number'] }}</bdi></strong></span></div>
+                            </div>
+                            <div class="fox-pos-return-reason-field">{{ $this->getSchemaComponent('returnForm.reason') }}</div>
+                            <section class="fox-pos-return-products-section" aria-labelledby="pos-return-products-heading">
+                                <h3 class="fox-pos-return-section-heading" id="pos-return-products-heading">@svg('heroicon-o-cube') {{ __('pos.invoice_search.returned_products') }}</h3>
+                                <div class="fox-pos-return-table-wrap">
+                                    <table class="fox-pos-return-table">
+                                        <thead><tr>
+                                            <th scope="col">#</th>
+                                            <th scope="col">{{ __('pos.invoice_search.product') }}</th>
+                                            <th scope="col">{{ __('pos.invoice_search.variant') }}</th>
+                                            <th scope="col">{{ __('pos.invoice_search.sold_quantity') }} / {{ __('pos.invoice_search.remaining_quantity') }}</th>
+                                            <th scope="col">{{ __('pos.invoice_search.quantity') }}</th>
+                                            <th scope="col">{{ __('pos.invoice_search.condition') }}</th>
+                                            <th scope="col">{{ __('pos.invoice_search.unit_price') }}</th>
+                                            <th scope="col">{{ __('pos.invoice_search.total') }}</th>
+                                        </tr></thead>
+                                        <tbody>
+                                            @foreach ($returnInvoice['items'] as $line)
+                                                @php($deliveryId = $line['sales_delivery_item_id'])
+                                                <tr wire:key="pos-return-modal-line-{{ $deliveryId }}" @class(['is-selected' => $posReturnLines[$deliveryId]['selected'] ?? false])>
+                                                    <td class="fox-pos-return-selection">{{ $this->getSchemaComponent('returnForm.selected-'.$deliveryId) }}<small>{{ $loop->iteration }}</small></td>
+                                                    <td class="fox-pos-return-table-product">
+                                                        <div><img src="{{ $line['image'] ?: asset('images/product-placeholder.svg') }}" alt="" loading="lazy"
+                                                            onerror="this.onerror=null;this.src='{{ asset('images/product-placeholder.svg') }}'">
+                                                            <span><strong>{{ $line['product_name'] }}</strong><small><bdi>{{ $line['sku'] ?: '?' }}</bdi></small></span></div>
+                                                    </td>
+                                                    <td data-label="{{ __('pos.invoice_search.variant') }}"><div class="fox-pos-return-variant">
+                                                        @if ($line['color'])
+                                                            <span><i @if (preg_match('/^#[0-9a-fA-F]{3,8}$/D', $line['color_hex'] ?? '')) style="background: {{ $line['color_hex'] }}" @endif></i>{{ $line['color'] }}</span>
+                                                        @endif
+                                                        @if ($line['size'])<span class="fox-pos-return-size">{{ $line['size'] }}</span>@endif
+                                                    </div></td>
+                                                    <td data-label="{{ __('pos.invoice_search.remaining_quantity') }}" class="fox-pos-return-availability">
+                                                        <bdi>{{ \App\Models\QuantityFormatter::format($line['sold_quantity']) }} / {{ \App\Models\QuantityFormatter::format($line['remaining_quantity']) }}</bdi>
+                                                        <small>{{ __('pos.offline.returnedQuantity') }}: {{ \App\Models\QuantityFormatter::format($line['returned_quantity']) }}</small>
+                                                    </td>
+                                                    <td data-label="{{ __('pos.invoice_search.quantity') }}">{{ $this->getSchemaComponent('returnForm.quantity-'.$deliveryId) }}</td>
+                                                    <td data-label="{{ __('pos.invoice_search.condition') }}">{{ $this->getSchemaComponent('returnForm.condition-'.$deliveryId) }}</td>
+                                                    <td data-label="{{ __('pos.invoice_search.unit_price') }}"><bdi>{{ \App\Models\MoneyFormatter::format($line['unit_price'], $returnInvoice['currency']) }}</bdi></td>
+                                                    <td data-label="{{ __('pos.invoice_search.total') }}"><strong><bdi>{{ \App\Models\MoneyFormatter::format($this->returnLineRefundAmount($line), $returnInvoice['currency']) }}</bdi></strong></td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                                @if ($this->selectedReturnLineCount === 0)
+                                    <p class="fox-pos-return-select-hint" role="status">@svg('heroicon-o-cursor-arrow-rays') {{ __('pos.invoice_search.select_item_to_continue') }}</p>
+                                @endif
+                            </section>
+                            <section class="fox-pos-return-refund-section" aria-labelledby="pos-return-refund-heading">
+                                <div>
+                                    <h3 class="fox-pos-return-section-heading" id="pos-return-refund-heading">@svg('heroicon-o-wallet') {{ __('pos.invoice_search.refund_methods') }}</h3>
+                                    <div class="fox-pos-return-refund-rows">
+                                        @foreach ($posRefundPayments as $index => $refundPayment)
+                                            @php($refundMethod = collect($returnInvoice['refund_payment_methods'])->firstWhere('id', $refundPayment['payment_method_id']))
+                                            <div class="fox-pos-return-refund-row" wire:key="pos-refund-payment-{{ $index }}">
+                                                {{ $this->getSchemaComponent('returnForm.method-'.$index) }}
+                                                {{ $this->getSchemaComponent('returnForm.amount-'.$index) }}
+                                                @if (count($posRefundPayments) > 1)
+                                                    {{ ($this->removeReturnRefundAction)(['index' => $index]) }}
+                                                @endif
+                                                @if ($refundMethod['requires_reference'] ?? false)
+                                                    <div class="fox-pos-return-refund-reference">{{ $this->getSchemaComponent('returnForm.reference-'.$index) }}</div>
+                                                @endif
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                    <div class="fox-pos-return-refund-add">{{ $this->addReturnRefundAction }}</div>
+                                    @if ($returnInvoice['refund_payment_methods'] === [])
+                                        <p class="fox-pos-return-modal-notice">{{ __('pos.invoice_search.no_eligible_refund_method') }}</p>
+                                    @endif
+                                </div>
+                                <aside class="fox-pos-return-summary-card" aria-live="polite">
+                                    @svg('heroicon-o-banknotes')
+                                    <span>{{ __('pos.invoice_search.refund_total') }}</span>
+                                    <strong><bdi>{{ \App\Models\MoneyFormatter::format($this->returnRefundAmount, $returnInvoice['currency']) }}</bdi></strong>
+                                    <dl @class(['is-balanced' => $this->remainingRefundAmount === '0.0000', 'is-unbalanced' => $this->remainingRefundAmount !== '0.0000'])>
+                                        <div><dt>{{ __('pos.invoice_search.refund_allocated') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::format($this->allocatedRefundAmount, $returnInvoice['currency']) }}</bdi></dd></div>
+                                        <div><dt>{{ __('pos.invoice_search.refund_remaining') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::format($this->remainingRefundAmount, $returnInvoice['currency']) }}</bdi></dd></div>
+                                    </dl>
+                                </aside>
+                            </section>
+                            <p class="fox-pos-return-modal-notice">{{ __('pos.invoice_search.online_notice') }}</p>
                         </div>
                         <footer>
-                            <button class="fox-pos-button" type="button" wire:click="closeReturnModal">{{ __('pos.actions.cancel') }}</button>
-                            <button
-                                class="fox-pos-button fox-pos-button--primary"
-                                type="submit"
-                                wire:loading.attr="disabled"
-                                wire:target="submitPosReturn"
-                                @disabled($currentSession === null || $this->selectedReturnLineCount === 0)
-                            >
+                            <x-filament::button type="submit" icon="heroicon-o-check" wire:loading.attr="disabled" wire:target="submitPosReturn"
+                                :disabled="$currentSession === null || $this->selectedReturnLineCount === 0">
                                 <span wire:loading.remove wire:target="submitPosReturn">{{ __('pos.invoice_search.confirm') }}</span>
                                 <span wire:loading wire:target="submitPosReturn">{{ __('pos.actions.processing') }}</span>
-                            </button>
+                            </x-filament::button>
+                            <x-filament::button color="gray" outlined wire:click="closeReturnModal" wire:loading.attr="disabled" wire:target="submitPosReturn">{{ __('pos.actions.cancel') }}</x-filament::button>
                         </footer>
                     </form>
                 </section>

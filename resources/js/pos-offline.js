@@ -209,6 +209,20 @@ const labels = {
     returnedQuantity: 'Returned',
     remainingQuantity: 'Remaining',
     estimatedRefund: 'Estimated refundable amount',
+    refundMethods: 'Refund payment allocation',
+    addRefundMethod: 'Add refund method',
+    removeRefundMethod: 'Remove method',
+    refundRemaining: 'Remaining to allocate',
+    refundTotalMismatch: 'The refund payment amounts must add up to the return total.',
+    refundMethodRequired: 'Select a different available method for each refund payment.',
+    referenceRequired: 'Enter a reference for each selected payment method that requires one.',
+    returnSubtitle: 'Return products to stock and distribute the refund',
+    refundTotal: 'Total refund amount',
+    refundAllocated: 'Allocated amount',
+    returnInvoiceNumber: 'Invoice number',
+    returnInvoiceDate: 'Invoice date',
+    returnCustomer: 'Customer',
+    returnWalkIn: 'Walk-in customer',
     closeDrawer: 'Close panel',
     syncDescription: 'Saved offline sales and synchronization errors. Return history is available in the Returns panel.',
     syncErrorHelp: 'Unable to synchronize. Refresh authorization and retry. Ask a supervisor if the error continues.',
@@ -736,6 +750,7 @@ function checkoutIcon(name) {
         wallet: 'M3 5.25h15v3M3 5.25v13.5h18V8.25H6a3 3 0 0 1-3-3ZM16.5 12v3H21M17.25 13.5h.01',
         layers: 'm3 7 9-4 9 4-9 4-9-4Zm0 5 9 4 9-4M3 17l9 4 9-4',
         receipt: 'M6 3h12v18l-3-1.5-3 1.5-3-1.5L6 21V3Zm3 4.5h6m-6 4.5h6m-6 4.5h3',
+        calendar: 'M8 3v4m8-4v4M3 10h18M4 5h16v16H4V5Zm3 9h3m4 0h3m-10 4h3',
         user: 'M15.75 6.75a3.75 3.75 0 1 1-7.5 0a3.75 3.75 0 0 1 7.5 0ZM4.5 21v-2.25a7.5 7.5 0 0 1 15 0V21',
         trash: 'M4.5 6h15M9 6V3h6v3M6 6l.75 15h10.5L18 6M10 10v7m4-7v7',
         close: 'm6 6 12 12M6 18 18 6',
@@ -789,6 +804,12 @@ function installTerminalPresentation(root, elements, host, signal) {
         return dialog;
     };
     const returns = makeDrawer('pos-returns-drawer', labels.returnsTitle);
+    const returnHeading = returns.querySelector('h2');
+    const returnTitle = makeElement('div', 'fox-pos-return-title');
+    const returnTitleText = makeElement('div');
+    returnHeading.replaceWith(returnTitle);
+    returnTitleText.append(returnHeading, makeElement('p', '', labels.returnSubtitle));
+    returnTitle.append(checkoutIcon('receipt'), returnTitleText);
     const connection = makeElement('span', 'fox-pos-return-connection');
     const updateReturnConnection = () => {
         connection.textContent = navigator.onLine ? labels.returnOnlineMode : labels.returnOfflineMode;
@@ -1639,22 +1660,44 @@ function mountOfflineUi(panel) {
     const returnSourceNext = makeElement('button', '', labels.nextPage);
     returnSourceNext.type = 'button';
     returnSourcePagination.append(returnSourcePrevious, returnSourcePage, returnSourceNext);
-    const returnItems = makeElement('div');
+    const returnItems = makeElement('tbody');
     returnItems.dataset.localReturnItems = '';
-    const completeReturn = makeElement('button', 'fox-pos-button fox-pos-button--primary', labels.returnSubmit);
+    const returnTable = makeElement('table', 'fox-pos-return-table');
+    const returnTableHead = makeElement('thead');
+    const returnTableHeadRow = makeElement('tr');
+    for (const heading of [labels.selectReturnItem, labels.productFallback, labels.size, `${labels.soldQuantity} / ${labels.remainingQuantity}`, labels.returnQuantity, labels.returnDisposition, labels.unitPrice, labels.amount]) {
+        const cell = makeElement('th', '', heading);
+        cell.scope = 'col';
+        returnTableHeadRow.append(cell);
+    }
+    returnTableHead.append(returnTableHeadRow);
+    returnTable.append(returnTableHead, returnItems);
+    const returnTableWrap = makeElement('div', 'fox-pos-return-table-wrap');
+    returnTableWrap.append(returnTable);
+    const returnInvoiceInfo = makeElement('div', 'fox-pos-return-info-cards');
+    const completeReturn = makeElement('button', 'fox-pos-button fox-pos-button--primary');
     completeReturn.type = 'button';
     completeReturn.dataset.localReturnComplete = '';
+    completeReturn.append(checkoutIcon('check'), makeElement('span', '', labels.returnSubmit));
     const returnReason = makeElement('textarea', 'fox-pos-return-reason');
-    const returnPaymentMethod = makeElement('select', 'fox-pos-return-payment-method');
-    returnPaymentMethod.dataset.localReturnPaymentMethod = '';
-    const returnReference = makeElement('input', 'fox-pos-return-reference');
-    returnReference.type = 'text';
-    returnReference.dataset.localReturnReference = '';
-    returnReference.placeholder = labels.transactionReference || 'Transaction reference';
-    const offlineReturnPaymentLabel = makeElement('label', 'fox-pos-return-payment-method-label', labels.paymentMethod || 'Payment method');
-    offlineReturnPaymentLabel.append(wrapFilamentInput(returnPaymentMethod));
-    const referenceLabel = makeElement('label', 'fox-pos-return-reference-label', labels.transactionReference || 'Transaction reference');
-    referenceLabel.append(wrapFilamentInput(returnReference));
+    const returnPayments = makeElement('div', 'fox-pos-refund-payments');
+    returnPayments.dataset.localReturnPayments = '';
+    const addReturnPayment = makeElement('button', 'fox-pos-button');
+    addReturnPayment.type = 'button';
+    addReturnPayment.dataset.localAddReturnPayment = '';
+    addReturnPayment.append(checkoutIcon('plus'), makeElement('span', '', labels.addRefundMethod));
+    const returnPaymentBalance = makeElement('p');
+    returnPaymentBalance.setAttribute('aria-live', 'polite');
+    const refundPayments = makeElement('section', 'fox-pos-return-refund-section fox-pos-offline-refund-section');
+    const refundFields = makeElement('div', 'fox-pos-refund-payments');
+    const refundHeading = makeElement('h3', 'fox-pos-return-section-heading', labels.refundMethods);
+    refundHeading.prepend(checkoutIcon('wallet'));
+    refundFields.append(refundHeading, returnPayments, addReturnPayment);
+    const returnTotalCard = makeElement('aside', 'fox-pos-return-summary-card');
+    const returnPaymentTotal = makeElement('strong');
+    const returnAllocated = makeElement('p');
+    returnTotalCard.append(checkoutIcon('layers'), makeElement('span', '', labels.refundTotal), returnPaymentTotal, returnAllocated, returnPaymentBalance);
+    refundPayments.append(refundFields, returnTotalCard);
     returnReason.maxLength = 255;
     returnReason.rows = 2;
     returnReason.placeholder = labels.returnReasonPlaceholder;
@@ -1687,15 +1730,15 @@ function mountOfflineUi(panel) {
     returnNote.className = 'fox-pos-return-notice';
     const details = makeElement('details', 'fox-pos-return-details');
     details.open = true;
-    details.append(makeElement('summary', '', labels.returnDetails), sourceLabel, reasonLabel, offlineReturnPaymentLabel, referenceLabel, notesLabel);
+    details.append(makeElement('summary', '', labels.returnDetails), sourceLabel, reasonLabel, notesLabel);
     const returnProducts = makeElement('details', 'fox-pos-return-products');
     returnProducts.open = true;
-    returnProducts.append(makeElement('summary', '', labels.returnItemsTitle), returnItems);
+    returnProducts.append(makeElement('summary', '', labels.returnItemsTitle), returnTableWrap);
     const returnFooter = makeElement('footer', 'fox-pos-return-footer');
     returnSummary.setAttribute('aria-live', 'polite');
     returnFooter.append(returnSummary, completeReturn);
     const persistence = makeElement('p', 'fox-pos-return-persistence', labels.returnPersistence);
-    returnForm.append(returnAvailability, persistence, details, returnProducts, returnNote, returnFooter,
+    returnForm.append(returnAvailability, persistence, returnInvoiceInfo, details, returnProducts, refundPayments, returnNote, returnFooter,
         makeElement('p', 'fox-pos-return-hint', labels.returnSourcesHint));
     returns.append(returnStatus, authorizationRow, returnForm, returnHistory);
     const receipt = makeElement('section', 'fox-pos-receipt');
@@ -1714,7 +1757,7 @@ function mountOfflineUi(panel) {
         cashChangeLabel, addAnotherMethod, additionalMethodLabel, additionalMethod, cancelAdditionalMethod,
         cashLabel, cashReceived, paymentReasons, complete: completeSale, closePayment, cancelPayment, receipt, sales,
         returns, returnSourceSearch, returnSourceDropdown, returnSourcePicker, returnSourcePagination, returnSourcePrevious, returnSourcePage, returnSourceNext,
-        returnItems, returnSummary, returnReason, returnNotes, returnPaymentMethod, returnReference, referenceLabel, completeReturn, returnHistory, returnHistoryPagination, returnHistoryPrevious, returnHistoryPage, returnHistoryNext,
+        returnItems, returnSummary, returnReason, returnNotes, returnPayments, addReturnPayment, returnPaymentBalance, returnPaymentTotal, returnAllocated, returnTotalCard, returnInvoiceInfo, completeReturn, returnHistory, returnHistoryPagination, returnHistoryPrevious, returnHistoryPage, returnHistoryNext,
         returnStatus, returnNotification, returnAvailability, refreshReturns, returnForm, returnAuthorization,
     };
 }
@@ -1773,6 +1816,9 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
     let offlineTenders = {};
     let lastOfflineQuoteTotal = null;
     let selectedReturnSaleId = '';
+    let returnRefundSourceId = '';
+    let returnRefundPayments = [];
+    let returnRefundTotal = 0n;
     const returnSelections = new Map();
     let returnSourceQuery = '';
     let returnSourceOpen = false;
@@ -3072,28 +3118,100 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         renderReturns(returns, scopedSales);
     };
 
+    const returnPaymentMethods = () => (catalog?.payment_methods || [])
+        .filter((method) => method && method.is_active !== false && method.available_in_pos !== false);
+    const allocatedReturnRefund = () => returnRefundPayments.reduce((total, payment) =>
+        total + (decimalPattern.test(payment.amount) ? decimalUnits(payment.amount) : 0n), 0n);
+    const updateReturnPaymentBalance = () => {
+        const allocated = allocatedReturnRefund();
+        const remaining = returnRefundTotal - allocated;
+        elements.returnPaymentTotal.textContent = formatMoneyUnits(returnRefundTotal);
+        elements.returnAllocated.textContent = `${labels.refundAllocated}: ${formatMoneyUnits(allocated)}`;
+        elements.returnPaymentBalance.textContent = `${labels.refundRemaining}: ${formatMoneyUnits(remaining)}`;
+        elements.returnTotalCard.classList.toggle('is-balanced', remaining === 0n);
+        elements.returnTotalCard.classList.toggle('is-unbalanced', remaining !== 0n);
+    };
+    const renderReturnPayments = () => {
+        const methods = returnPaymentMethods();
+        elements.returnPayments.closest('.fox-pos-offline-refund-section').hidden = returnRefundTotal <= 0n;
+        if (!returnRefundPayments.length && methods[0]) {
+            returnRefundPayments.push({ payment_method_id: Number(methods[0].id), amount: decimalText(returnRefundTotal), external_reference: '' });
+        }
+        elements.returnPayments.replaceChildren();
+        for (const [index, payment] of returnRefundPayments.entries()) {
+            const row = makeElement('div', 'fox-pos-refund-payment');
+            const methodLabel = makeElement('label', '', labels.paymentMethod);
+            const methodSelect = makeElement('select', 'fox-pos-return-payment-method');
+            methodSelect.dataset.localReturnPaymentMethod = '';
+            for (const method of methods) {
+                const option = makeElement('option', '', method.name || method.code || `#${method.id}`);
+                option.value = String(method.id);
+                option.disabled = returnRefundPayments.some((other) => other !== payment && other.payment_method_id === Number(method.id));
+                methodSelect.append(option);
+            }
+            methodSelect.value = String(payment.payment_method_id);
+            methodSelect.addEventListener('change', () => {
+                payment.payment_method_id = Number(methodSelect.value);
+                payment.external_reference = '';
+                renderReturnPayments();
+            });
+            methodLabel.append(wrapFilamentInput(methodSelect));
+            const amountLabel = makeElement('label', '', labels.amount);
+            const amount = makeElement('input', 'fi-input');
+            amount.type = 'text';
+            amount.inputMode = 'decimal';
+            amount.dataset.localReturnPaymentAmount = '';
+            amount.value = decimalPattern.test(payment.amount) ? normalizeNumericInput(payment.amount) : payment.amount;
+            amount.addEventListener('input', () => {
+                payment.amount = amount.value.trim();
+                updateReturnPaymentBalance();
+            });
+            amountLabel.append(wrapFilamentInput(amount, labels.currency));
+            row.append(methodLabel, amountLabel);
+            const method = methods.find((candidate) => Number(candidate.id) === payment.payment_method_id);
+            if (method?.requires_reference) {
+                const referenceLabel = makeElement('label', 'fox-pos-return-refund-reference', labels.reference);
+                const reference = makeElement('input', 'fi-input');
+                reference.type = 'text';
+                reference.maxLength = 191;
+                reference.required = true;
+                reference.autocomplete = 'off';
+                reference.dataset.localReturnReference = '';
+                reference.value = payment.external_reference;
+                reference.addEventListener('input', () => { payment.external_reference = reference.value; });
+                referenceLabel.append(wrapFilamentInput(reference));
+                row.append(referenceLabel);
+            }
+            if (returnRefundPayments.length > 1) {
+                const remove = makeElement('button', 'fox-pos-button', labels.removeRefundMethod);
+                remove.classList.add('fox-pos-return-remove-refund');
+                remove.setAttribute('aria-label', labels.removeRefundMethod);
+                remove.title = labels.removeRefundMethod;
+                remove.replaceChildren(checkoutIcon('trash'));
+                remove.type = 'button';
+                remove.dataset.localRemoveReturnPayment = '';
+                remove.addEventListener('click', () => {
+                    returnRefundPayments.splice(index, 1);
+                    if (returnRefundPayments.length === 1) returnRefundPayments[0].amount = decimalText(returnRefundTotal);
+                    renderReturnPayments();
+                });
+                row.append(remove);
+            }
+            elements.returnPayments.append(row);
+        }
+        elements.addReturnPayment.disabled = returnRefundPayments.length >= Math.min(20, methods.length);
+        updateReturnPaymentBalance();
+    };
+    elements.addReturnPayment.addEventListener('click', () => {
+        const method = returnPaymentMethods().find((method) => !returnRefundPayments.some((payment) => payment.payment_method_id === Number(method.id)));
+        if (!method || returnRefundPayments.length >= 20) return;
+        const remaining = returnRefundTotal - allocatedReturnRefund();
+        returnRefundPayments.push({ payment_method_id: Number(method.id), amount: decimalText(remaining > 0n ? remaining : 0n), external_reference: '' });
+        renderReturnPayments();
+    });
+
     const renderReturnForm = (scopedSales, returns) => {
-        const methods = (catalog?.payment_methods || []).filter((method) => method && (method.is_active === undefined || method.is_active));
-        const currentMethod = Number(elements.returnPaymentMethod.value || 0);
-        elements.returnPaymentMethod.replaceChildren(...methods.map((method) => {
-            const option = makeElement('option');
-            option.value = String(method.id);
-            option.textContent = method.name || method.code || `#${method.id}`;
-            return option;
-        }));
-        if (methods.some((method) => Number(method.id) === currentMethod)) {
-            elements.returnPaymentMethod.value = String(currentMethod);
-        } else if (methods[0]) {
-            elements.returnPaymentMethod.value = String(methods[0].id);
-        }
-        const selectedMethod = methods.find((method) => Number(method.id) === Number(elements.returnPaymentMethod.value));
-        elements.referenceLabel.hidden = !selectedMethod?.requires_reference;
-        elements.returnReference.hidden = !selectedMethod?.requires_reference;
-        elements.returnReference.required = Boolean(selectedMethod?.requires_reference);
-        if (!elements.returnPaymentMethod.dataset.bound) {
-            elements.returnPaymentMethod.addEventListener('change', () => renderReturnForm(scopedSales, returns));
-            elements.returnPaymentMethod.dataset.bound = '1';
-        }
+        renderReturnPayments();
         const authorized = hasReturnAuthorization() && !catalog?.return_sources_refresh_failed;
         const reservations = new Map();
         for (const entry of returns) {
@@ -3136,6 +3254,12 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         if (!eligibleSaleIds.has(selectedReturnSaleId)) {
             selectedReturnSaleId = eligibleSales[0]?.client_transaction_id ?? '';
         }
+        if (returnRefundSourceId !== selectedReturnSaleId) {
+            returnRefundSourceId = selectedReturnSaleId;
+            returnRefundPayments = [];
+            returnRefundTotal = 0n;
+            renderReturnPayments();
+        }
         elements.returns.hidden = false;
         const availability = !hasReturnAuthorization() ? labels.returnPermissionExpired
             : catalog?.return_sources_refresh_failed ? labels.returnSourcesRefreshFailed
@@ -3157,9 +3281,16 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                         String(candidate.sales_delivery_item_id) === String(input.dataset.deliveryItemId));
                 const refund = input.validity.valid
                     ? decimalUnits(line?.refundable_per_unit ?? '0') * wholeQuantityUnits(input.value || '0') / 10000n : 0n;
-                input.closest('.fox-pos-return-item').querySelector('.fox-pos-return-refund').textContent = `${labels.estimatedRefund}: ${formatMoney(decimalText(refund))}`;
+                input.closest('.fox-pos-return-item').querySelector('.fox-pos-return-refund').textContent = formatMoney(decimalText(refund));
                 return total + refund;
             }, 0n);
+            if (returnRefundTotal !== estimatedRefund) {
+                returnRefundTotal = estimatedRefund;
+                if (returnRefundPayments.length === 1) {
+                    returnRefundPayments[0].amount = decimalText(estimatedRefund);
+                }
+                renderReturnPayments();
+            }
             elements.returnSummary.replaceChildren(
                 makeElement('span', '', `${labels.quantity}: ${formatScaledDecimal(selectedQuantity)}`),
                 makeElement('span', '', labels.estimatedRefund),
@@ -3216,11 +3347,34 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
         elements.returnSourcePrevious.disabled = returnSourcePage <= 1;
         elements.returnSourceNext.disabled = returnSourcePage >= pageCount;
         elements.returnItems.replaceChildren();
+        const appendEmptyReturnRow = (message) => {
+            const row = makeElement('tr');
+            const cell = makeElement('td', 'fox-pos-drawer-empty', message);
+            cell.colSpan = 8;
+            row.append(cell);
+            elements.returnItems.append(row);
+        };
         const source = eligibleSales.find((sale) => sale.client_transaction_id === selectedReturnSaleId);
         elements.returnSummary.textContent = '';
+        elements.returnInvoiceInfo.replaceChildren();
+        if (source) {
+            const knownCustomer = Object.hasOwn(source.result ?? {}, 'customer_name') || Object.hasOwn(source.sale ?? {}, 'customer_name');
+            const customer = source.result?.customer_name || source.sale?.customer_name || (knownCustomer ? labels.returnWalkIn : '—');
+            for (const [label, value, icon] of [
+                [labels.returnCustomer, customer, 'user'],
+                [labels.returnInvoiceDate, source.created_at ? new Date(source.created_at).toLocaleString(root.lang || document.documentElement.lang || undefined) : '—', 'calendar'],
+                [labels.returnInvoiceNumber, source.result?.invoice_number || labels.pendingDocument, 'receipt'],
+            ]) {
+                const card = makeElement('div');
+                const text = makeElement('span', '', label);
+                text.append(makeElement('strong', '', value));
+                card.append(checkoutIcon(icon), text);
+                elements.returnInvoiceInfo.append(card);
+            }
+        }
         if (!source) {
             if (searchTerm && matchingSales.length === 0) {
-                elements.returnItems.append(makeElement('p', 'fox-pos-drawer-empty', labels.noReturnInvoices));
+                appendEmptyReturnRow(labels.noReturnInvoices);
             }
             return;
         }
@@ -3230,13 +3384,13 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             return remaining >= 10000n;
         });
         if (!lines.length) {
-            elements.returnItems.append(makeElement('p', '', labels.returnNoLines));
+            appendEmptyReturnRow(labels.returnNoLines);
             return;
         }
         for (const line of lines) {
             const available = decimalUnits(line.remaining ?? line.quantity)
                 - localReturnReservations(source.client_transaction_id, line.sales_delivery_item_id);
-            const row = makeElement('div', 'fox-pos-cart-item fox-pos-return-item');
+            const row = makeElement('tr', 'fox-pos-cart-item fox-pos-return-item');
             const detail = makeElement('div', 'fox-pos-cart-item-body');
             const variant = findVariant(line.variant_id);
             const image = makeElement('img', 'fox-pos-return-image');
@@ -3250,24 +3404,31 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 line.color || variant?.color,
                 line.size || variant?.size,
             ].filter(Boolean);
-            if (attributes.length) detail.append(makeElement('small', '', attributes.join(' · ')));
+            const variantDetails = makeElement('div', 'fox-pos-return-variant');
+            for (const attribute of attributes) variantDetails.append(makeElement('span', 'fox-pos-return-size', attribute));
+            if (line.color && /^#[0-9a-f]{3,8}$/i.test(line.color_hex || '')) {
+                const swatch = makeElement('i');
+                swatch.style.backgroundColor = line.color_hex;
+                variantDetails.prepend(swatch);
+            }
             if (line.sku || variant?.sku) detail.append(makeElement('small', '', `${labels.sku}: ${line.sku || variant.sku}`));
             if (line.barcode || variant?.barcode) detail.append(makeElement('small', '', `${labels.barcode}: ${line.barcode || variant.barcode}`));
             const soldQuantity = line.sold_quantity ?? line.quantity;
             const remainingQuantity = line.remaining_quantity ?? line.remaining ?? line.quantity;
             const returned = decimalUnits(line.returned_quantity ?? decimalText(decimalUnits(soldQuantity) - decimalUnits(remainingQuantity)));
-            detail.append(makeElement('small', 'fox-pos-return-quantities',
-                `${labels.soldQuantity}: ${formatQuantity(soldQuantity)} · ${labels.returnedQuantity}: ${formatScaledDecimal(returned)} · ${labels.remainingQuantity}: ${formatScaledDecimal(available)}`));
+            const availabilityText = makeElement('div', 'fox-pos-return-quantities', `${formatQuantity(soldQuantity)} / ${formatScaledDecimal(available)}`);
+            availabilityText.append(makeElement('small', '', `${labels.returnedQuantity}: ${formatScaledDecimal(returned)}`));
             const originalPrice = line.unit_price ?? source.quote?.items?.find((item) => Number(item.variant_id) === Number(line.variant_id))?.unit_price;
-            detail.append(makeElement('small', '', `${labels.unitPrice}: ${originalPrice == null ? '—' : formatMoney(originalPrice)}`));
+            const priceText = makeElement('span', '', originalPrice == null ? '—' : formatMoney(originalPrice));
             const refundableUnits = decimalUnits(line.refundable_per_unit ?? '0') * (available / 10000n);
-            detail.append(makeElement('small', 'fox-pos-return-refund', `${labels.estimatedRefund}: ${formatMoney(decimalText(refundableUnits))}`));
+            const refundText = makeElement('strong', 'fox-pos-return-refund', formatMoney(decimalText(refundableUnits)));
             const quantityLabel = makeElement('label');
             quantityLabel.append(makeElement('span', '', labels.returnQuantity));
             const quantity = makeElement('input');
             quantity.type = 'number';
             quantity.classList.add('fi-input');
             quantity.inputMode = 'numeric';
+            quantity.setAttribute('aria-label', labels.returnQuantity);
             quantity.min = '1';
             quantity.max = normalizeNumericInput(decimalText(available));
             quantity.step = '1';
@@ -3325,6 +3486,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             const selectLabel = makeElement('label', 'fox-pos-return-select');
             const selected = makeElement('input');
             selected.type = 'checkbox';
+            selected.setAttribute('aria-label', `${labels.selectReturnItem}: ${line.product_name || line.label || ''}`);
             selected.classList.add('fi-checkbox-input');
             selected.disabled = !authorized || savingReturn;
             selected.addEventListener('change', () => {
@@ -3338,11 +3500,11 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             selected.checked = Boolean(savedSelection?.selected);
             for (const button of quantityControls.querySelectorAll('button')) button.disabled = !selected.checked;
             selectLabel.append(selected, makeElement('span', '', labels.selectReturnItem));
-            detail.append(selectLabel);
             quantityLabel.append(quantityControls);
             const dispositionLabel = makeElement('label');
             dispositionLabel.append(makeElement('span', '', labels.returnDisposition));
             const disposition = makeElement('select');
+            disposition.setAttribute('aria-label', labels.returnDisposition);
             disposition.dataset.returnDisposition = '';
             disposition.disabled = !authorized || savingReturn;
             for (const [value, label] of [
@@ -3355,9 +3517,23 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                 disposition.append(option);
             }
             dispositionLabel.append(wrapFilamentInput(disposition));
-            const fields = makeElement('div', 'fox-pos-return-fields');
-            fields.append(quantityLabel, dispositionLabel);
-            row.append(image, detail, fields);
+            const product = makeElement('div');
+            product.append(image, detail);
+            for (const [label, content, className] of [
+                [labels.selectReturnItem, selectLabel, 'fox-pos-return-selection'],
+                [labels.productFallback, product, 'fox-pos-return-table-product'],
+                [labels.size, variantDetails, ''],
+                [labels.remainingQuantity, availabilityText, 'fox-pos-return-availability'],
+                [labels.returnQuantity, quantityLabel, ''],
+                [labels.returnDisposition, dispositionLabel, ''],
+                [labels.unitPrice, priceText, ''],
+                [labels.amount, refundText, ''],
+            ]) {
+                const cell = makeElement('td', className);
+                cell.dataset.label = label;
+                cell.append(content);
+                row.append(cell);
+            }
             elements.returnItems.append(row);
             updateReturnSaveState();
             updateReturnSummary();
@@ -4179,19 +4355,32 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             return;
         }
         elements.returnReason.setCustomValidity('');
-        const refundMethod = (catalog?.payment_methods || []).find((method) => Number(method.id) === Number(elements.returnPaymentMethod.value));
-        if (!refundMethod) {
-            notifyReturnOutcome(labels.paymentMethodRequired || 'Select a payment method.', true);
+        if (!elements.returnItems.querySelector('[data-return-quantity]:not(:disabled)')) {
+            notifyReturnOutcome(labels.returnSelectItemBeforeSave, true);
             return;
         }
-        const externalReference = String(elements.returnReference.value || '').trim();
-        if (refundMethod.requires_reference && !externalReference) {
-            elements.returnReference.setCustomValidity(labels.referenceRequired);
-            elements.returnReference.reportValidity();
-            notifyReturnOutcome(labels.referenceRequired, true);
+        const refundPayments = [];
+        for (const payment of returnRefundTotal > 0n ? returnRefundPayments : []) {
+            const method = returnPaymentMethods().find((method) => Number(method.id) === payment.payment_method_id);
+            if (!method || refundPayments.some((entry) => entry.payment_method_id === payment.payment_method_id)) {
+                notifyReturnOutcome(labels.refundMethodRequired, true);
+                return;
+            }
+            if (!decimalPattern.test(payment.amount) || decimalUnits(payment.amount) <= 0n) {
+                notifyReturnOutcome(labels.refundTotalMismatch, true);
+                return;
+            }
+            const externalReference = payment.external_reference.trim();
+            if ((method.requires_reference && !externalReference) || externalReference.length > 191) {
+                notifyReturnOutcome(labels.referenceRequired, true);
+                return;
+            }
+            refundPayments.push({ payment_method_id: payment.payment_method_id, amount: decimalText(decimalUnits(payment.amount)), external_reference: externalReference || null });
+        }
+        if (returnRefundTotal > 0n && (!refundPayments.length || allocatedReturnRefund() !== returnRefundTotal)) {
+            notifyReturnOutcome(labels.refundTotalMismatch, true);
             return;
         }
-        elements.returnReference.setCustomValidity('');
         savingReturn = true;
         elements.completeReturn.disabled = true;
         try {
@@ -4229,8 +4418,7 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
                     return_date: occurredAt.slice(0, 10),
                     reason: returnReason,
                     notes: elements.returnNotes.value.trim() || null,
-                    refund_payment_method_id: Number(refundMethod.id),
-                    external_reference: externalReference || null,
+                    ...(refundPayments.length ? { refund_payments: refundPayments } : {}),
                     items,
                 },
                 status: 'queued',
@@ -4241,6 +4429,8 @@ export async function attachOfflineTerminal(root, wire, scope, options = {}) {
             await queueOfflineReturn(offlineReturn);
             setReturnStatus(labels.returnQueued);
             returnSelections.clear();
+            returnRefundPayments = [];
+            returnRefundTotal = 0n;
             elements.returnReason.value = '';
             elements.returnNotes.value = '';
             returnSourceQuery = '';

@@ -5,7 +5,6 @@ namespace App\Modules\POS\Services;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\RequestAuthorizationFacts;
 use App\Modules\Payments\Models\Payment;
-use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\Payments\Services\CustomerRefunds;
 use App\Modules\POS\Data\PosReturnContext;
@@ -52,11 +51,16 @@ class PosOfflineReturnSyncService
             'scope.device_id' => ['required', 'integer', 'min:1'],
             'scope.session_id' => ['required', 'integer', 'min:1'],
             'scope.cashier_id' => ['required', 'integer', 'min:1'],
-            'return' => ['required', 'array:return_date,reason,notes,items,refund_payment_method_id,external_reference'],
+            'return' => ['required', 'array:return_date,reason,notes,items,refund_payment_method_id,external_reference,refund_payments'],
             'return.return_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
             'return.reason' => ['required', 'string', 'max:255'],
             'return.notes' => ['nullable', 'string', 'max:16000'],
             'return.refund_payment_method_id' => ['nullable', 'integer', 'min:1'],
+            'return.refund_payments' => ['sometimes', 'array', 'list', 'min:1', 'max:20'],
+            'return.refund_payments.*' => ['required', 'array:payment_method_id,amount,external_reference'],
+            'return.refund_payments.*.payment_method_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'return.refund_payments.*.amount' => ['required'],
+            'return.refund_payments.*.external_reference' => ['nullable', 'string', 'max:191'],
             'return.external_reference' => ['nullable', 'string', 'max:191'],
             'return.items' => ['required', 'array', 'list', 'min:1', 'max:200'],
             'return.items.*' => ['required', 'array:sales_delivery_item_id,sales_invoice_item_id,quantity,disposition,notes'],
@@ -205,13 +209,9 @@ class PosOfflineReturnSyncService
             ->where('status', 'posted')->where('direction', 'in')
             ->whereHas('allocations', fn ($query) => $query->where('sales_invoice_id', $invoice->id))
             ->orderBy('id')->lockForUpdate()->get();
-        if ($payments->isEmpty() && BigDecimal::of($credit->total_amount)->isPositive()) {
+        if ($payments->isEmpty() && BigDecimal::of($invoice->total_amount)->isPositive()) {
             throw ValidationException::withMessages(['payment_id' => __('pos.invoice_search.refund_method_required')]);
         }
-        $refundMethod = $payments->isEmpty()
-            ? null
-            : PaymentMethod::query()->whereKey($payload['return']['refund_payment_method_id'] ?? $payments->first()->payment_method_id)
-                ->where('is_active', true)->firstOrFail();
         $context = PosReturnContext::forReturn($actor, (int) $session->id, $clientTransactionId, $returnData);
         $return = app(SalesReturnService::class)->create($actor, $returnData, $clientTransactionId, $context);
         $return = app(SalesReturnApprovalService::class)->approve($actor, $return, app(SalesReturnService::class)->revision($return), $context);
@@ -234,7 +234,7 @@ class PosOfflineReturnSyncService
         $credit = $creditService->post($actor, $credit, $creditService->revision($credit), $context);
         $refunds = BigDecimal::of($credit->total_amount)->isPositive()
         ? app(CustomerRefunds::class)->refundPosReturnAcrossReceipts($actor, $credit, $payments, [
-            'refund_payment_method_id' => $refundMethod?->id,
+            ...array_intersect_key($payload['return'], array_flip(['refund_payments', 'refund_payment_method_id'])),
             'amount' => (string) BigDecimal::of($credit->total_amount),
             'refund_date' => today()->toDateString(),
             'external_reference' => $payload['return']['external_reference'] ?? null,

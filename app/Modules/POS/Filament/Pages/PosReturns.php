@@ -2,11 +2,13 @@
 
 namespace App\Modules\POS\Filament\Pages;
 
+use App\Models\NumericFormatter;
 use App\Modules\AccessManagement\Filament\Pages\Dashboard;
 use App\Modules\AccessManagement\Models\Location;
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\POS\Models\PosSession;
+use App\Modules\POS\Rules\WholeQuantity;
 use App\Modules\POS\Services\PosAccess;
 use App\Modules\POS\Services\PosInvoiceSearch;
 use App\Modules\POS\Services\PosPermissions;
@@ -14,13 +16,21 @@ use App\Modules\POS\Services\PosSalesReturnService;
 use App\Services\AppearanceSettings;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
+use Filament\Actions\Action;
+use Filament\Forms\Components\Checkbox;
+use Filament\Forms\Components\Field;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
@@ -74,6 +84,9 @@ class PosReturns extends Page
     public ?int $posRefundPaymentId = null;
 
     public string $posRefundExternalReference = '';
+
+    /** @var array<int, array{payment_method_id: int|null, amount: string, external_reference: string}> */
+    public array $posRefundPayments = [];
 
     #[Locked]
     public string $posReturnIdempotencyKey = '';
@@ -145,8 +158,25 @@ class PosReturns extends Page
 
     public function updated(string $property): void
     {
+        unset($this->remainingRefundAmount, $this->allocatedRefundAmount);
         if ($property === 'posRefundPaymentId') {
             $this->posRefundExternalReference = '';
+            if (count($this->posRefundPayments) === 1) {
+                $index = array_key_first($this->posRefundPayments);
+                $this->posRefundPayments[$index]['payment_method_id'] = $this->posRefundPaymentId;
+                $this->posRefundPayments[$index]['external_reference'] = '';
+            }
+        }
+        if ($property === 'posRefundExternalReference' && count($this->posRefundPayments) === 1) {
+            $this->posRefundPayments[array_key_first($this->posRefundPayments)]['external_reference'] = $this->posRefundExternalReference;
+        }
+        if (str_starts_with($property, 'posReturnLines.') && count($this->posRefundPayments) === 1) {
+            unset($this->returnRefundAmount);
+            $this->posRefundPayments[array_key_first($this->posRefundPayments)]['amount'] = NumericFormatter::formatInput($this->returnRefundAmount);
+        }
+        if (str_starts_with($property, 'posRefundPayments.') && str_ends_with($property, '.payment_method_id')) {
+            $index = explode('.', $property)[1];
+            $this->posRefundPayments[$index]['external_reference'] = '';
         }
 
         if (in_array($property, [
@@ -159,6 +189,71 @@ class PosReturns extends Page
             $this->invoiceSearchPage = 1;
             unset($this->invoiceSearchResults);
         }
+    }
+
+    public function returnForm(Schema $schema): Schema
+    {
+        return $schema->components(fn (): array => $this->returnFormFields());
+    }
+
+    /** @return list<Field> */
+    private function returnFormFields(): array
+    {
+        $fields = [Textarea::make('posReturnReason')->key('reason')
+            ->label(__('pos.invoice_search.reason'))->placeholder(__('pos.offline.returnReasonPlaceholder'))
+            ->required()->maxLength(255)->rows(2)];
+        $invoice = $this->returnInvoice;
+        foreach ($invoice['items'] ?? [] as $line) {
+            $deliveryId = (int) $line['sales_delivery_item_id'];
+            $path = 'posReturnLines.'.$deliveryId;
+            $selected = (bool) ($this->posReturnLines[$deliveryId]['selected'] ?? false);
+            $fields[] = Checkbox::make($path.'.selected')->key('selected-'.$deliveryId)
+                ->label(__('pos.invoice_search.select_item').' '.$line['product_name'])->hiddenLabel()
+                ->extraInputAttributes(['aria-label' => __('pos.invoice_search.select_item').': '.$line['product_name']])
+                ->disabled((float) $line['remaining_quantity'] <= 0)->live();
+            $fields[] = TextInput::make($path.'.quantity')->key('quantity-'.$deliveryId)
+                ->label(__('pos.invoice_search.quantity'))->hiddenLabel()->numeric()->minValue(1)
+                ->maxValue(NumericFormatter::formatInput($line['remaining_quantity']))->step(1)->rules([new WholeQuantity])
+                ->extraInputAttributes(['aria-label' => __('pos.invoice_search.quantity').': '.$line['product_name']])
+                ->disabled(! $selected)->required($selected)->live(debounce: 250);
+            $fields[] = Select::make($path.'.disposition')->key('condition-'.$deliveryId)
+                ->label(__('pos.invoice_search.condition'))->hiddenLabel()->options([
+                    'restock' => __('returns.restock'), 'damaged' => __('returns.damaged'), 'scrap' => __('returns.scrap'),
+                ])->selectablePlaceholder(false)->disabled(! $selected);
+        }
+        $methods = collect($invoice['refund_payment_methods'] ?? []);
+        $requiresRefund = BigDecimal::of($this->returnRefundAmount)->isPositive();
+        foreach ($this->posRefundPayments as $index => $payment) {
+            $path = 'posRefundPayments.'.$index;
+            $requiresReference = (bool) ($methods->firstWhere('id', $payment['payment_method_id'])['requires_reference'] ?? false);
+            $fields[] = Select::make($path.'.payment_method_id')->key('method-'.$index)
+                ->label(__('pos.invoice_search.refund_method'))->placeholder(__('pos.invoice_search.select_refund_method'))
+                ->options($methods->pluck('method', 'id')->all())->required($requiresRefund)->disabled(! $requiresRefund)->live();
+            $fields[] = TextInput::make($path.'.amount')->key('amount-'.$index)
+                ->label(__('pos.invoice_search.refund_amount'))->numeric()->minValue('0.0001')->step('0.0001')
+                ->suffix(__('pos.currency'))->required($requiresRefund)->disabled(! $requiresRefund)->live(debounce: 300);
+            $fields[] = TextInput::make($path.'.external_reference')->key('reference-'.$index)
+                ->label(__('payments.fields.external_reference'))->maxLength(191)->required($requiresReference && $requiresRefund)
+                ->extraInputAttributes(['autocomplete' => 'off', 'dir' => 'ltr'])->visible($requiresReference && $requiresRefund);
+        }
+
+        return $fields;
+    }
+
+    public function addReturnRefundAction(): Action
+    {
+        return Action::make('addReturnRefund')->label(__('pos.invoice_search.add_refund_method'))
+            ->icon('heroicon-o-plus')->outlined()->color('primary')
+            ->disabled(fn (): bool => count($this->posRefundPayments) >= min(20, count($this->returnInvoice['refund_payment_methods'] ?? [])))
+            ->action(fn () => $this->addRefundPayment());
+    }
+
+    public function removeReturnRefundAction(): Action
+    {
+        return Action::make('removeReturnRefund')->label(__('pos.invoice_search.remove_refund_method'))
+            ->icon('heroicon-o-trash')->iconButton()->color('danger')
+            ->disabled(fn (): bool => count($this->posRefundPayments) <= 1)
+            ->action(fn (array $arguments) => $this->removeRefundPayment((int) $arguments['index']));
     }
 
     public function clearFilters(): void
@@ -198,11 +293,12 @@ class PosReturns extends Page
         $this->posReturnLines = [];
         $this->posReturnReason = '';
         $this->posRefundPaymentId = null;
+        $this->posRefundPayments = [];
         $this->posRefundExternalReference = '';
         $this->posReturnIdempotencyKey = '';
         $this->posReturnReceipt = null;
         $this->showReturnModal = false;
-        unset($this->selectedInvoice);
+        unset($this->selectedInvoice, $this->returnInvoice, $this->returnRefundAmount, $this->remainingRefundAmount, $this->allocatedRefundAmount, $this->cachedSchemas['returnForm']);
     }
 
     public function openReturnModal(): void
@@ -222,13 +318,21 @@ class PosReturns extends Page
                 'notes' => null,
             ],
         ])->all();
-        $this->posRefundPaymentId = $this->refundPaymentMethods($invoice)[0]['id'] ?? null;
+        $refundMethods = $this->refundPaymentMethods($invoice);
+        $originalMethodId = $invoice['payments'][0]['method_id'] ?? null;
+        $this->posRefundPaymentId = collect($refundMethods)->firstWhere('id', $originalMethodId)['id'] ?? $refundMethods[0]['id'] ?? null;
+        $this->posRefundPayments = [[
+            'payment_method_id' => $this->posRefundPaymentId,
+            'amount' => '0',
+            'external_reference' => '',
+        ]];
         $this->posReturnReason = '';
         $this->posReturnIdempotencyKey = (string) Str::uuid7();
         $this->posRefundExternalReference = '';
         $this->posReturnReceipt = null;
         $this->showReturnModal = true;
-        unset($this->returnInvoice, $this->returnRefundAmount);
+        $this->resetValidation();
+        unset($this->returnInvoice, $this->returnRefundAmount, $this->remainingRefundAmount, $this->allocatedRefundAmount, $this->cachedSchemas['returnForm']);
     }
 
     public function closeReturnModal(): void
@@ -238,13 +342,46 @@ class PosReturns extends Page
         $this->posReturnLines = [];
         $this->posReturnReason = '';
         $this->posRefundPaymentId = null;
+        $this->posRefundPayments = [];
         $this->posRefundExternalReference = '';
         $this->posReturnIdempotencyKey = '';
-        unset($this->returnInvoice, $this->returnRefundAmount);
+        unset($this->returnInvoice, $this->returnRefundAmount, $this->remainingRefundAmount, $this->allocatedRefundAmount, $this->cachedSchemas['returnForm']);
+    }
+
+    public function addRefundPayment(): void
+    {
+        if (! $this->showReturnModal || count($this->posRefundPayments) >= 20) {
+            return;
+        }
+        $method = collect($this->returnInvoice['refund_payment_methods'] ?? [])
+            ->first(fn (array $method): bool => ! in_array($method['id'], array_column($this->posRefundPayments, 'payment_method_id')));
+        if ($method === null) {
+            return;
+        }
+        $this->posRefundPayments[] = [
+            'payment_method_id' => $method['id'],
+            'amount' => NumericFormatter::formatInput((string) BigDecimal::max('0', $this->remainingRefundAmount)),
+            'external_reference' => '',
+        ];
+        unset($this->remainingRefundAmount, $this->allocatedRefundAmount, $this->cachedSchemas['returnForm']);
+    }
+
+    public function removeRefundPayment(int $index): void
+    {
+        if (count($this->posRefundPayments) <= 1) {
+            return;
+        }
+        unset($this->posRefundPayments[$index]);
+        unset($this->remainingRefundAmount, $this->allocatedRefundAmount, $this->cachedSchemas['returnForm']);
+        if (count($this->posRefundPayments) === 1) {
+            $this->posRefundPayments[array_key_first($this->posRefundPayments)]['amount'] = NumericFormatter::formatInput($this->returnRefundAmount);
+        }
+        $this->resetValidation();
     }
 
     public function submitPosReturn(): void
     {
+        $this->resetValidation();
         try {
             $this->completePosReturn();
         } catch (AuthorizationException) {
@@ -289,19 +426,27 @@ class PosReturns extends Page
             ];
         }
 
-        $selectedRefundPayment = collect($this->refundPaymentMethods($invoice))->firstWhere('id', $this->posRefundPaymentId);
-        $requiresRefundReference = (bool) ($selectedRefundPayment['requires_reference'] ?? false);
+        $requiresRefund = BigDecimal::of($this->returnRefundAmount)->isPositive();
         Validator::make([
             'reason' => $this->posReturnReason,
             'items' => $items,
-            'refund_payment_method_id' => $this->posRefundPaymentId,
-            'external_reference' => $this->posRefundExternalReference,
+            'posRefundPayments' => $requiresRefund ? $this->posRefundPayments : [],
         ], [
             'reason' => ['required', 'string', 'max:255'],
             'items' => ['required', 'array', 'min:1', 'max:200'],
-            'payment_id' => ['nullable', 'integer', 'min:1'],
-            'external_reference' => [$requiresRefundReference ? 'required' : 'nullable', 'string', 'max:191'],
+            'posRefundPayments' => [$requiresRefund ? 'required' : 'nullable', 'array', 'max:20'],
+            'posRefundPayments.*.payment_method_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'posRefundPayments.*.amount' => ['required', 'regex:/^\d+(?:\.\d{1,4})?$/D', 'numeric', 'gt:0'],
+            'posRefundPayments.*.external_reference' => ['nullable', 'string', 'max:191'],
         ])->validate();
+        if ($requiresRefund && ! BigDecimal::of($this->remainingRefundAmount)->isZero()) {
+            throw ValidationException::withMessages([
+                'posRefundPayments' => __('pos.invoice_search.refund_total_mismatch'),
+            ]);
+        }
+        $refundPayments = $requiresRefund ? array_values($this->posRefundPayments) : [];
+        $this->posRefundPaymentId = isset($refundPayments[0]) ? (int) $refundPayments[0]['payment_method_id'] : null;
+        $this->posRefundExternalReference = $refundPayments[0]['external_reference'] ?? '';
 
         $result = app(PosSalesReturnService::class)->complete(
             $this->actor(),
@@ -311,6 +456,7 @@ class PosReturns extends Page
                 'sales_invoice_id' => $this->returnInvoiceId,
                 'refund_payment_method_id' => $this->posRefundPaymentId,
                 'external_reference' => $this->posRefundExternalReference,
+                ...(count($refundPayments) > 1 ? ['refund_payments' => $refundPayments] : []),
                 'reason' => $this->posReturnReason,
                 'items' => $items,
             ],
@@ -334,6 +480,7 @@ class PosReturns extends Page
         $this->posReturnLines = [];
         $this->posReturnReason = '';
         $this->posRefundPaymentId = null;
+        $this->posRefundPayments = [];
         $this->posRefundExternalReference = '';
         $this->posReturnIdempotencyKey = '';
         unset($this->invoiceSearchResults, $this->selectedInvoice, $this->returnInvoice, $this->returnRefundAmount);
@@ -441,22 +588,46 @@ class PosReturns extends Page
 
         $amount = BigDecimal::zero();
         foreach ($invoice['items'] as $line) {
-            $deliveryItemId = (int) $line['sales_delivery_item_id'];
-            $selection = $this->posReturnLines[$deliveryItemId] ?? [];
-            if (! is_array($selection)) {
-                continue;
-            }
-            $quantity = $selection['quantity'] ?? '0';
-            if (! ($selection['selected'] ?? false) || ! is_numeric($quantity) || (float) $quantity <= 0) {
-                continue;
-            }
-
-            $amount = $amount->plus(
-                BigDecimal::of($line['refundable_per_unit'])->multipliedBy((string) $quantity),
-            );
+            $amount = $amount->plus($this->returnLineRefundAmount($line));
         }
 
         return (string) $amount->toScale(4, RoundingMode::HalfUp);
+    }
+
+    /** @param array<string, mixed> $line */
+    public function returnLineRefundAmount(array $line): string
+    {
+        $deliveryItemId = (int) $line['sales_delivery_item_id'];
+        $selection = $this->posReturnLines[$deliveryItemId] ?? [];
+        if (! is_array($selection)) {
+            return '0';
+        }
+        $quantity = $selection['quantity'] ?? '0';
+        if (! ($selection['selected'] ?? false) || ! is_numeric($quantity) || (float) $quantity <= 0) {
+            return '0';
+        }
+
+        return (string) BigDecimal::of($line['refundable_per_unit'])->multipliedBy((string) $quantity);
+    }
+
+    #[Computed]
+    public function allocatedRefundAmount(): string
+    {
+        $allocated = BigDecimal::zero();
+        foreach ($this->posRefundPayments as $payment) {
+            $amount = $payment['amount'] ?? '';
+            if (is_string($amount) && preg_match('/^\d+(?:\.\d{1,4})?$/D', $amount)) {
+                $allocated = $allocated->plus($amount);
+            }
+        }
+
+        return (string) $allocated->toScale(4);
+    }
+
+    #[Computed]
+    public function remainingRefundAmount(): string
+    {
+        return (string) BigDecimal::of($this->returnRefundAmount)->minus($this->allocatedRefundAmount)->toScale(4);
     }
 
     #[Computed]
@@ -486,7 +657,10 @@ class PosReturns extends Page
     /** @return list<array<string, mixed>> */
     private function refundPaymentMethods(array $invoice): array
     {
-        return PaymentMethod::query()->where('is_active', true)->orderBy('sort_order')->orderBy('name')->get()
+        return PaymentMethod::query()->where('is_active', true)->where('available_in_pos', true)
+            ->whereHas('posDevices', fn ($query) => $query->where('pos_devices.id', $this->currentSession?->pos_device_id ?? 0)
+                ->where('pos_device_payment_methods.is_active', true))
+            ->orderBy('sort_order')->orderBy('name')->get()
             ->map(fn (PaymentMethod $method): array => [
                 'id' => (int) $method->id,
                 'method' => $method->name,

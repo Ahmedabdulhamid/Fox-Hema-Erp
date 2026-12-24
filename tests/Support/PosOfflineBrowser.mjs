@@ -257,7 +257,7 @@ async function removeBrowserProfile(profile) {
     }
 }
 
-function terminalPage(scope, sync, context = `test-${Object.values(scope).join(':')}`, returnSync = false, returnSources = []) {
+function terminalPage(scope, sync, context = `test-${Object.values(scope).join(':')}`, returnSync = false, returnSources = [], paymentMethods = [{ id: 11, name: 'Cash', type: 'cash' }]) {
     const scopeJson = JSON.stringify(scope);
     const returnSourcesJson = JSON.stringify(returnSources);
     const syncUrl = sync ? 'data-pos-sync-url="/sync"' : '';
@@ -300,7 +300,7 @@ function terminalPage(scope, sync, context = `test-${Object.values(scope).join('
                             }],
                             page, last_page: 1,
                         },
-                        payment_methods: [{ id: 11, name: 'Cash', type: 'cash' }],
+                        payment_methods: ${JSON.stringify(paymentMethods)},
                         return_authorization: ${returnSources.length > 0 || returnSync
         ? "{ can_create_returns: true, expires_at: new Date(Date.now() + 3600000).toISOString(), token: 'test-return-token' }"
         : 'null'},
@@ -326,6 +326,62 @@ function terminalPage(scope, sync, context = `test-${Object.values(scope).join('
             globalThis.testReady = true;
         </script>`;
 }
+
+test('native return modal fits Arabic and English desktop tablet and mobile layouts', { timeout: 90000 }, async () => {
+    const { assets } = await posUiAssets();
+    const manifest = JSON.parse(await readFile(new URL('../../public/build/manifest.json', import.meta.url), 'utf8'));
+    const themeUrl = `/build/${manifest['resources/css/filament/admin/theme.css'].file}`;
+    const returnCssUrl = `/build/${manifest['resources/css/filament/admin/pos-terminal.css'].file}`;
+    const pages = Object.fromEntries(await Promise.all(['ar', 'en'].map(async (locale) => [locale,
+        (await readFile(new URL(`../../storage/framework/testing/pos-return-modal-${locale}.html`, import.meta.url), 'utf8'))
+            .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+            .replace(/<svg\b[^>]*class="[^"]*fi-loading-indicator[^"]*"[^>]*>[\s\S]*?<\/svg>/gi, ''),
+    ])));
+    const server = createServer((request, response) => {
+        if (assets.has(request.url)) {
+            response.writeHead(200, { 'Content-Type': request.url.endsWith('.css') ? 'text/css' : request.url.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' });
+            response.end(assets.get(request.url));
+            return;
+        }
+        const locale = request.url === '/ar' ? 'ar' : 'en';
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        response.end(`<!doctype html><html lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${themeUrl}"><link rel="stylesheet" href="${returnCssUrl}"><style>[wire\\:loading]{display:none}</style></head><body>${pages[locale]}</body></html>`);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const profile = await mkdtemp(join(tmpdir(), 'fox-hema-return-modal-'));
+    let browser;
+    try {
+        browser = await launchBrowser(profile);
+        const artifactDirectory = new URL('../../storage/framework/testing/pos-browser/', import.meta.url);
+        await mkdir(artifactDirectory, { recursive: true });
+        for (const locale of ['ar', 'en']) {
+            await browser.navigate(`http://127.0.0.1:${server.address().port}/${locale}`);
+            await browser.wait(`document.readyState === 'complete' && document.querySelector('.fox-pos-return-modal') !== null`, 'native modal rendered');
+            assert.deepEqual(await browser.evaluate(`Array.from(document.querySelectorAll('.fox-pos-return-modal input')).filter((input) => input.id.startsWith('returnForm.amount-')).map((input) => input.value)`), ['30', '70']);
+            assert.equal(await browser.evaluate(`/pos\\.(invoice_search|stock_explorer|offline)\\./.test(document.querySelector('.fox-pos-return-modal').textContent)`), false);
+            for (const [width, height] of [[1440, 1000], [768, 1024], [390, 844]]) {
+                await browser.resize(width, height);
+                const metrics = await browser.evaluate(`(() => {
+                    const modal = document.querySelector('.fox-pos-return-modal');
+                    const body = modal.querySelector('.fox-pos-return-modal-body');
+                    const footer = modal.querySelector('form > footer').getBoundingClientRect();
+                    const bounds = modal.getBoundingClientRect();
+                    return { overflow: modal.scrollWidth - modal.clientWidth, left: bounds.left, right: bounds.right,
+                        top: bounds.top, bottom: bounds.bottom, footerTop: footer.top, footerBottom: footer.bottom,
+                        bodyOverflow: body.scrollHeight - body.clientHeight };
+                })()`);
+                assert.ok(metrics.overflow <= 1 && metrics.left >= -1 && metrics.right <= width + 1 && metrics.top >= -1 && metrics.bottom <= height + 1,
+                    `${locale}/${width}: ${JSON.stringify(metrics)}`);
+                assert.ok(metrics.footerTop >= 0 && metrics.footerBottom <= height + 1, 'confirmation stays visible');
+                await writeFile(new URL(`native-return-${locale}-${width}.png`, artifactDirectory), await browser.screenshot());
+            }
+        }
+    } finally {
+        if (browser) await browser.close();
+        await new Promise((resolve) => server.close(resolve));
+        await removeBrowserProfile(profile);
+    }
+});
 
 test('offline return selector searches and paginates every cached invoice', { timeout: 90000 }, async () => {
     const scope = { branch_id: 1, device_id: 2, session_id: 3, cashier_id: 4 };
@@ -364,7 +420,10 @@ test('offline return selector searches and paginates every cached invoice', { ti
     const returnTranslations = Object.fromEntries(['ar', 'en'].map((locale) => [locale,
         JSON.parse(execFileSync('php', ['-r', 'echo json_encode((require $argv[1])["offline"]);', `lang/${locale}/pos.php`], { encoding: 'utf8', windowsHide: true })),
     ]));
-    const page = terminalPage(scope, false, undefined, false, returnSources)
+    const page = terminalPage(scope, false, undefined, false, returnSources, [
+        { id: 11, name: 'Cash', type: 'cash' },
+        { id: 12, name: 'Wallet', type: 'wallet', requires_reference: true },
+    ])
         .replace('<main data-pos-terminal>', `<link rel="stylesheet" href="${themeUrl}"><link rel="stylesheet" href="${returnsCssUrl}"><main class="fox-pos-terminal" data-pos-terminal>`);
     const worker = await readFile(new URL('../../resources/js/pos-service-worker.js', import.meta.url), 'utf8');
     const configuration = { version: 'returns-layout', terminal: '/terminal',
@@ -389,6 +448,10 @@ test('offline return selector searches and paginates every cached invoice', { ti
                 const envelope = JSON.parse(body);
                 synchronizedReturns += 1;
                 assert.equal(envelope.return.notes, 'Keep original packaging');
+                assert.deepEqual(envelope.return.refund_payments, [
+                    { payment_method_id: 11, amount: '3.2500', external_reference: null },
+                    { payment_method_id: 12, amount: '6.7500', external_reference: 'WALLET-REFUND' },
+                ]);
                 response.writeHead(200, { 'Content-Type': 'application/json' });
                 response.end(JSON.stringify({ client_transaction_id: envelope.client_transaction_id, status: 'completed',
                     result: { return_number: 'RET-LAYOUT-1', return_status: 'posted', credit_note_status: 'posted',
@@ -470,13 +533,61 @@ test('offline return selector searches and paginates every cached invoice', { ti
                         productsTop: products.top, saveTop: save.top, saveBottom: save.bottom };
                 })()`);
                 assert.ok(metrics.overflow <= 1 && metrics.left >= -1 && metrics.right <= width + 1, `${direction}/${width}: ${JSON.stringify(metrics)}`);
-                if (width > 900) assert.ok(metrics.detailsRight <= metrics.productsLeft, 'return items remain to the right of the form');
-                else {
-                    assert.ok(metrics.detailsBottom <= metrics.productsTop, 'mobile return sections stack');
+                assert.ok(metrics.detailsBottom <= metrics.productsTop, 'return products follow the invoice and reason fields');
+                if (width <= 900) {
                     assert.ok(metrics.saveTop >= 0 && metrics.saveBottom <= height + 1, `sticky save remains accessible: ${JSON.stringify(metrics)}`);
                 }
                 await writeFile(new URL(`returns-${direction}-${width}.png`, artifactDirectory), await browser.screenshot());
             }
+            await browser.evaluate(`document.querySelector('[data-local-return-items] input[type="checkbox"]').click()`);
+            for (const [width, height] of [[628, 900], [390, 844], [360, 800]]) {
+                await browser.resize(width, height);
+                await browser.evaluate(`document.querySelector('[data-local-add-return-payment]').scrollIntoView({ block: 'center' })`);
+                const buttons = await browser.evaluate(`(() => {
+                    const dialog = document.querySelector('#pos-returns-drawer');
+                    return Array.from(dialog.querySelectorAll('[data-local-add-return-payment], [data-local-return-complete]')).map((button) => {
+                        const bounds = button.getBoundingClientRect();
+                        const icon = button.querySelector('svg').getBoundingClientRect();
+                        const text = button.querySelector('span').getBoundingClientRect();
+                        return { height: bounds.height, left: bounds.left, right: bounds.right,
+                            iconCenter: icon.top + icon.height / 2, textCenter: text.top + text.height / 2,
+                            overflow: button.scrollWidth - button.clientWidth };
+                    });
+                })()`);
+                assert.ok(buttons.every((button) => button.height >= 44 && button.overflow <= 1 && button.left >= 0 && button.right <= width),
+                    `mobile return actions fit and have comfortable touch targets: ${direction}/${width}: ${JSON.stringify(buttons)}`);
+                assert.ok(buttons.every((button) => Math.abs(button.iconCenter - button.textCenter) <= 2),
+                    `return action icons align with their labels: ${direction}/${width}: ${JSON.stringify(buttons)}`);
+                if (width <= 560) {
+                    assert.ok(await browser.evaluate(`(() => {
+                        const stepper = document.querySelector('.fox-pos-return-stepper');
+                        const bounds = stepper.getBoundingClientRect();
+                        return Array.from(stepper.querySelectorAll('button')).every((button) => {
+                            const target = button.getBoundingClientRect();
+                            return target.width >= 44 && target.height >= 44 && target.left >= bounds.left - 1 && target.right <= bounds.right + 1;
+                        });
+                    })()`), `return quantity buttons fit their mobile field on ${direction}/${width}`);
+                }
+                await writeFile(new URL(`returns-buttons-${direction}-${width}.png`, artifactDirectory), await browser.screenshot());
+            }
+            await browser.evaluate(`document.querySelector('[data-local-add-return-payment]').click()`);
+            for (const [width, height] of [[628, 900], [390, 844], [360, 800]]) {
+                await browser.resize(width, height);
+                await browser.evaluate(`document.querySelector('[data-local-remove-return-payment]').scrollIntoView({ block: 'center' })`);
+                assert.ok(await browser.evaluate(`Array.from(document.querySelectorAll('[data-local-remove-return-payment]')).every((button) => {
+                    const bounds = button.getBoundingClientRect();
+                    return bounds.width >= 44 && bounds.height >= 44 && bounds.left >= 0 && bounds.right <= innerWidth;
+                })`), `refund removal actions fit on ${direction}/${width}`);
+                assert.ok(await browser.evaluate(`(() => {
+                    const dialog = document.querySelector('#pos-returns-drawer');
+                    return dialog.scrollWidth - dialog.clientWidth <= 1;
+                })()`), 'split refund fields do not overflow on mobile');
+                await writeFile(new URL(`returns-split-${direction}-${width}.png`, artifactDirectory), await browser.screenshot());
+            }
+            await browser.evaluate(`(() => {
+                Array.from(document.querySelectorAll('[data-local-remove-return-payment]')).at(-1).click();
+                document.querySelector('[data-local-return-items] input[type="checkbox"]').click();
+            })()`);
         }
         await browser.evaluate(`document.querySelector('.fox-pos-return-source-search').focus()`);
         assert.equal(await browser.evaluate(`document.querySelectorAll('[data-return-source-option]').length`), 20);
@@ -516,6 +627,31 @@ test('offline return selector searches and paginates every cached invoice', { ti
             document.querySelector('[data-local-return-items] input[type="checkbox"]').click();
         })()`);
         assert.ok(await browser.evaluate(`document.querySelector('.fox-pos-return-summary').textContent.includes('10')`), 'selecting an item updates the refund total immediately');
+        await browser.evaluate(`(() => {
+            const amount = document.querySelector('[data-local-return-payment-amount]');
+            amount.value = '3.25';
+            amount.dispatchEvent(new Event('input'));
+            document.querySelector('[data-local-add-return-payment]').click();
+        })()`);
+        assert.deepEqual(await browser.evaluate(`Array.from(document.querySelectorAll('[data-local-return-payment-amount]')).map((input) => input.value)`), ['3.25', '6.75']);
+        await browser.evaluate(`document.querySelector('[data-local-return-complete]').click()`);
+        assert.equal(await browser.evaluate(`document.querySelector('[data-pos-return-notification]').getAttribute('role')`), 'alert');
+        await browser.evaluate(`(() => {
+            const reference = document.querySelector('[data-local-return-reference]');
+            reference.value = 'WALLET-REFUND';
+            reference.dispatchEvent(new Event('input'));
+            const amount = document.querySelector('[data-local-return-payment-amount]');
+            amount.value = '4';
+            amount.dispatchEvent(new Event('input'));
+            document.querySelector('[data-local-return-complete]').click();
+        })()`);
+        assert.equal(await browser.evaluate(`document.querySelector('[data-pos-return-notification]').textContent`),
+            'The refund payment amounts must add up to the return total.');
+        await browser.evaluate(`(() => {
+            const amount = document.querySelector('[data-local-return-payment-amount]');
+            amount.value = '3.25';
+            amount.dispatchEvent(new Event('input'));
+        })()`);
         await browser.evaluate(`(() => {
             document.querySelector('.fox-pos-return-notes').value = 'Keep original packaging';
             document.querySelector('[data-local-return-complete]').click();

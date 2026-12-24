@@ -53,7 +53,7 @@ class PosOfflineReturnSources
                 'salesDeliveryItem.salesOrderItem:id,variant_id',
                 'salesDeliveryItem.salesOrderItem.variant:id,product_id,size_id,color_id,sku,barcode',
                 'salesDeliveryItem.salesOrderItem.variant.size:id,name',
-                'salesDeliveryItem.salesOrderItem.variant.color:id,name',
+                'salesDeliveryItem.salesOrderItem.variant.color:id,name,hex_code',
                 'salesDeliveryItem.salesOrderItem.variant.product:id,name,brand_id',
                 'salesDeliveryItem.salesOrderItem.variant.product.brand:id,name',
                 'salesDeliveryItem.salesOrderItem.variant.images' => fn ($query) => $query
@@ -134,6 +134,7 @@ class PosOfflineReturnSources
                 'product_name' => $variant->product->name,
                 'brand' => $variant->product->brand?->name,
                 'color' => $variant->color?->name,
+                'color_hex' => $variant->color?->hex_code,
                 'size' => $variant->size?->name,
                 'sku' => $variant->sku,
                 'barcode' => $variant->barcode,

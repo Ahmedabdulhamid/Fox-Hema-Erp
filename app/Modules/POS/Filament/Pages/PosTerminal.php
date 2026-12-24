@@ -956,7 +956,7 @@ class PosTerminal extends Page
             ->where('sync_status', 'completed')
             ->whereNotNull('sales_invoice_id')
             ->whereNotNull('sales_order_id')
-            ->with('salesInvoice:id,invoice_number,total_amount')
+            ->with('salesInvoice:id,invoice_number,total_amount,customer_name')
             ->orderBy('id')
             ->limit(101)
             ->get();
@@ -976,6 +976,7 @@ class PosTerminal extends Page
                 'quote' => ['total_amount' => $transaction->salesInvoice->total_amount],
                 'result' => [
                     'invoice_number' => $transaction->salesInvoice->invoice_number,
+                    'customer_name' => $transaction->salesInvoice->customer_name,
                     'return_lines' => $linesByInvoice[$transaction->sales_invoice_id] ?? [],
                 ],
             ])->values()->all(),

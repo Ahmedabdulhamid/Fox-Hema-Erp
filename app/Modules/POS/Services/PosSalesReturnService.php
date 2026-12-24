@@ -4,7 +4,6 @@ namespace App\Modules\POS\Services;
 
 use App\Modules\AccessManagement\Models\User;
 use App\Modules\Payments\Models\Payment;
-use App\Modules\Payments\Models\PaymentMethod;
 use App\Modules\Payments\Models\PaymentRefund;
 use App\Modules\Payments\Services\CustomerRefunds;
 use App\Modules\POS\Data\PosReturnContext;
@@ -38,6 +37,7 @@ class PosSalesReturnService
      *     items: list<array{sales_delivery_item_id: int, sales_invoice_item_id: int, quantity: int|string, disposition: string, notes?: ?string}>,
      *     reason: string,
      *     refund_payment_method_id?: ?int,
+     *     refund_payments?: list<array{payment_method_id: int, amount: string, external_reference?: ?string}>,
      *     external_reference?: ?string
      * } $data
      * @return array<string, mixed>
@@ -53,6 +53,11 @@ class PosSalesReturnService
             'client_transaction_id' => ['required', 'uuid', 'lowercase'],
             'sales_invoice_id' => ['required', 'integer', 'min:1'],
             'refund_payment_method_id' => ['nullable', 'integer', 'min:1'],
+            'refund_payments' => ['sometimes', 'array', 'list', 'min:1', 'max:20'],
+            'refund_payments.*' => ['required', 'array:payment_method_id,amount,external_reference'],
+            'refund_payments.*.payment_method_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'refund_payments.*.amount' => ['required'],
+            'refund_payments.*.external_reference' => ['nullable', 'string', 'max:191'],
             'payment_id' => ['nullable', 'integer', 'min:1'],
             'external_reference' => ['nullable', 'string', 'max:191'],
             'reason' => ['required', 'string', 'max:255'],
@@ -147,10 +152,6 @@ class PosSalesReturnService
             ->orderBy('id')
             ->lockForUpdate()
             ->get();
-        $refundMethodId = $data['refund_payment_method_id'] ?? null;
-        $refundMethod = $refundMethodId === null
-            ? ($payments->isEmpty() ? null : PaymentMethod::query()->whereKey($payments->first()->payment_method_id)->first())
-            : PaymentMethod::query()->whereKey((int) $refundMethodId)->where('is_active', true)->firstOrFail();
 
         app(SalesReturnQuantityService::class)->assertAvailable($data['items']);
         $available = collect(app(PosOfflineReturnSources::class)->forInvoices(collect([$invoice]))[$invoice->id] ?? [])
@@ -185,7 +186,7 @@ class PosSalesReturnService
                     ]);
                 }
                 $refunds = app(CustomerRefunds::class)->refundPosReturnAcrossReceipts($actor, $credit, $payments, [
-                    'refund_payment_method_id' => $refundMethod?->id,
+                    ...array_intersect_key($data, array_flip(['refund_payments', 'refund_payment_method_id'])),
                     'amount' => $credit->total_amount,
                     'refund_date' => today()->toDateString(),
                     'external_reference' => $data['external_reference'] ?? null,
