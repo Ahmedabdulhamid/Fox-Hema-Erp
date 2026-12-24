@@ -132,6 +132,8 @@ class PosTerminal extends Page
 
     public bool $cashReceivedEdited = false;
 
+    public bool $applyTaxes = true;
+
     public bool $showAdditionalPaymentMethodSelector = false;
 
     public ?int $pendingPaymentMethodId = null;
@@ -477,7 +479,7 @@ class PosTerminal extends Page
                 ->step('0.01')
                 ->suffix(fn (): string => $this->manualDiscountType === 'percentage' ? '%' : __('pos.currency'))
                 ->visible(fn (): bool => filled($this->manualDiscountType))
-                ->live(onBlur: true)
+                ->live(debounce: 350)
                 ->columnSpanFull(),
         ]);
     }
@@ -549,6 +551,7 @@ class PosTerminal extends Page
                     TextInput::make('cashReceived')
                         ->label(__('pos.payment.cash_received'))
                         ->numeric()->minValue(0)->step('0.01')->inputMode('decimal')
+                        ->extraInputAttributes(['x-on:input' => '$wire.$set("cashReceivedEdited", true, false)'])
                         ->suffix(__('pos.currency'))
                         ->visible($method['type'] === 'cash')
                         ->live(onBlur: true),
@@ -701,10 +704,10 @@ class PosTerminal extends Page
         } elseif ($field === 'manualDiscountValue') {
             $this->manualDiscountValue = $this->formatDecimalInput($this->manualDiscountValue);
         }
-        if (in_array($field, ['customerSearch', 'customerId', 'customerName', 'customerPhone', 'cashReceived', 'tenders', 'showCheckout', 'manualDiscountType', 'manualDiscountValue'], true)) {
+        if (in_array($field, ['customerSearch', 'customerId', 'customerName', 'customerPhone', 'cashReceived', 'tenders', 'showCheckout', 'manualDiscountType', 'manualDiscountValue', 'applyTaxes'], true)) {
             $this->renderPayment();
         }
-        if (in_array($field, ['manualDiscountType', 'manualDiscountValue'], true)) {
+        if (in_array($field, ['manualDiscountType', 'manualDiscountValue', 'applyTaxes'], true)) {
             $this->refreshCartQuote();
             $this->renderCart();
         }
@@ -1158,6 +1161,7 @@ class PosTerminal extends Page
 
             return [
                 'invoice_number' => $invoice->invoice_number,
+                'notes' => $invoice->notes,
                 'branch' => $invoice->location->name,
                 'branch_address' => $invoice->location->address,
                 'branch_phone' => $invoice->location->phone,
@@ -1254,6 +1258,7 @@ class PosTerminal extends Page
             $cart,
             $this->manualDiscountType,
             $this->manualDiscountValue,
+            $this->applyTaxes,
         );
 
         $this->cart = $cart;
@@ -1313,6 +1318,7 @@ class PosTerminal extends Page
         $this->pendingPaymentMethodId = null;
         $this->manualDiscountType = null;
         $this->manualDiscountValue = '0';
+        $this->applyTaxes = true;
         $this->refreshCartQuote();
     }
 
@@ -1583,6 +1589,7 @@ class PosTerminal extends Page
                 'cash_received' => $this->cashReceived,
                 'manual_discount_type' => $this->manualDiscountType,
                 'manual_discount_value' => $this->manualDiscountValue,
+                'apply_taxes' => $this->applyTaxes,
             ];
             $payloadHash = $checkout->payloadFingerprint($payload);
 
@@ -1658,6 +1665,7 @@ class PosTerminal extends Page
         $this->customerSearch = '';
         $this->manualDiscountType = null;
         $this->manualDiscountValue = '0';
+        $this->applyTaxes = true;
         $this->refreshCartQuote();
         $this->cashReceived = '0';
         $this->cashReceivedEdited = false;
@@ -1747,7 +1755,18 @@ class PosTerminal extends Page
             return;
         }
 
-        $this->cartQuote = app(PosTerminalCatalog::class)->quote($this->actor(), $this->locationId, $this->cart, $this->manualDiscountType, $this->manualDiscountValue);
+        $previousTotal = $this->cartQuote['total_amount'];
+        $this->cartQuote = app(PosTerminalCatalog::class)->quote($this->actor(), $this->locationId, $this->cart, $this->manualDiscountType, $this->manualDiscountValue, $this->applyTaxes);
+        if ($this->showCheckout && count($this->tenders) === 1
+            && ! BigDecimal::of($previousTotal)->isEqualTo($this->cartQuote['total_amount'])) {
+            $methodId = array_key_first($this->tenders);
+            $this->tenders[$methodId]['amount'] = $this->formatDecimalInput($this->cartQuote['total_amount']);
+            $method = collect($this->checkoutMethods)->firstWhere('id', (int) $methodId);
+            if ($method !== null && $method['type'] === 'cash' && ! $this->cashReceivedEdited) {
+                $this->cashReceived = $this->tenders[$methodId]['amount'];
+            }
+        }
+        unset($this->checkoutTotals);
     }
 
     private function authorizeCheckout(): void
@@ -1907,6 +1926,7 @@ class PosTerminal extends Page
         $this->manualDiscountType = in_array($draft['manual_discount_type'] ?? null, ['fixed', 'percentage'], true)
             ? $draft['manual_discount_type'] : null;
         $this->manualDiscountValue = $this->formatDecimalInput(is_string($draft['manual_discount_value'] ?? null) ? $draft['manual_discount_value'] : '0');
+        $this->applyTaxes = (bool) ($draft['apply_taxes'] ?? true);
         $this->customerId = is_int($draft['customer_id'] ?? null) ? $draft['customer_id'] : null;
         $this->customerName = is_string($draft['customer_name'] ?? null) ? $draft['customer_name'] : null;
         $this->customerPhone = is_string($draft['customer_phone'] ?? null) ? $draft['customer_phone'] : null;
@@ -1929,6 +1949,7 @@ class PosTerminal extends Page
             'cart' => $this->cart,
             'manual_discount_type' => $this->manualDiscountType,
             'manual_discount_value' => $this->manualDiscountValue,
+            'apply_taxes' => $this->applyTaxes,
             'customer_id' => $this->customerId,
             'customer_name' => $this->customerName,
             'customer_phone' => $this->customerPhone,

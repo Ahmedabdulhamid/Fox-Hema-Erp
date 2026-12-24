@@ -84,3 +84,25 @@ codex_public_ids_test*/
 /PHASE7_REPORT.txt
 /LOGO_AND_PERMISSION_MATRIX_REPORT.md
 /UI_BLOCKING_REGRESSION_FIX_REPORT.md
+
+# Local browser diagnostics and generated reports.
+/*.report.html
+/browser-bounded.mjs
+/browser-check-playwright.mjs
+/browser-check.js
+/browser-return-bounded.mjs
+/button-list.mjs
+/click-embedded.mjs
+/console-terminal.mjs
+/dump-idb.mjs
+/inspect-offline.mjs
+/inspect-pos.mjs
+/pool
+/pools
+/retry-sync.mjs
+/reuse-return.mjs
+/sh.exe.stackdump
+/sync-diag.mjs
+/terminal-returns.mjs
+/verify-catalog.mjs
+/verify-idb35.mjs

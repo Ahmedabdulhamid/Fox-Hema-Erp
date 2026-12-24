@@ -6,6 +6,7 @@ use App\Modules\AccessManagement\Models\User;
 use App\Modules\AccessManagement\Services\ModuleAccess;
 use App\Modules\Inventory\Data\StockPostingCommand;
 use App\Modules\Inventory\Enums\StockMovementType;
+use App\Modules\Inventory\Models\InventoryAdjustment;
 use App\Modules\Inventory\Models\SizeAllocationItem;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
@@ -295,6 +296,14 @@ class StockIssueValuationService
             }
             $root = $parent;
         }
+        if ($root->stockMovement->reference_type === (new InventoryAdjustment)->getMorphClass()) {
+            if ($layer->received_at === null || ! $layer->received_at->equalTo($root->received_at)) {
+                $this->invalid('FIFO receipt provenance requires reconciliation before delivery posting.');
+            }
+            [$rootLineage, $adjustment] = $this->adjustmentReceiptProvenance($root);
+
+            return [array_merge($lineage, $rootLineage), $adjustment];
+        }
         $receipt = $root->stockMovement->purchaseReceiptItem?->purchaseReceipt;
         if ($receipt === null || $receipt->status !== 'posted' || $receipt->posted_at === null
             || ! $layer->received_at->equalTo($receipt->posted_at)
@@ -304,6 +313,43 @@ class StockIssueValuationService
         $lineage[] = $root->only(['id', 'uuid', 'variant_id', 'stock_movement_id', 'quantity', 'unit_cost', 'received_at', 'source_layer_id']);
 
         return [$lineage, $receipt->only(['id', 'receipt_number', 'posted_at'])];
+    }
+
+    private function adjustmentReceiptProvenance(FifoLayer $layer): array
+    {
+        $movement = $layer->stockMovement;
+        $adjustment = $movement->reference;
+        $entry = $movement->inventoryCostEntry;
+        if (! $adjustment instanceof InventoryAdjustment || $adjustment->status !== 'posted'
+            || $adjustment->posted_at === null || $adjustment->posted_by === null
+            || $adjustment->reversed_at !== null || $adjustment->reversal_stock_movement_id !== null
+            || (int) $adjustment->stock_movement_id !== (int) $movement->id
+            || (int) $adjustment->variant_id !== (int) $layer->variant_id
+            || (int) $adjustment->location_id !== (int) $movement->location_id
+            || (int) $movement->variant_id !== (int) $layer->variant_id
+            || (int) $movement->reference_id !== (int) $adjustment->id
+            || $movement->type !== StockMovementType::Adjustment || $movement->reverses_movement_id !== null
+            || ! BigDecimal::of($layer->quantity)->isPositive() || $movement->quantity !== $layer->quantity
+            || ! BigDecimal::of($adjustment->physical_quantity)->minus($adjustment->observed_on_hand)->isEqualTo($layer->quantity)
+            || $layer->initial_value === null || $layer->available_at === null || $layer->received_at === null
+            || ! $layer->available_at->equalTo($layer->received_at) || $movement->created_at === null
+            || $layer->received_at->isBefore($movement->created_at) || $layer->received_at->isAfter($adjustment->posted_at)
+            || $entry?->method !== 'fifo' || $entry->entry_type !== 'adjustment'
+            || (int) $entry->stock_movement_id !== (int) $movement->id
+            || $entry->reverses_cost_entry_id !== null || $entry->standard_cost_revision_id !== null
+            || $entry->quantity !== $layer->quantity || $entry->unit_cost !== $layer->unit_cost
+            || $adjustment->acquisition_unit_cost !== $layer->unit_cost
+            || $movement->valuation_unit_cost !== $layer->unit_cost
+            || $entry->total_cost !== $layer->initial_value
+            || ! $this->value(BigDecimal::of($layer->quantity), $layer->unit_cost)->isEqualTo($layer->initial_value)) {
+            $this->invalid('FIFO receipt provenance requires reconciliation before delivery posting.');
+        }
+        app(InventoryPostingService::class)->verifyRecordedPayload($movement);
+
+        return [
+            [$layer->only(['id', 'uuid', 'variant_id', 'stock_movement_id', 'quantity', 'unit_cost', 'received_at', 'source_layer_id', 'initial_value', 'available_at'])],
+            ['type' => 'inventory_adjustment'] + $adjustment->only(['id', 'uuid', 'posted_at', 'posted_by', 'stock_movement_id', 'payload_hash']),
+        ];
     }
 
     private function transferReceiptProvenance(FifoLayer $layer): array

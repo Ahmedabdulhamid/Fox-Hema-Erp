@@ -118,8 +118,17 @@
             <div
                 class="fox-pos-receipt-launcher"
                 wire:key="receipt-panel-{{ $this->receiptUuid }}"
-                x-data="{ receiptOpen: true }"
-                x-init="$nextTick(() => $refs.receiptDialog.showModal())"
+                data-pos-auto-print-receipt="{{ $this->completedClientTransactionId !== null && $this->completedClientTransactionId === $this->clientTransactionId ? $this->receiptUuid : '' }}"
+                x-data="{ receiptOpen: false }"
+                x-init="$nextTick(async () => {
+                    if ($el.dataset.posAutoPrintReceipt) {
+                        await window.FoxHemaPosOffline.printCompletedReceipt($refs.receiptDialog.querySelector('.fox-pos-receipt'), 'online:' + $el.dataset.posAutoPrintReceipt);
+                        $wire.closeCompletedReceipt();
+                    } else {
+                        $refs.receiptDialog.showModal();
+                        receiptOpen = true;
+                    }
+                })"
             >
                 <button
                     class="fox-pos-button fox-pos-button--primary fox-pos-receipt-reopen"
@@ -148,14 +157,15 @@
                             @svg('heroicon-o-x-mark')
                         </button>
                     </header>
-                    <section class="fox-pos-receipt" aria-labelledby="pos-receipt-heading"
+                    <section class="fox-pos-receipt fox-pos-thermal-sale" aria-labelledby="pos-receipt-heading"
                         data-paper-width="{{ $receiptSettings['paper_width'] }}"
                         data-receipt-spacing="{{ $receiptSettings['spacing'] }}"
                         style="--receipt-font-size: {{ $receiptSettings['font_size'] }}px; --receipt-logo-size: {{ $receiptSettings['logo_size'] }}mm; --receipt-header-align: {{ $receiptSettings['header_alignment'] }}; --receipt-footer-align: {{ $receiptSettings['footer_alignment'] }}; --receipt-separator: {{ $receiptSettings['separator'] }};">
                         <div class="fox-pos-receipt-actions">
                             <label class="fox-pos-receipt-paper">
                                 <span>{{ __('pos.offline.paperSize') }}</span>
-                                <select x-on:change="$el.closest('.fox-pos-receipt').dataset.paperWidth = $event.target.value">
+                                <select wire:ignore data-pos-receipt-paper x-init="$el.value = window.FoxHemaPosOffline?.receiptPaperWidth(@js($receiptSettings['paper_width'])) ?? @js($receiptSettings['paper_width']); $el.closest('.fox-pos-receipt').dataset.paperWidth = $el.value">
+                                    <option value="50mm">50 mm</option>
                                     <option value="58mm" @selected($receiptSettings['paper_width'] === '58mm')>58 mm</option>
                                     <option value="80mm" @selected($receiptSettings['paper_width'] === '80mm')>80 mm</option>
                                 </select>
@@ -169,17 +179,20 @@
                             </button>
                         </div>
                         <header class="fox-pos-receipt-header">
-                            @if ($receiptSettings['show_logo'])
-                                <img src="{{ $branding['receipt_logo_url'] }}" alt="{{ $businessSettings['name'] }}" class="fox-pos-receipt-logo" x-on:error="$el.remove()">
-                            @endif
+                            <div class="fox-pos-thermal-brand-row">
+                                @if ($receiptSettings['show_logo'])
+                                    <img src="{{ $branding['receipt_logo_url'] }}" alt="{{ $businessSettings['name'] }}" class="fox-pos-receipt-logo" x-on:error="$el.remove()">
+                                @endif
+                                <div class="fox-pos-thermal-company">
+                                    @if ($receiptSettings['show_business_name'])
+                                        <strong>{{ $businessSettings['name'] }}</strong>
+                                    @endif
+                                    @if ($receiptSettings['show_branch_name'])
+                                        <span>{{ $this->receipt['branch'] }}</span>
+                                    @endif
+                                </div>
+                            </div>
                             <div class="fox-pos-receipt-branch">
-                                <h2 id="pos-receipt-heading">{{ __('pos.receipt.title') }}</h2>
-                                @if ($receiptSettings['show_business_name'])
-                                    <strong>{{ $businessSettings['name'] }}</strong>
-                                @endif
-                                @if ($receiptSettings['show_branch_name'])
-                                    <strong>{{ $this->receipt['branch'] }}</strong>
-                                @endif
                                 @if ($receiptSettings['show_business_address'] && filled($businessSettings['address']))
                                     <span>{{ $businessSettings['address'] }}</span>
                                 @endif
@@ -205,67 +218,50 @@
                                     @endif
                                 @endforeach
                             </div>
-                            <div class="fox-pos-receipt-meta">
-                                <div class="fox-pos-receipt-invoice">
-                                    <span>{{ __('pos.receipt.invoice') }}</span>
-                                    <strong><bdi>{{ $this->receipt['invoice_number'] }}</bdi></strong>
-                                    @php($invoiceBarcode = app(\App\Modules\Products\Services\VariantBarcode::class)->svg($this->receipt['invoice_number']))
-                                    @if ($invoiceBarcode)
-                                        <div class="fox-pos-invoice-barcode" dir="ltr">{!! $invoiceBarcode !!}</div>
-                                    @endif
-                                </div>
-                                <div><span>{{ __('pos.receipt.date') }}</span><strong><bdi>{{ $this->receipt['date'] }}</bdi></strong></div>
-                                @if ($receiptSettings['show_cashier'])
-                                    <div><span>{{ __('pos.receipt.cashier') }}</span><strong>{{ $this->receipt['cashier'] }}</strong></div>
-                                @endif
-                                @if (filled($this->receipt['customer_name']))
-                                    <div><span>{{ __('pos.payment.customer') }}</span><strong>{{ $this->receipt['customer_name'] }}</strong></div>
-                                @endif
+                            <div class="fox-pos-thermal-invoice-kind">
+                            <h2 id="pos-receipt-heading">{{ __('pos.receipt.sales_title') }}</h2>
+                            <p class="fox-pos-thermal-payment-type">{{ collect($this->receipt['payments'])->pluck('method')->unique()->implode(' / ') }}</p>
                             </div>
+                            <table class="fox-pos-thermal-meta"><tbody>
+                                <tr><th>{{ __('pos.receipt.invoice') }}</th><td colspan="3"><bdi>{{ $this->receipt['invoice_number'] }}</bdi></td></tr>
+                                <tr><th>{{ __('pos.receipt.date') }}</th><td colspan="3"><bdi>{{ $this->receipt['date'] }}</bdi></td></tr>
+                                @if ($receiptSettings['show_cashier'])
+                                    <tr><th>{{ __('pos.receipt.cashier') }}</th><td colspan="3">{{ $this->receipt['cashier'] }}</td></tr>
+                                @endif
+                                <tr><th>{{ __('pos.payment.customer') }}</th><td colspan="3">{{ $this->receipt['customer_name'] ?? '' }}</td></tr>
+                            </tbody></table>
                         </header>
 
-                        <div class="fox-pos-receipt-lines">
-                            <div class="fox-pos-receipt-items-heading">
-                                <span>{{ __('pos.receipt.item') }}</span>
-                                <span>{{ __('pos.receipt.amount') }}</span>
-                            </div>
-                            @foreach ($this->receipt['items'] as $item)
-                                <article class="fox-pos-receipt-line">
-                                    <div class="fox-pos-receipt-item">
-                                        <strong>{{ $item['name'] }}</strong>
-                                        <small>
-                                            @if ($receiptSettings['show_sku'] && $item['sku'])
-                                                <bdi>{{ $item['sku'] }}</bdi>
-                                            @endif
-                                            @if ($receiptSettings['show_brand'] && filled($item['brand']))
-                                                · {{ $item['brand'] }}
-                                            @endif
-                                            @if ($receiptSettings['show_variant'] && filled($item['variant']))
-                                                · {{ $item['variant'] }}
-                                            @endif
-                                            @if ($receiptSettings['show_size'] && $item['size'])
-                                                · {{ __('pos.fields.size') }}: {{ $item['size'] }}
-                                            @endif
-                                            @if ($receiptSettings['show_color'] && $item['color'])
-                                                · {{ __('pos.fields.color') }}: {{ $item['color'] }}
-                                            @endif
-                                        </small>
-                                        <span class="fox-pos-receipt-item-calculation">
-                                            <bdi>{{ \Brick\Math\BigDecimal::of($item['quantity'])->strippedOfTrailingZeros() }}</bdi>
-                                            ×
-                                            <bdi>{{ \App\Models\MoneyFormatter::amount($item['unit_price']) }}</bdi>
-                                        </span>
-                                        @if ((float) $item['line_discount'] > 0)
-                                            <small>{{ __('pos.receipt.line_discount') }}: <bdi>{{ \App\Models\MoneyFormatter::amount($item['line_discount']) }}</bdi></small>
-                                        @endif
-                                        @if ((float) $item['order_discount'] > 0)
-                                            <small>{{ __('pos.receipt.order_discount') }}: <bdi>{{ \App\Models\MoneyFormatter::amount($item['order_discount']) }}</bdi></small>
-                                        @endif
-                                    </div>
-                                    <strong class="fox-pos-receipt-item-total"><bdi>{{ \App\Models\MoneyFormatter::amount($item['total']) }}</bdi></strong>
-                                </article>
-                            @endforeach
-                        </div>
+                        <table class="fox-pos-thermal-products">
+                            <thead><tr>
+                                <th>{{ __('pos.receipt.item') }}</th>
+                                <th>{{ __('pos.offline.quantity') }}</th>
+                                <th>{{ __('pos.receipt.unit_price') }}</th>
+                                <th>{{ __('pos.receipt.line_total') }}</th>
+                            </tr></thead>
+                            <tbody>
+                                @foreach ($this->receipt['items'] as $item)
+                                    <tr>
+                                        <td><strong>{{ $item['name'] }}</strong>
+                                            <small>
+                                                @if ($receiptSettings['show_sku'] && filled($item['sku']))
+                                                    <bdi>{{ $item['sku'] }}</bdi>
+                                                @endif
+                                                @if ($receiptSettings['show_size'] && filled($item['size']))
+                                                    {{ __('pos.fields.size') }}: {{ $item['size'] }}
+                                                @endif
+                                                @if ($receiptSettings['show_color'] && filled($item['color']))
+                                                    {{ __('pos.fields.color') }}: {{ $item['color'] }}
+                                                @endif
+                                            </small>
+                                        </td>
+                                        <td><bdi>{{ \Brick\Math\BigDecimal::of($item['quantity'])->strippedOfTrailingZeros() }}</bdi></td>
+                                        <td><bdi>{{ \App\Models\MoneyFormatter::amount($item['unit_price']) }}</bdi></td>
+                                        <td><bdi>{{ \App\Models\MoneyFormatter::amount($item['total']) }}</bdi></td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
 
                         <dialog class="fox-pos-mobile-filter-sheet" data-pos-stock-filter-sheet aria-labelledby="pos-mobile-filter-heading">
                             <header>
@@ -287,23 +283,36 @@
                             </footer>
                         </dialog>
 
-                        <dl class="fox-pos-receipt-totals">
-                            @if ($receiptSettings['show_quantity_total'])
-                                <div><dt>{{ __('pos.receipt.quantity_total') }}</dt><dd><bdi>{{ \Brick\Math\BigDecimal::of($this->receipt['quantity_total'])->strippedOfTrailingZeros() }}</bdi></dd></div>
-                            @endif
-                            <div><dt>{{ __('pos.cart.subtotal') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['subtotal']) }} {{ __('pos.currency') }}</bdi></dd></div>
-                            <div><dt>{{ __('pos.cart.discount') }}</dt><dd>− <bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['product_discount_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
-                            @if ((float) $this->receipt['manual_discount_amount'] > 0)
-                                <div><dt>{{ __('pos.cart.manual_discount') }}</dt><dd>− <bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['manual_discount_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
-                            @endif
-                            <div><dt>{{ __('pos.cart.tax') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['tax_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
-                            <div><dt>{{ __('pos.cart.net_total') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['total_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                        <table class="fox-pos-thermal-summary"><tbody>
+                            <tr>
+                                <th colspan="2">{{ __('pos.receipt.item_count') }}: {{ count($this->receipt['items']) }}</th>
+                                @if ($receiptSettings['show_quantity_total'])
+                                    <th colspan="2">{{ __('pos.receipt.quantity_total') }}: {{ \Brick\Math\BigDecimal::of($this->receipt['quantity_total'])->strippedOfTrailingZeros() }}</th>
+                                @else
+                                    <td colspan="2"></td>
+                                @endif
+                            </tr>
+                            <tr><th colspan="2">{{ __('pos.receipt.subtotal') }}</th><td colspan="2">{{ \App\Models\MoneyFormatter::amount($this->receipt['subtotal']) }}</td></tr>
+                            <tr>
+                                <th>{{ __('pos.cart.discount') }}</th><td>{{ \App\Models\MoneyFormatter::amount($this->receipt['discount_amount']) }}</td>
+                                <th>{{ __('pos.cart.tax') }}</th><td>{{ \App\Models\MoneyFormatter::amount($this->receipt['tax_amount']) }}</td>
+                            </tr>
                             @if ((float) $this->receipt['surcharge_amount'] > 0)
-                                <div><dt>{{ __('pos.payment.surcharge') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['surcharge_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                                <tr><th colspan="2">{{ __('pos.payment.surcharge') }}</th><td colspan="2">{{ \App\Models\MoneyFormatter::amount($this->receipt['surcharge_amount']) }}</td></tr>
                             @endif
-                            <div class="fox-pos-receipt-total"><dt>{{ __('pos.payment.final_payable') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['payable_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
-                            <div><dt>{{ __('pos.receipt.paid_amount') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['paid_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
-                        </dl>
+                            <tr class="fox-pos-thermal-net"><th colspan="2">{{ __('pos.receipt.net') }}</th><td colspan="2">{{ \App\Models\MoneyFormatter::amount($this->receipt['payable_amount']) }} {{ __('pos.currency') }}</td></tr>
+                            <tr>
+                                <th>{{ __('pos.receipt.paid') }}</th><td>{{ \App\Models\MoneyFormatter::amount($this->receipt['paid_amount']) }}</td>
+                                <th>{{ __('pos.receipt.remaining') }}</th><td>{{ \App\Models\MoneyFormatter::amount((string) \Brick\Math\BigDecimal::max(\Brick\Math\BigDecimal::of($this->receipt['payable_amount'])->minus($this->receipt['paid_amount']), 0)) }}</td>
+                            </tr>
+                            @if ($this->receipt['cash_used'])
+                                <tr>
+                                    <th>{{ __('pos.payment.cash_received') }}</th><td>{{ \App\Models\MoneyFormatter::amount($this->receipt['cash_received']) }}</td>
+                                    <th>{{ __('pos.receipt.change') }}</th><td>{{ \App\Models\MoneyFormatter::amount($this->receipt['change']) }}</td>
+                                </tr>
+                            @endif
+                            <tr><th colspan="2">{{ __('pos.receipt.notes') }}</th><td colspan="2">{{ $this->receipt['notes'] ?? '' }}</td></tr>
+                        </tbody></table>
 
                         <section class="fox-pos-receipt-payment-section" aria-label="{{ __('pos.receipt.payment_breakdown') }}">
                             <h3>{{ __('pos.receipt.payment_breakdown') }}</h3>
@@ -311,26 +320,24 @@
                                 @foreach ($this->receipt['payments'] as $payment)
                                     <div class="fox-pos-receipt-line">
                                         <div class="fox-pos-receipt-payment-method">
-                                            <strong>{{ $payment['method'] }}</strong>
+                                            <strong>{{ $payment['method'] }}:</strong>
                                             @if (filled($payment['reference']))
                                                 <small>{{ __('pos.payment.reference') }}: <bdi>{{ $payment['reference'] }}</bdi></small>
                                             @endif
+                                            @if ((float) $payment['surcharge_amount'] > 0)
+                                                <small>{{ __('pos.payment.surcharge') }}: {{ \App\Models\MoneyFormatter::amount($payment['surcharge_amount']) }}</small>
+                                            @endif
                                         </div>
-                                        <strong class="fox-pos-receipt-item-total"><bdi>{{ \App\Models\MoneyFormatter::amount($payment['base_amount']) }} + {{ \App\Models\MoneyFormatter::amount($payment['surcharge_amount']) }} {{ __('pos.currency') }}</bdi></strong>
+                                        <strong class="fox-pos-receipt-item-total"><bdi>{{ \App\Models\MoneyFormatter::amount($payment['amount']) }} {{ __('pos.currency') }}</bdi></strong>
                                     </div>
                                 @endforeach
-                                @if ($this->receipt['cash_used'])
-                                    <dl class="fox-pos-receipt-change">
-                                        <dt>{{ __('pos.payment.cash_received') }}</dt>
-                                        <dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['cash_received']) }} {{ __('pos.currency') }}</bdi></dd>
-                                    </dl>
-                                    <dl class="fox-pos-receipt-change">
-                                        <dt>{{ __('pos.receipt.change') }}</dt>
-                                        <dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->receipt['change']) }} {{ __('pos.currency') }}</bdi></dd>
-                                    </dl>
-                                @endif
+
                             </div>
                         </section>
+                        @php($invoiceBarcode = app(\App\Modules\Products\Services\VariantBarcode::class)->svg($this->receipt['invoice_number']))
+                        @if ($invoiceBarcode)
+                            <div class="fox-pos-invoice-barcode" dir="ltr">{!! $invoiceBarcode !!}</div>
+                        @endif
                         <p class="fox-pos-receipt-thanks">{{ $receiptSettings['thank_you_'.$localizedReceiptSuffix] ?: __('pos.receipt.thank_you') }}</p>
                         @if (filled($receiptSettings['return_policy_'.$localizedReceiptSuffix]))
                             <p class="fox-pos-receipt-policy">{{ $receiptSettings['return_policy_'.$localizedReceiptSuffix] }}</p>
@@ -479,20 +486,7 @@
                         <div><dt>{{ __('pos.cart.tax') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['tax_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
                         <div class="fox-pos-total"><dt>{{ __('pos.cart.total') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['total_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
                     </dl>
-                    <details class="fox-pos-manual-discount-panel" @if(filled($this->manualDiscountType)) open @endif>
-                        <summary class="fox-pos-manual-discount-heading">
-                            <span aria-hidden="true">@svg('heroicon-o-tag')</span>
-                            <div>
-                                <strong>{{ __('pos.cart.manual_discount_type') }}</strong>
-                                <small>{{ $this->manualDiscountType === 'fixed'
-                                    ? __('pos.discount_types.fixed')
-                                    : ($this->manualDiscountType === 'percentage'
-                                        ? __('pos.discount_types.percentage')
-                                        : __('pos.cart.no_manual_discount')) }}</small>
-                            </div>
-                        </summary>
-                        {{ $this->discountForm }}
-                    </details>
+
 
                     <button
                         class="fox-pos-checkout-button"
@@ -1167,16 +1161,45 @@
                                     <span class="fox-pos-payable-icon">@svg('heroicon-o-wallet')</span>
                                     <div><span>{{ __('pos.payment.final_payable') }}</span><strong><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['payable']) }} <small>{{ __('pos.currency') }}</small></bdi></strong></div>
                                 </div>
+                                <section class="fox-pos-checkout-options" aria-label="{{ __('pos.payment.invoice_options') }}">
+                                    <label class="fox-pos-tax-choice">
+                                        <input type="checkbox" wire:model.live="applyTaxes" wire:loading.attr="disabled" wire:target="checkout" data-pos-apply-taxes>
+                                        <span>{{ __('pos.payment.apply_taxes') }}</span>
+                                    </label>
+                                    <label class="fox-pos-receipt-paper">
+                                        <span>{{ __('pos.offline.paperSize') }}</span>
+                                        <select wire:ignore data-pos-receipt-paper x-init="$el.value = window.FoxHemaPosOffline?.receiptPaperWidth(@js($branding['receipt']['paper_width'])) ?? @js($branding['receipt']['paper_width'])">
+                                            <option value="80mm" @selected($branding['receipt']['paper_width'] === '80mm')>80 mm</option>
+                                            <option value="58mm" @selected($branding['receipt']['paper_width'] === '58mm')>58 mm</option>
+                                            <option value="50mm" @selected($branding['receipt']['paper_width'] === '50mm')>50 mm</option>
+                                        </select>
+                                    </label>
+                                </section>
+                                <details class="fox-pos-manual-discount-panel" @if(filled($this->manualDiscountType)) open @endif>
+                                    <summary class="fox-pos-manual-discount-heading">
+                                        <span aria-hidden="true">@svg('heroicon-o-tag')</span>
+                                        <div>
+                                            <strong>{{ __('pos.cart.manual_discount_type') }}</strong>
+                                            <small>{{ $this->manualDiscountType === 'fixed'
+                                                ? __('pos.discount_types.fixed')
+                                                : ($this->manualDiscountType === 'percentage'
+                                                    ? __('pos.discount_types.percentage')
+                                                    : __('pos.cart.no_manual_discount')) }}</small>
+                                        </div>
+                                    </summary>
+                                    {{ $this->discountForm }}
+                                </details>
                                 <section class="fox-pos-invoice-summary">
                                     <h3>@svg('heroicon-o-receipt-percent') {{ __('pos.payment.invoice_summary') }}</h3>
                                     <dl>
                                         <div><dt>{{ __('pos.cart.subtotal') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['subtotal']) }} {{ __('pos.currency') }}</bdi></dd></div>
-                                        <div class="fox-pos-discount-total"><dt>{{ __('pos.cart.discount') }}</dt><dd><bdi>? {{ \App\Models\MoneyFormatter::amount($this->cartQuote['discount_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
+                                        <div class="fox-pos-discount-total"><dt>{{ __('pos.cart.discount') }}</dt><dd><bdi>&minus; {{ \App\Models\MoneyFormatter::amount($this->cartQuote['discount_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
                                         <div><dt>{{ __('pos.cart.tax') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['tax_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
                                         <div><dt>{{ __('pos.payment.surcharge') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->checkoutTotals['surcharge']) }} {{ __('pos.currency') }}</bdi></dd></div>
                                         <div class="fox-pos-invoice-net"><dt>{{ __('pos.cart.net_total') }}</dt><dd><bdi>{{ \App\Models\MoneyFormatter::amount($this->cartQuote['total_amount']) }} {{ __('pos.currency') }}</bdi></dd></div>
                                     </dl>
                                 </section>
+
                                 <details class="fox-pos-customer-panel" @if(filled($this->customerName) || filled($this->customerPhone)) open @endif>
                                     <summary>@svg('heroicon-o-user-circle') <span>{{ __('pos.payment.customer') }} <small>{{ __('pos.payment.optional') }}</small></span>@svg('heroicon-o-chevron-down')</summary>
                                     <div class="fox-pos-payment-customer">{{ $this->customerDetailsForm }}</div>

@@ -171,7 +171,7 @@ class PosCheckoutService
                             'discount_id' => $item['discount_id'],
                         ],
                     ])->all();
-                    $quote = app(PosTerminalCatalog::class)->quote($actor, $context->locationId, $cart, $payload['manual_discount_type'], $payload['manual_discount_value']);
+                    $quote = app(PosTerminalCatalog::class)->quote($actor, $context->locationId, $cart, $payload['manual_discount_type'], $payload['manual_discount_value'], $payload['apply_taxes'] ?? true);
                     if ($expectedQuote !== null && ! $this->quoteMatches($expectedQuote, $quote)) {
                         throw ValidationException::withMessages(['cart' => __('pos.validation.price_changed')]);
                     }
@@ -221,6 +221,7 @@ class PosCheckoutService
                         'manual_discount_value' => $quote['manual_discount_value'],
                         'manual_discount_amount' => $quote['manual_discount_amount'],
                         'tax_amount' => $invoice->tax_amount,
+                        'apply_taxes' => $payload['apply_taxes'] ?? true,
                         'total_amount' => $invoice->total_amount,
                         'surcharge_amount' => $tender['surcharge_amount'],
                         'payable_amount' => (string) BigDecimal::of($invoice->total_amount)->plus($tender['surcharge_amount'])->toScale(4),
@@ -278,7 +279,7 @@ class PosCheckoutService
      */
     private function normalizePayload(array $data): array
     {
-        if (array_diff(array_keys($data), ['customer_id', 'customer_name', 'customer_phone', 'items', 'tenders', 'cash_received', 'manual_discount_type', 'manual_discount_value']) !== []) {
+        if (array_diff(array_keys($data), ['customer_id', 'customer_name', 'customer_phone', 'items', 'tenders', 'cash_received', 'manual_discount_type', 'manual_discount_value', 'apply_taxes']) !== []) {
             throw ValidationException::withMessages(['checkout' => __('pos.validation.invalid_checkout')]);
         }
         if (is_array($data['tenders'] ?? null)) {
@@ -306,6 +307,7 @@ class PosCheckoutService
             'cash_received' => ['nullable', 'numeric', 'gte:0'],
             'manual_discount_type' => ['nullable', 'in:fixed,percentage'],
             'manual_discount_value' => ['nullable', 'numeric', 'gte:0'],
+            'apply_taxes' => ['sometimes', 'boolean'],
         ])->validate();
 
         $items = [];
@@ -350,6 +352,7 @@ class PosCheckoutService
             'cash_received' => $cashReceived,
             'manual_discount_type' => $manualDiscountType,
             'manual_discount_value' => app(PurchaseOrderCalculator::class)->decimal($manualDiscountType === null ? 0 : ($data['manual_discount_value'] ?? 0), 'manual_discount_value'),
+            ...((bool) ($data['apply_taxes'] ?? true) ? [] : ['apply_taxes' => false]),
         ];
     }
 
@@ -383,6 +386,7 @@ class PosCheckoutService
                 'quantity' => $item['quantity'],
                 'discount_id' => $item['discount_id'],
                 'order_discount_amount' => collect($quote['items'])->firstWhere('variant_id', $item['variant_id'])['manual_discount_amount'],
+                ...(($payload['apply_taxes'] ?? true) ? [] : ['tax_ids' => []]),
             ], $payload['items']),
         ], $context);
 

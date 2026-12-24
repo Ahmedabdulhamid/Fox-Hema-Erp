@@ -73,6 +73,7 @@ use Filament\Notifications\Notification;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
+use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -2589,6 +2590,238 @@ class PosCheckoutTest extends TestCase
         $this->assertDatabaseCount('payments', 1);
     }
 
+    #[TestWith(['cash', false])]
+    #[TestWith(['card', false])]
+    #[TestWith(['bank_transfer', false])]
+    #[TestWith(['wallet', false])]
+    #[TestWith(['other', false])]
+    #[TestWith(['cash', true])]
+    #[TestWith(['card', true])]
+    #[TestWith(['bank_transfer', true])]
+    #[TestWith(['wallet', true])]
+    #[TestWith(['other', true])]
+    public function test_every_payment_type_preserves_decimal_amounts_online_and_offline(string $type, bool $offline): void
+    {
+        $this->prepareDecimalPaymentSession();
+        $method = $type === 'cash' ? $this->method : PaymentMethod::factory()->create([
+            'type' => $type, 'requires_reference' => true, 'available_in_pos' => true,
+        ]);
+        if ($type !== 'cash') {
+            app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $method->id, null);
+        }
+
+        foreach (['346.5' => '346.5000', '346.57' => '346.5700', '0.01' => '0.0100'] as $amount => $expected) {
+            $this->variant->product()->update(['sale_price' => $amount]);
+            $reference = $type === 'cash' ? '' : 'DECIMAL-'.strtoupper($type).'-'.$amount;
+            $cashReceived = $type === 'cash' ? '400.00' : '0';
+
+            if ($offline) {
+                $envelope = $this->registeredOfflineSale();
+                $envelope['sale']['tenders'] = [[
+                    'payment_method_id' => $method->id, 'amount' => $amount, 'external_reference' => $reference,
+                ]];
+                $envelope['sale']['cash_received'] = $cashReceived;
+                $sync = app(PosOfflineSaleSyncService::class);
+                $result = $sync->synchronize($this->actor, $this->shift->posDevice, $envelope);
+                $this->assertSame('completed', $result['status']);
+                $transaction = PosTransaction::where('client_transaction_id', $envelope['client_transaction_id'])->sole();
+                $beforeRetry = $this->snapshot();
+                $retry = $sync->synchronize($this->actor, $this->shift->posDevice, $envelope);
+                $this->assertSame($result['transaction_uuid'], $retry['transaction_uuid']);
+                $this->assertSame($beforeRetry, $this->snapshot());
+            } else {
+                $terminal = Livewire::test(PosTerminal::class)
+                    ->call('addProduct', (int) $this->variant->product_id)
+                    ->call('openCheckout')
+                    ->call('selectPaymentMethod', (int) $method->id)
+                    ->set('tenders.'.$method->id.'.amount', $amount)
+                    ->set('tenders.'.$method->id.'.external_reference', $reference)
+                    ->set('cashReceived', $cashReceived);
+                $clientTransactionId = $terminal->instance()->clientTransactionId;
+                $this->assertTrue($terminal->instance()->checkoutTotals()['fully_allocated']);
+                $terminal->call('checkout')->assertHasNoErrors();
+                $transaction = PosTransaction::where('client_transaction_id', $clientTransactionId)->sole();
+            }
+
+            $this->assertSame($expected, $transaction->salesInvoice->total_amount);
+            $this->assertSame($expected, $transaction->result_payload['payments'][0]['base_amount']);
+            $this->assertSame($expected, $transaction->result_payload['payments'][0]['amount']);
+            $payment = Payment::where('payment_method_id', $method->id)->latest('id')->firstOrFail();
+            $this->assertSame($expected, $payment->amount);
+            $this->assertSame($expected, $payment->base_amount);
+            $this->assertDatabaseHas('payment_allocations', ['payment_id' => $payment->id, 'amount' => $expected]);
+        }
+
+        $this->assertDatabaseCount('payments', 3);
+        $this->assertSame($type === 'cash' ? '693.0800' : '0.0000', app(TreasuryService::class)->balance($this->actor, $this->cash));
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_decimal_split_payment_preserves_surcharges_and_cash_change(bool $offline): void
+    {
+        $this->prepareDecimalPaymentSession();
+        $this->variant->product()->update(['sale_price' => '350']);
+        $card = PaymentMethod::factory()->create([
+            'type' => 'card', 'requires_reference' => true, 'available_in_pos' => true,
+            'surcharge_enabled' => true, 'surcharge_type' => 'percentage', 'surcharge_value' => '4.0000',
+        ]);
+        app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $card->id, null);
+
+        if ($offline) {
+            $envelope = $this->registeredOfflineSale();
+            $envelope['sale']['manual_discount_type'] = 'percentage';
+            $envelope['sale']['manual_discount_value'] = '1';
+            $envelope['sale']['tenders'] = [
+                ['payment_method_id' => $this->method->id, 'amount' => '100.25'],
+                ['payment_method_id' => $card->id, 'amount' => '246.25', 'external_reference' => 'DECIMAL-SPLIT'],
+            ];
+            $envelope['sale']['cash_received'] = '120.50';
+            $envelope['quote'] = app(PosTerminalCatalog::class)->quote($this->actor, (int) $this->branch->id,
+                [$this->variant->id => ['quantity' => '1', 'discount_id' => null]], 'percentage', '1');
+            $envelope['quote']['items'] = array_values(array_map(fn (array $item): array => array_intersect_key($item, array_flip([
+                'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount',
+                'line_total', 'manual_discount_amount',
+            ])), $envelope['quote']['items']));
+            $result = app(PosOfflineSaleSyncService::class)->synchronize($this->actor, $this->shift->posDevice, $envelope);
+            $this->assertSame('completed', $result['status']);
+            $transaction = PosTransaction::where('client_transaction_id', $envelope['client_transaction_id'])->sole();
+        } else {
+            $terminal = Livewire::test(PosTerminal::class)
+                ->call('addProduct', (int) $this->variant->product_id)
+                ->call('openCheckout')
+                ->set('manualDiscountType', 'percentage')
+                ->set('manualDiscountValue', '1')
+                ->set('tenders.'.$this->method->id.'.amount', '100.25')
+                ->call('beginAddPaymentMethod')
+                ->set('pendingPaymentMethodId', (int) $card->id)
+                ->call('addPaymentMethod')
+                ->assertSet('tenders.'.$card->id.'.amount', '246.25')
+                ->set('tenders.'.$card->id.'.external_reference', 'DECIMAL-SPLIT')
+                ->set('cashReceived', '120.50');
+            $terminal->call('checkout')->assertHasNoErrors();
+            $transaction = PosTransaction::sole();
+        }
+
+        $this->assertSame('346.5000', $transaction->salesInvoice->total_amount);
+        $this->assertSame('20.2500', $transaction->result_payload['cash_change']);
+        $this->assertSame('9.8500', $transaction->result_payload['surcharge_amount']);
+        $this->assertSame('356.3500', $transaction->result_payload['payable_amount']);
+        $this->assertSame('100.2500', app(TreasuryService::class)->balance($this->actor, $this->cash));
+        $this->assertSame('256.1000', Payment::where('payment_method_id', $card->id)->sole()->amount);
+        $this->assertDatabaseCount('payments', 2);
+    }
+
+    private function prepareDecimalPaymentSession(): void
+    {
+        $this->withSession([LocationContext::SESSION_KEY => $this->branch->id]);
+        $this->app['request']->setLaravelSession($this->app['session.store']);
+        $this->app->rebinding('request', function (Application $application, Request $request): void {
+            $request->setLaravelSession($application['session.store']);
+        });
+    }
+
+    #[TestWith([true, false])]
+    #[TestWith([false, false])]
+    #[TestWith([true, true])]
+    #[TestWith([false, true])]
+    public function test_cashier_tax_selection_is_preserved_in_online_and_offline_invoices(bool $applyTaxes, bool $offline): void
+    {
+        $this->configureSalesPricing($this->variant, '10', '14');
+        $discountId = $this->variant->product->discounts()->firstOrFail()->id;
+        $cart = [$this->variant->id => ['quantity' => '1', 'discount_id' => $discountId]];
+        $quote = app(PosTerminalCatalog::class)->quote($this->actor, (int) $this->branch->id, $cart, 'fixed', '5', $applyTaxes);
+        $expectedTotal = $applyTaxes ? '96.9000' : '85.0000';
+        $expectedTax = $applyTaxes ? '11.9000' : '0.0000';
+        $this->assertSame($expectedTotal, $quote['total_amount']);
+        $this->assertSame($expectedTax, $quote['tax_amount']);
+        $payload = $this->payload();
+        $payload['items'][0]['discount_id'] = $discountId;
+        $payload['manual_discount_type'] = 'fixed';
+        $payload['manual_discount_value'] = '5';
+        $payload['apply_taxes'] = $applyTaxes;
+        $payload['tenders'][0]['amount'] = $expectedTotal;
+        $payload['cash_received'] = '100.50';
+
+        if ($offline) {
+            $envelope = $this->registeredOfflineSale();
+            $envelope['sale'] = $payload;
+            $envelope['quote'] = $quote;
+            $envelope['quote']['items'] = array_values(array_map(fn (array $item): array => array_intersect_key($item, array_flip([
+                'variant_id', 'quantity', 'discount_id', 'unit_price', 'subtotal', 'discount_amount', 'tax_amount',
+                'line_total', 'manual_discount_amount',
+            ])), $quote['items']));
+            $sync = app(PosOfflineSaleSyncService::class);
+            $result = $sync->synchronize($this->actor, $this->shift->posDevice, $envelope);
+            $this->assertSame('completed', $result['status']);
+            $transaction = PosTransaction::where('client_transaction_id', $envelope['client_transaction_id'])->sole();
+            $beforeRetry = $this->snapshot();
+            $this->assertSame($result['transaction_uuid'], $sync->synchronize($this->actor, $this->shift->posDevice, $envelope)['transaction_uuid']);
+            $this->assertSame($beforeRetry, $this->snapshot());
+        } else {
+            $transaction = app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, (string) Str::uuid7(), $payload, $quote);
+        }
+
+        $this->assertSame($applyTaxes, $transaction->result_payload['apply_taxes']);
+        $this->assertSame($expectedTotal, $transaction->salesInvoice->total_amount);
+        $this->assertSame($expectedTax, $transaction->salesInvoice->tax_amount);
+        $this->assertSame($expectedTax, $transaction->salesOrder->tax_amount);
+        $line = $transaction->salesOrder->items()->sole();
+        $this->assertCount($applyTaxes ? 1 : 0, $line->commercial_snapshot['taxes']);
+        $this->assertSame($expectedTax, $transaction->salesInvoice->items()->sole()->tax_amount);
+        $this->assertSame($expectedTotal, Payment::sole()->amount);
+        $this->assertSame($expectedTotal, app(TreasuryService::class)->balance($this->actor, $this->cash));
+        $this->assertSame($applyTaxes ? '3.6000' : '15.5000', $transaction->result_payload['cash_change']);
+        $this->assertSame(1, $this->variant->product->taxes()->count());
+
+        $beforeConflict = $this->snapshot();
+        $payload['apply_taxes'] = ! $applyTaxes;
+        try {
+            app(PosCheckoutService::class)->checkout($this->actor, (int) $this->shift->id, $transaction->client_transaction_id, $payload);
+            $this->fail('A replay changed the original tax selection.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('client_transaction_id', $exception->errors());
+        }
+        $this->assertSame($beforeConflict, $this->snapshot());
+    }
+
+    public function test_tax_toggle_reprices_checkout_and_preserves_legacy_payloads(): void
+    {
+        $this->prepareDecimalPaymentSession();
+        $this->configureSalesPricing($this->variant, '0', '14');
+        $checkout = app(PosCheckoutService::class);
+        $legacy = $this->payload();
+        $this->assertSame($checkout->payloadFingerprint($legacy), $checkout->payloadFingerprint($legacy + ['apply_taxes' => true]));
+        $this->assertNotSame($checkout->payloadFingerprint($legacy), $checkout->payloadFingerprint($legacy + ['apply_taxes' => false]));
+        foreach ([null, 'false', []] as $invalid) {
+            try {
+                $checkout->payloadFingerprint($legacy + ['apply_taxes' => $invalid]);
+                $this->fail('An invalid tax selection was accepted.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('apply_taxes', $exception->errors());
+            }
+        }
+
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id)
+            ->call('openCheckout')
+            ->assertSet('tenders.'.$this->method->id.'.amount', '114')
+            ->set('applyTaxes', false)
+            ->assertSet('tenders.'.$this->method->id.'.amount', '100')
+            ->assertSet('cashReceived', '100')
+            ->set('cashReceived', '120.50')
+            ->set('applyTaxes', true)
+            ->assertSet('tenders.'.$this->method->id.'.amount', '114')
+            ->assertSet('cashReceived', '120.5')
+            ->set('applyTaxes', false);
+        $this->assertSame('0.0000', $terminal->instance()->cartQuote['tax_amount']);
+        $this->assertSame('20.5000', $terminal->instance()->checkoutTotals()['cash_change']);
+        $restored = Livewire::test(PosTerminal::class)->assertSet('applyTaxes', false);
+        $this->assertSame('0.0000', $restored->instance()->cartQuote['tax_amount']);
+        $terminal->call('checkout')->assertHasNoErrors()->assertSet('applyTaxes', true);
+        $this->assertSame('0.0000', PosTransaction::sole()->salesInvoice->tax_amount);
+    }
+
     public function test_checkout_rejects_a_non_cash_method_disabled_after_the_screen_loaded(): void
     {
         $wallet = PaymentMethod::factory()->create([
@@ -2809,6 +3042,79 @@ class PosCheckoutTest extends TestCase
         $this->assertSame('10.0000', $transaction->result_payload['cash_change']);
         $this->assertSame('100.0000', (string) DB::table('payment_allocations')->sum('amount'));
         $this->assertSame('0.6000', $transaction->result_payload['surcharge_amount']);
+    }
+
+    #[TestWith(['fixed', '50', '350.0000'])]
+    #[TestWith(['percentage', '10', '360.0000'])]
+    public function test_checkout_discount_updates_single_payment_allocation_without_reopening(string $type, string $value, string $expected): void
+    {
+        $this->variant->product()->update(['sale_price' => '400']);
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id)
+            ->call('openCheckout')
+            ->set('manualDiscountType', $type)
+            ->set('manualDiscountValue', $value)
+            ->assertSet('showCheckout', true)
+            ->assertSet('tenders.'.$this->method->id.'.amount', rtrim(rtrim($expected, '0'), '.'))
+            ->assertSet('cashReceived', rtrim(rtrim($expected, '0'), '.'));
+        $this->assertSame('0.0000', $terminal->instance()->checkoutTotals()['remaining']);
+        $this->assertTrue($terminal->instance()->checkoutTotals()['fully_allocated']);
+
+        $terminal->set('manualDiscountValue', '25');
+        $repeatedTotal = $type === 'fixed' ? '375' : '300';
+        $terminal->assertSet('tenders.'.$this->method->id.'.amount', $repeatedTotal);
+        $terminal->set('manualDiscountType', null)
+            ->assertSet('tenders.'.$this->method->id.'.amount', '400')
+            ->assertSet('cashReceived', '400');
+    }
+
+    public function test_checkout_discount_preserves_manually_received_cash_and_recalculates_change(): void
+    {
+        $this->variant->product()->update(['sale_price' => '400']);
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id)
+            ->call('openCheckout')
+            ->set('cashReceived', '400')
+            ->set('manualDiscountType', 'fixed')
+            ->set('manualDiscountValue', '50')
+            ->assertSet('cashReceivedEdited', true)
+            ->assertSet('tenders.'.$this->method->id.'.amount', '350');
+        $this->assertSame('400', $terminal->instance()->cashReceived);
+        $this->assertSame('50.0000', $terminal->instance()->checkoutTotals()['cash_change']);
+    }
+
+    public function test_checkout_discount_updates_single_card_surcharge_but_preserves_split_allocations(): void
+    {
+        $this->variant->product()->update(['sale_price' => '400']);
+        $card = PaymentMethod::factory()->create([
+            'type' => 'card', 'requires_reference' => false, 'available_in_pos' => true,
+            'surcharge_enabled' => true, 'surcharge_type' => 'percentage', 'surcharge_value' => '2.0000',
+        ]);
+        app(PosDeviceManagement::class)->configurePaymentMethod($this->actor, $this->shift->posDevice, (int) $card->id, null);
+        $terminal = Livewire::test(PosTerminal::class)
+            ->call('addProduct', (int) $this->variant->product_id)
+            ->call('openCheckout')
+            ->call('selectPaymentMethod', (int) $card->id)
+            ->set('manualDiscountType', 'fixed')
+            ->set('manualDiscountValue', '50')
+            ->assertSet('tenders.'.$card->id.'.amount', '350');
+        $this->assertSame('7.0000', $terminal->instance()->checkoutTotals()['surcharge']);
+        $this->assertSame('357.0000', $terminal->instance()->checkoutTotals()['payable']);
+
+        $terminal->set('manualDiscountType', null)
+            ->call('selectPaymentMethod', (int) $this->method->id)
+            ->set('tenders.'.$this->method->id.'.amount', '100')
+            ->call('beginAddPaymentMethod')
+            ->set('pendingPaymentMethodId', (int) $card->id)
+            ->call('addPaymentMethod')
+            ->set('manualDiscountType', 'fixed');
+        $this->assertSame('100', $terminal->instance()->tenders[$this->method->id]['amount']);
+        $this->assertSame('300', $terminal->instance()->tenders[$card->id]['amount']);
+        $this->assertSame('-50.0000', $terminal->instance()->checkoutTotals()['remaining']);
+        $this->assertFalse($terminal->instance()->checkoutTotals()['fully_allocated']);
+        $terminal->set('tenders.'.$card->id.'.amount', '250');
+        $this->assertTrue($terminal->instance()->checkoutTotals()['fully_allocated']);
+        $this->assertSame('5.0000', $terminal->instance()->checkoutTotals()['surcharge']);
     }
 
     public function test_fixed_manual_discount_cash_checkout_posts_and_replays_with_the_same_operation_key(): void

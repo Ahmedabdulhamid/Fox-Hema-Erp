@@ -545,6 +545,7 @@
     [data-pos-terminal] .fox-pos-receipt[data-receipt-spacing="compact"] { gap: .45rem; padding: 1rem; }
     [data-pos-terminal] > [data-local-receipt] { position: fixed; z-index: 101; inset: 50% auto auto 50%; transform: translate(-50%, -50%); max-height: min(80dvh, 48rem); margin: 0; }
     [data-pos-terminal] .fox-pos-receipt[data-receipt-spacing="standard"] { gap: .9rem; }
+    [data-pos-terminal] .fox-pos-receipt[data-paper-width="50mm"] { width: min(50mm, 100%); --pos-paper-width: 50mm; }
     [data-pos-terminal] .fox-pos-receipt[data-paper-width="58mm"] { width: min(58mm, 100%); --pos-paper-width: 58mm; }
     [data-pos-terminal] .fox-pos-receipt[data-paper-width="80mm"] { width: min(80mm, 100%); --pos-paper-width: 80mm; }
     [data-pos-terminal] .fox-pos-receipt-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; }
@@ -1214,6 +1215,9 @@
     [data-pos-terminal] .fox-pos-stock-explorer-card { grid-template-columns:4.75rem minmax(0,1fr); }
     [data-pos-terminal] .fox-pos-stock-explorer-card > img { width:4.75rem; }
 }
+@media screen {
+    body > [data-pos-print-root].fox-pos-receipt { display: none !important; }
+}
 @media print {
     @page {
         size: auto;
@@ -1397,6 +1401,66 @@ html.dark [data-pos-terminal] .fox-pos-pagination button.is-selected { border-co
 .fox-pos-return-total strong { font-size: 1.1rem; }
 .fox-pos-return-modal form > footer { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: end; gap: .6rem; padding-block: .85rem .25rem; border-top: 1px solid var(--pos-border); background: var(--fox-surface); }
 .fox-pos-returns-shell .fox-pos-return-receipt { max-width: 32rem; margin: 1rem auto; }
+
+/* Shared by the sales drawer, offline reprints, and the detached print root. */
+.fox-pos-receipt.fox-pos-thermal-sale {
+    box-sizing: border-box;
+    display: flex !important;
+    flex-direction: column;
+    gap: 1mm !important;
+    padding: 2mm !important;
+    color: #000 !important;
+    background: #fff !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    line-height: 1.3;
+}
+.fox-pos-receipt.fox-pos-thermal-sale[hidden] { display: none !important; }
+.fox-pos-thermal-sale :is(.fox-pos-receipt-header, .fox-pos-receipt-branch) { display: grid; width: 100%; gap: .5mm !important; padding: 0 !important; border: 0 !important; }
+.fox-pos-thermal-sale :is(p, h2, h3, dl, dd) { margin: 0 !important; }
+.fox-pos-thermal-sale :is(span, small, strong, th, td, p) { color: #000 !important; }
+.fox-pos-thermal-sale .fox-pos-invoice-barcode { max-width: 100%; margin: .5mm auto; }
+.fox-pos-thermal-sale .fox-pos-invoice-barcode svg { width: 100%; max-width: 100%; height: 10mm; }
+.fox-pos-thermal-sale .fox-pos-receipt-logo { max-height: 18mm !important; width: var(--receipt-logo-size, 35mm); object-fit: contain; }
+.fox-pos-thermal-sale .fox-pos-thermal-brand-row { display: flex; align-items: center; width: 100%; gap: 1mm; }
+.fox-pos-thermal-sale .fox-pos-thermal-brand-row > * { flex: 1; min-width: 0; max-width: 50%; }
+.fox-pos-thermal-sale .fox-pos-thermal-brand-row > :only-child { max-width: 100%; }
+.fox-pos-thermal-sale .fox-pos-thermal-company { display: grid; align-content: center; text-align: center; border: 1px solid #000; }
+.fox-pos-thermal-sale .fox-pos-thermal-company > * { padding: 1mm .5mm; font-weight: 800; }
+.fox-pos-thermal-sale .fox-pos-thermal-company > * + * { border-block-start: 1px solid #000; }
+.fox-pos-thermal-sale .fox-pos-receipt-header > .fox-pos-receipt-branch { width: 100%; border: 1px solid #000 !important; padding: .5mm !important; text-align: center; }
+.fox-pos-thermal-sale .fox-pos-receipt-header > .fox-pos-receipt-branch:empty { display: none; }
+.fox-pos-thermal-sale .fox-pos-thermal-invoice-kind { display: flex; width: 100%; align-items: center; justify-content: space-around; border-block-end: 1px solid #000; padding-block: .5mm; font-weight: 800; }
+.fox-pos-thermal-sale .fox-pos-thermal-meta th { width: 25%; }
+.fox-pos-thermal-sale table { width: 100%; table-layout: fixed; border-collapse: collapse; border: 1px solid #000; font-size: inherit; }
+.fox-pos-thermal-sale :is(th, td) { padding: .6mm .4mm; border: 1px solid #000; vertical-align: top; overflow-wrap: anywhere; font-weight: 400; text-align: start; }
+.fox-pos-thermal-sale th { font-weight: 700; }
+.fox-pos-thermal-sale .fox-pos-thermal-products th:first-child { width: 49%; }
+.fox-pos-thermal-sale .fox-pos-thermal-products th:nth-child(2) { width: 13%; }
+.fox-pos-thermal-sale .fox-pos-thermal-products th:nth-child(n+3) { width: 19%; }
+.fox-pos-thermal-sale .fox-pos-thermal-products { border-inline: 0; }
+.fox-pos-thermal-sale .fox-pos-thermal-products :is(th, td) { border-inline: 0; }
+.fox-pos-thermal-sale .fox-pos-thermal-products td:first-child strong { display: block; font-size: 1.08em; font-weight: 800; }
+.fox-pos-thermal-sale .fox-pos-thermal-products small { display: block; font-size: .85em; }
+.fox-pos-thermal-sale .fox-pos-thermal-products :is(th, td):nth-child(n+2) { text-align: center; font-variant-numeric: tabular-nums; }
+.fox-pos-thermal-sale .fox-pos-thermal-products td:nth-child(n+2) { direction: ltr; unicode-bidi: isolate; }
+.fox-pos-thermal-sale .fox-pos-thermal-summary td { text-align: end; font-variant-numeric: tabular-nums; }
+.fox-pos-thermal-sale .fox-pos-thermal-net > * { font-size: 1.2em; font-weight: 800; border-block-width: 2px; }
+.fox-pos-thermal-sale .fox-pos-receipt-payment-section { gap: 0 !important; }
+.fox-pos-thermal-sale .fox-pos-receipt-payment-section h3 { display: none; }
+.fox-pos-thermal-sale .fox-pos-receipt-payment-section .fox-pos-receipt-line { display: flex; justify-content: space-between; gap: 1mm; padding: .5mm 0 !important; border: 0 !important; font-size: 1em; }
+.fox-pos-thermal-sale .fox-pos-receipt-payment-method { gap: 0 !important; }
+.fox-pos-thermal-sale :is(.fox-pos-receipt-thanks, .fox-pos-receipt-policy, .fox-pos-receipt-footer) { padding: .5mm 0 0 !important; font-size: .9em; line-height: 1.3; white-space: pre-line; }
+.fox-pos-thermal-sale .fox-pos-receipt-thanks { border: 0 !important; border-block-start: 1px solid #000 !important; }
+@media print {
+    @page pos-sale { size: portrait; margin: 0; }
+    [data-pos-print-root].fox-pos-thermal-sale { page: pos-sale; }
+    [data-pos-print-root].fox-pos-thermal-sale { width: var(--pos-paper-width, 80mm) !important; max-width: 100% !important; padding: 1mm !important; height: auto !important; min-height: 0 !important; overflow: visible !important; font-size: clamp(9px, var(--receipt-font-size, 11px), 13px); }
+    [data-pos-print-root].fox-pos-thermal-sale > * { margin-block-end: 0 !important; }
+    [data-pos-print-root].fox-pos-thermal-sale :is(tr, .fox-pos-receipt-header, .fox-pos-receipt-payment-section) { break-inside: avoid; }
+    [data-pos-print-root].fox-pos-thermal-sale thead { display: table-header-group; }
+    [data-pos-print-root].fox-pos-thermal-sale table { break-inside: auto; }
+}
 @media (max-width: 1050px) {
     .fox-pos-returns-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .fox-pos-returns-search { grid-column: span 2; }
@@ -1855,6 +1919,10 @@ html.dark [data-pos-terminal] .fox-pos-pagination button.is-selected { border-co
 
 /* Shared cart and checkout, including the locally bound offline controls. */
 @media screen {
+    [data-pos-terminal] .fox-pos-checkout-options { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr); align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--fox-border); border-radius: 12px; background: var(--fox-surface); }
+    [data-pos-terminal] .fox-pos-tax-choice { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; cursor: pointer; }
+    [data-pos-terminal] .fox-pos-tax-choice input { width: 18px; height: 18px; accent-color: var(--fox-action); cursor: pointer; }
+    [data-pos-terminal] .fox-pos-checkout-options .fox-pos-receipt-paper select { width: 100%; min-height: 36px; padding: 4px 8px; }
     [data-pos-terminal] .fox-pos-local-field { display: grid; gap: 7px; min-width: 0; font-size: 12px; font-weight: 650; color: var(--fox-ink); }
     [data-pos-terminal] .fox-pos-local-suffix { padding-inline: 10px; color: var(--fox-muted); font-size: 12px; white-space: nowrap; }
     [data-pos-terminal] .fox-pos-local-discount { padding: 0 11px 11px; display: grid; gap: 10px; }
@@ -1906,6 +1974,10 @@ html.dark [data-pos-terminal] .fox-pos-pagination button.is-selected { border-co
     [data-pos-terminal] .fox-pos-manual-discount-panel > .fi-sc { padding: 0 11px 11px; }
     [data-pos-terminal] .fox-pos-manual-discount-panel .fi-fo-toggle-buttons { width: 100%; }
     [data-pos-terminal] .fox-pos-manual-discount-panel .fi-btn { min-height: 36px; font-size: 11px; padding: 6px 9px; }
+    [data-pos-terminal] .fox-pos-manual-discount-panel .fi-fo-toggle-buttons-input:not(:checked) + .fi-btn,
+    [data-pos-terminal] .fox-pos-manual-discount-panel .fox-pos-local-toggle-buttons input:not(:checked) + span { background: var(--fox-surface); color: var(--fox-ink); box-shadow: none; }
+    [data-pos-terminal] .fox-pos-manual-discount-panel .fi-fo-toggle-buttons-input:checked + .fi-btn { background: var(--fox-action); color: var(--fox-button-text); }
+    [data-pos-terminal] .fox-pos-manual-discount-panel .fi-btn svg { color: inherit; }
     [data-pos-terminal] .fox-pos-checkout-button { min-height: 46px; padding: 11px 14px; border-radius: 11px; font-size: 14px; background: var(--fox-action); color: var(--fox-button-text); box-shadow: 0 5px 12px color-mix(in srgb, var(--fox-action) 14%, transparent); }
     [data-pos-terminal] .fox-pos-checkout-button:disabled { background: color-mix(in srgb, var(--fox-muted) 28%, var(--fox-surface)); color: var(--fox-muted); opacity: 1; box-shadow: none; }
     [data-pos-terminal] .fox-pos-modal-backdrop:has(.fox-pos-checkout) { padding: 24px; background: rgb(8 25 34 / 55%); backdrop-filter: blur(6px); z-index: 70; }
@@ -1976,6 +2048,8 @@ html.dark [data-pos-terminal] .fox-pos-pagination button.is-selected { border-co
     [data-pos-terminal] .fox-pos-checkout .fox-pos-tender-tools { display: grid; gap: 10px; padding: 0; border: 0; background: transparent; }
     [data-pos-terminal] .fox-pos-tender-tools:empty { display: none; }
     [data-pos-terminal] .fox-pos-tender-tools > :is(.fi-btn, .fox-pos-add-payment) { display: flex; width: 100%; min-height: 43px; align-items: center; justify-content: center; gap: 8px; border: 1px dashed var(--fox-primary); border-radius: 10px; color: var(--fox-primary-dark); background: var(--fox-primary-soft); font-size: 12px; font-weight: 700; }
+    [data-pos-terminal] .fox-pos-tender-tools > :is(.fi-btn, .fox-pos-add-payment):not(:disabled):hover { background: var(--fox-primary-hover); color: #fff; }
+    [data-pos-terminal] .fox-pos-tender-tools > :is(.fi-btn, .fox-pos-add-payment):not(:disabled):hover :is(span, svg) { color: inherit; }
     [data-pos-terminal] .fox-pos-tender-tools > :disabled { opacity: .45; }
     [data-pos-terminal] .fox-pos-add-tender-actions { display: flex; gap: 8px; }
     [data-pos-terminal] .fox-pos-allocation-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; padding: 13px 0; border: 1px solid var(--fox-border); border-radius: 12px; background: var(--fox-surface); }

@@ -227,7 +227,7 @@ class PosTerminalCatalog
      * @param  array<int|string, array{quantity: int|float|string, discount_id?: int|string|null}>  $cart
      * @return array{items: list<array<string, mixed>>, subtotal: string, discount_amount: string, tax_amount: string, total_amount: string}
      */
-    public function quote(User $actor, int $locationId, array $cart, ?string $manualDiscountType = null, int|float|string|null $manualDiscountValue = null): array
+    public function quote(User $actor, int $locationId, array $cart, ?string $manualDiscountType = null, int|float|string|null $manualDiscountValue = null, bool $applyTaxes = true): array
     {
         app(PosAccess::class)->authorize($actor, PosPermissions::CHECKOUT, $locationId);
         if (count($cart) > 200) {
@@ -287,7 +287,7 @@ class PosTerminalCatalog
 
         $productIds = $variants->pluck('product_id')->unique()->values()->all();
         $discountsByProduct = $this->eligibleDiscounts($productIds);
-        $taxIdsByProduct = $this->eligibleTaxIds($productIds);
+        $taxIdsByProduct = $applyTaxes ? $this->eligibleTaxIds($productIds) : [];
         $pricingLines = [];
         $items = [];
 
