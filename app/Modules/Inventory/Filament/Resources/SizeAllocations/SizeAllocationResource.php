@@ -3,6 +3,7 @@
 namespace App\Modules\Inventory\Filament\Resources\SizeAllocations;
 
 use App\Filament\ActionMenu;
+use App\Filament\RequestDisplayData;
 use App\Models\NumericFormatter;
 use App\Models\QuantityFormatter;
 use App\Modules\Inventory\Filament\InventoryFilters;
@@ -16,6 +17,7 @@ use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryPermissions;
 use App\Modules\Inventory\Services\SizeAllocationPresentation;
+use App\Modules\Inventory\Services\SizeAllocationService;
 use Brick\Math\BigDecimal;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
@@ -138,12 +140,14 @@ class SizeAllocationResource extends Resource
                         'data-allocation-size-label' => __('Size'),
                         'data-allocation-sizes-label' => __('Sizes'),
                     ])->columnSpan(['default' => 1, 'lg' => 8])->schema([
-                        Repeater::make('items')->hiddenLabel()->defaultItems(0)->minItems(1)->maxItems(99)->reorderable(false)->live()->addable(false)->deletable(false)
+                        Repeater::make('items')->hiddenLabel()->defaultItems(0)->minItems(1)->maxItems(SizeAllocationService::maxCombinations())->reorderable(false)->addable(false)->deletable(false)
                             ->rules([fn (Get $get, ?SizeAllocation $record): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get, $record, $presentation): void {
                                 $state = $get('') ?? [];
                                 $state['items'] = $value ?? [];
                                 $context = $presentation->context(auth()->user(), $state, $record);
-                                if ($context['over_allocated']) {
+                                if ($context['too_many_combinations']) {
+                                    $fail(__('Selection exceeds the :limit-combination allocation limit. Reduce selected colors or sizes.', ['limit' => SizeAllocationService::maxCombinations()]));
+                                } elseif ($context['over_allocated']) {
                                     $fail(__('Allocation exceeds available unallocated stock at this location.'));
                                 } elseif (! $context['is_valid']) {
                                     $fail(__('Choose eligible source stock and enter positive whole-piece quantities.'));
@@ -156,23 +160,23 @@ class SizeAllocationResource extends Resource
                                 Hidden::make('color_id')->nullable()->hidden()->dehydratedWhenHidden(),
                                 TextEntry::make('size_display')->hiddenLabel()->state('variant')->formatStateUsing(fn (Get $get, ?SizeAllocation $record) => view('components.allocation-variant', ['variant' => self::presentationVariants($get, $record)->get($get('variant_id')), 'colorId' => $get('color_id'), 'colorName' => $get('color_label'), 'sizeName' => $get('size_label')])),
                                 TextInput::make('quantity')->hiddenLabel()->required()->type('number')->step('1')->integer()->minValue(0)
-                                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(debounce: 300)
+                                    ->formatStateUsing(fn (mixed $state): ?string => NumericFormatter::formatInput($state))->live(onBlur: true)
                                     ->rules(['regex:/^\d{1,14}(?:\.0{1,4})?$/D'])
                                     ->prefixAction(fn (): Action => Action::make('decrease')->label(__('Decrease quantity'))->icon('heroicon-m-minus')
                                         ->action(fn (TextInput $component, Get $get, Set $set) => $set($component, self::changeQuantity($get($component), -1))))
                                     ->suffixAction(fn (): Action => Action::make('increase')->label(__('Increase quantity'))->icon('heroicon-m-plus')
                                         ->action(fn (TextInput $component, Get $get, Set $set) => $set($component, self::changeQuantity($get($component), 1)))),
-                                TextEntry::make('target_available')->hiddenLabel()->state(fn (Get $get): string => QuantityFormatter::format(self::balance($get('variant_id'), $get('../../location_id'))?->quantity_available ?? '0')),
+                                TextEntry::make('target_available')->hiddenLabel()->state(fn (Get $get): string => QuantityFormatter::format(self::balance($get)?->quantity_available ?? '0')),
                                 TextEntry::make('target_after')->hiddenLabel()->state(function (Get $get): string {
                                     $quantity = (string) ($get('quantity') ?? '');
 
                                     return preg_match('/^\d{1,14}(?:\.0{1,4})?$/D', $quantity)
-                                        ? QuantityFormatter::format((string) BigDecimal::of(self::balance($get('variant_id'), $get('../../location_id'))?->quantity_on_hand ?? '0')->plus($quantity)) : '—';
+                                        ? QuantityFormatter::format((string) BigDecimal::of(self::balance($get)?->quantity_on_hand ?? '0')->plus($quantity)) : '—';
                                 }),
                             ]),
                         Textarea::make('notes')->label(__('Notes / reference'))->rows(2)->maxLength(10000),
                         Text::make(__('Selected combinations are created as variants when this draft is saved. Stock moves only when the allocation is posted.')),
-                        Text::make(__('Selection exceeds the 99-combination allocation limit. Reduce selected colors or sizes.'))
+                        Text::make(__('Selection exceeds the :limit-combination allocation limit. Reduce selected colors or sizes.', ['limit' => SizeAllocationService::maxCombinations()]))
                             ->visible(fn (Get $get): bool => self::combinationLimitExceeded($get)),
                     ]),
                 View::make('components.size-allocation-summary')->viewData($context)->columnSpan(['default' => 1, 'lg' => 4]),
@@ -194,10 +198,15 @@ class SizeAllocationResource extends Resource
         return app(SizeAllocationPresentation::class)->products(auth()->user());
     }
 
-    private static function balance(mixed $variantId, mixed $locationId): ?StockBalance
+    private static function balance(Get $get): ?StockBalance
     {
-        return app(InventoryAccess::class)->scope(StockBalance::query(), auth()->user(), InventoryPermissions::ALLOCATIONS_VIEW)
-            ->where('variant_id', $variantId)->where('location_id', $locationId)->first();
+        $locationId = $get('../../location_id');
+        $variantIds = collect($get('../../items') ?? [])->pluck('variant_id')->filter()->unique()->sort()->values()->all();
+        $balances = RequestDisplayData::remember('allocation-balances:'.json_encode([$locationId, $variantIds], JSON_THROW_ON_ERROR),
+            fn () => app(InventoryAccess::class)->scope(StockBalance::query(), auth()->user(), InventoryPermissions::ALLOCATIONS_VIEW)
+                ->whereIn('variant_id', $variantIds)->where('location_id', $locationId)->get()->keyBy('variant_id'));
+
+        return $balances->get($get('variant_id'));
     }
 
     private static function presentationVariants(Get $get, ?SizeAllocation $record): Collection
@@ -236,7 +245,7 @@ class SizeAllocationResource extends Resource
 
     private static function combinationLimitExceeded(Get $get): bool
     {
-        return count($get('allocation_colors') ?? []) * count($get('allocation_sizes') ?? []) > 99;
+        return SizeAllocationPresentation::combinationCount($get('allocation_colors'), $get('allocation_sizes')) > SizeAllocationService::maxCombinations();
     }
 
     public static function infolist(Schema $schema): Schema

@@ -20,6 +20,11 @@ use Illuminate\Validation\ValidationException;
 
 class SizeAllocationService
 {
+    public static function maxCombinations(): int
+    {
+        return max(1, (int) config('inventory.size_allocation_max_combinations'));
+    }
+
     public function create(User $actor, array $data, string $submissionId): SizeAllocation
     {
         return DB::transaction(function () use ($actor, $data, $submissionId): SizeAllocation {
@@ -138,12 +143,12 @@ class SizeAllocationService
         $data = Validator::make($data, [
             'product_id' => ['required', 'integer'], 'location_id' => ['required', 'integer'],
             'notes' => ['nullable', 'string', 'max:10000'],
-            'items' => ['required', 'array', 'min:1', 'max:99'],
+            'items' => ['required', 'array', 'min:1', 'max:'.self::maxCombinations()],
             'items.*.variant_id' => ['nullable', 'integer'],
             'items.*.size_id' => ['nullable', 'integer'],
             'items.*.color_id' => ['nullable', 'integer'],
             'items.*.quantity' => ['required', 'regex:/^\d{1,14}(?:\.0{1,4})?$/D'],
-        ])->validate();
+        ], ['items.max' => __('An allocation requires between one and :limit size lines.', ['limit' => self::maxCombinations()])])->validate();
         $data['product_id'] = (int) $data['product_id'];
         $data['location_id'] = (int) $data['location_id'];
         $data['notes'] = $data['notes'] ?? null;
@@ -153,12 +158,22 @@ class SizeAllocationService
         if ($source === null || ! $source->is_active || $source->size_id !== null || $source->color_id !== null) {
             $this->invalid('product_id', 'Choose a product with an active unallocated variant.');
         }
+        $variants = $product->variants()->whereKey(array_filter(array_column($data['items'], 'variant_id')))
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $sizeIds = collect($data['items'])->pluck('size_id')->merge($variants->pluck('size_id'))->filter()->unique()->sort()->values();
+        $colorIds = collect($data['items'])->pluck('color_id')->merge($variants->pluck('color_id'))->filter()->unique()->sort()->values();
+        $sizes = Size::whereKey($sizeIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $colors = Color::whereKey($colorIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $combinations = $product->variants()->whereNull('unallocated_product_id')->whereIn('size_id', $sizeIds)
+            ->where(fn ($query) => $query->whereIn('color_id', $colorIds)->orWhereNull('color_id'))
+            ->orderBy('id')->lockForUpdate()->get()
+            ->keyBy(fn (ProductVariant $variant): string => $variant->size_id.':'.($variant->color_id ?? 'none'));
         $seen = [];
         $items = [];
         foreach (array_values($data['items']) as $item) {
             $variant = null;
             if (filled($item['variant_id'] ?? null)) {
-                $variant = $product->variants()->whereKey($item['variant_id'])->lockForUpdate()->first();
+                $variant = $variants->get($item['variant_id']);
                 if ($variant === null || $variant->isUnallocated() || ! $variant->is_active || $variant->size_id === null) {
                     $this->invalid('items', 'Choose an active size variant belonging to the selected product.');
                 }
@@ -173,12 +188,12 @@ class SizeAllocationService
                 $this->invalid('items', 'Choose a valid size and color combination.');
             }
 
-            $size = Size::whereKey($sizeId)->lockForUpdate()->first();
+            $size = $sizes->get($sizeId);
             if ($size === null || ! $size->is_active) {
                 $this->invalid('items', 'Choose an active size from the existing size catalog.');
             }
             if ($colorId !== null) {
-                $color = Color::whereKey($colorId)->lockForUpdate()->first();
+                $color = $colors->get($colorId);
                 if ($color === null || ! $color->is_active) {
                     $this->invalid('items', 'Choose an active color from the existing color catalog.');
                 }
@@ -196,10 +211,7 @@ class SizeAllocationService
             }
 
             if ($variant === null) {
-                $variantQuery = $product->variants()->where('size_id', $sizeId);
-                $variant = $colorId === null
-                    ? $variantQuery->whereNull('color_id')->lockForUpdate()->first()
-                    : $variantQuery->where('color_id', $colorId)->lockForUpdate()->first();
+                $variant = $combinations->get($combination);
                 if ($variant !== null && (! $variant->is_active || $variant->isUnallocated())) {
                     $this->invalid('items', 'This size and color combination exists but is not active.');
                 }
@@ -209,6 +221,7 @@ class SizeAllocationService
                         'color_id' => $colorId,
                         'is_active' => true,
                     ]);
+                    $combinations->put($combination, $variant);
                 }
             }
 
@@ -233,16 +246,20 @@ class SizeAllocationService
             $this->invalid('source', 'The unallocated source identity is inconsistent.');
         }
         $items = $allocation->items()->orderBy('variant_id')->lockForUpdate()->get();
-        if ($items->isEmpty() || $items->count() > 99) {
-            $this->invalid('items', 'An allocation requires between one and 99 size lines.');
+        if ($items->isEmpty() || $items->count() > self::maxCombinations()) {
+            $this->invalid('items', __('An allocation requires between one and :limit size lines.', ['limit' => self::maxCombinations()]));
         }
+        $variants = ProductVariant::whereKey($items->pluck('variant_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $sizes = Size::whereKey($variants->pluck('size_id')->filter()->unique())->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $colors = Color::whereKey($variants->pluck('color_id')->filter()->unique())->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $items->loadExists('movements');
         foreach ($items as $item) {
-            $variant = ProductVariant::whereKey($item->variant_id)->lockForUpdate()->firstOrFail();
-            if ($variant->isUnallocated() || ! $variant->is_active || (int) $variant->product_id !== (int) $allocation->product_id
-                || $variant->size_id === null || ! $variant->size?->is_active
-                || ($variant->color_id !== null && ! $variant->color?->is_active)
+            $variant = $variants->get($item->variant_id);
+            if ($variant === null || $variant->isUnallocated() || ! $variant->is_active || (int) $variant->product_id !== (int) $allocation->product_id
+                || $variant->size_id === null || ! $sizes->get($variant->size_id)?->is_active
+                || ($variant->color_id !== null && ! $colors->get($variant->color_id)?->is_active)
                 || ! preg_match('/^\d{1,14}\.0000$/D', $item->quantity) || ! BigDecimal::of($item->quantity)->isPositive()
-                || $item->movements()->exists()) {
+                || $item->movements_exists) {
                 $this->invalid('items', 'Allocation lines are invalid or already linked to stock movements.');
             }
         }

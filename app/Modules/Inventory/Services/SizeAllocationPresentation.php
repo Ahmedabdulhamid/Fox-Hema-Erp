@@ -21,7 +21,9 @@ use App\Modules\Purchasing\Services\PurchasingPermissions;
 use Brick\Math\BigDecimal;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 
 class SizeAllocationPresentation
 {
@@ -202,7 +204,8 @@ class SizeAllocationPresentation
         $quantities = $this->gridQuantities($currentItems);
         if (is_string($colorIds)) {
             return $this->targets($actor, $productId, $colorIds, $record)->with(['size', 'color'])
-                ->orderBy('size_id')->orderBy('color_id')->limit(99)->get()
+                ->orderBy('size_id')->orderBy('color_id')->limit(SizeAllocationService::maxCombinations() + 1)->get()
+                ->pipe(fn ($variants) => $this->assertGridLimit($variants))
                 ->mapWithKeys(fn (ProductVariant $variant): array => $this->keyGridRow($this->gridRow(
                     $variant->id,
                     $variant->size_id,
@@ -215,7 +218,8 @@ class SizeAllocationPresentation
 
         if ($colorIds === null && $sizeIds === null) {
             return $this->targets($actor, $productId, record: $record)->with(['size', 'color'])
-                ->orderBy('size_id')->orderBy('color_id')->limit(99)->get()
+                ->orderBy('size_id')->orderBy('color_id')->limit(SizeAllocationService::maxCombinations() + 1)->get()
+                ->pipe(fn ($variants) => $this->assertGridLimit($variants))
                 ->mapWithKeys(fn (ProductVariant $variant): array => $this->keyGridRow($this->gridRow(
                     $variant->id,
                     $variant->size_id,
@@ -230,17 +234,13 @@ class SizeAllocationPresentation
             return [];
         }
 
-        $selectedColorIds = array_values(array_unique(array_map(
-            fn (mixed $id): ?int => $id === 'none' || $id === null ? null : (is_scalar($id) && ctype_digit((string) $id) ? (int) $id : 0),
-            $colorIds,
-        )));
-        $selectedSizeIds = array_values(array_unique(array_map(
-            fn (mixed $id): int => is_scalar($id) && ctype_digit((string) $id) ? (int) $id : 0,
-            $sizeIds,
-        )));
-        if (in_array(0, $selectedColorIds, true) || in_array(0, $selectedSizeIds, true)
-            || count($selectedColorIds) * count($selectedSizeIds) > 99) {
+        $selectedColorIds = self::selectionIds($colorIds, true);
+        $selectedSizeIds = self::selectionIds($sizeIds);
+        if ($selectedColorIds === null || $selectedSizeIds === null) {
             return [];
+        }
+        if (count($selectedColorIds) * count($selectedSizeIds) > SizeAllocationService::maxCombinations()) {
+            return $currentItems;
         }
 
         $sizes = Size::where('is_active', true)->whereIn('id', $selectedSizeIds)->get()->keyBy('id');
@@ -283,6 +283,13 @@ class SizeAllocationPresentation
     }
 
     public function context(?User $actor, array $state, ?SizeAllocation $record = null): array
+    {
+        return RequestDisplayData::remember('allocation-context:'.json_encode([
+            $actor?->id, $state, $record?->id, SizeAllocationService::maxCombinations(), app()->getLocale(),
+        ], JSON_THROW_ON_ERROR), fn (): array => $this->buildContext($actor, $state, $record));
+    }
+
+    private function buildContext(?User $actor, array $state, ?SizeAllocation $record): array
     {
         $productId = $state['product_id'] ?? null;
         $locationId = $state['location_id'] ?? null;
@@ -330,9 +337,9 @@ class SizeAllocationPresentation
             $total = $total->plus($quantity);
         }
         $over = $total->isGreaterThan($available);
-        $tooManyCombinations = is_array($colorIds) && is_array($sizeIds) && count($colorIds) * count($sizeIds) > 99;
+        $tooManyCombinations = self::combinationCount($colorIds, $sizeIds) > SizeAllocationService::maxCombinations();
         $valid = $source !== null && $location !== null && $balance !== null && $validQuantities && ! $over
-            && ! $tooManyCombinations && $total->isPositive() && count($items) <= 99;
+            && ! $tooManyCombinations && $total->isPositive() && count($items) <= SizeAllocationService::maxCombinations();
         $image = $product?->images()->where('disk', 'public')->orderByDesc('is_primary')->orderBy('sort_order')->first();
         $cost = null;
         if ($source !== null && $location !== null && app(VariantInventoryValuation::class)->canView($actor)) {
@@ -372,6 +379,49 @@ class SizeAllocationPresentation
             'remaining' => QuantityFormatter::format((string) $available->minus($total)), 'is_valid' => $valid, 'over_allocated' => $over,
             'valid_quantities' => $validQuantities, 'too_many_combinations' => $tooManyCombinations,
             'has_context' => $balance !== null, 'cost' => $cost, 'receipt' => $receipt, 'rows' => $rows];
+    }
+
+    /** @return list<int|null>|null Invalid identifiers are rejected rather than coerced. */
+    public static function selectionIds(mixed $ids, bool $allowNoColor = false): ?array
+    {
+        if (! is_array($ids)) {
+            return null;
+        }
+        $selected = [];
+        foreach ($ids as $id) {
+            if ($allowNoColor && ($id === null || $id === 'none')) {
+                $selected['none'] = null;
+            } elseif ((is_int($id) || is_string($id)) && ctype_digit((string) $id)
+                && filter_var(ltrim((string) $id, '0'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false) {
+                $selected['id:'.(int) $id] = (int) $id;
+            } else {
+                return null;
+            }
+        }
+
+        return array_values($selected);
+    }
+
+    public static function combinationCount(mixed $colors, mixed $sizes): int
+    {
+        return count(self::selectionIds($colors, true) ?? []) * count(self::selectionIds($sizes) ?? []);
+    }
+
+    /**
+     * @template T of \Illuminate\Support\Collection
+     *
+     * @param  T  $variants
+     * @return T
+     */
+    private function assertGridLimit(Collection $variants): Collection
+    {
+        if ($variants->count() > SizeAllocationService::maxCombinations()) {
+            throw ValidationException::withMessages([
+                'allocation_sizes' => __('Selection exceeds the :limit-combination allocation limit. Reduce selected colors or sizes.', ['limit' => SizeAllocationService::maxCombinations()]),
+            ]);
+        }
+
+        return $variants;
     }
 
     private function gridQuantities(array $items): array

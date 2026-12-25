@@ -5,6 +5,7 @@ namespace App\Modules\Inventory\Filament\Resources\SizeAllocations\Pages;
 use App\Modules\Inventory\Filament\Resources\SizeAllocations\SizeAllocationResource;
 use App\Modules\Inventory\Services\InventoryAccess;
 use App\Modules\Inventory\Services\InventoryPermissions;
+use App\Modules\Inventory\Services\SizeAllocationPresentation;
 use App\Modules\Inventory\Services\SizeAllocationService;
 use App\Modules\Products\Filament\ProductMutation;
 use Filament\Actions\Action;

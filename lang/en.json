@@ -930,7 +930,7 @@
     "Choose active size variants belonging to the same product.": "Choose active size variants belonging to the same product.",
     "Allocate a positive number of individual pieces.": "Allocate a positive number of individual pieces.",
     "The unallocated source identity is inconsistent.": "The unallocated source identity is inconsistent.",
-    "An allocation requires between one and 99 size lines.": "An allocation requires between one and 99 size lines.",
+    "An allocation requires between one and :limit size lines.": "An allocation requires between one and :limit size lines.",
     "Allocation lines are invalid or already linked to stock movements.": "Allocation lines are invalid or already linked to stock movements.",
     "This allocation changed. Reload before continuing.": "This allocation changed. Reload before continuing.",
     "Unallocated stock must be received as individual whole pieces.": "Unallocated stock must be received as individual whole pieces.",
@@ -999,7 +999,7 @@
     "Allocate quantities by size": "Allocate quantities by size",
     "Select existing colors and sizes, then enter whole-piece quantities for each combination.": "Select existing colors and sizes, then enter whole-piece quantities for each combination.",
     "Selected combinations are created as variants when this draft is saved. Stock moves only when the allocation is posted.": "Selected combinations are created as variants when this draft is saved. Stock moves only when the allocation is posted.",
-    "Selection exceeds the 99-combination allocation limit. Reduce selected colors or sizes.": "Selection exceeds the 99-combination allocation limit. Reduce selected colors or sizes.",
+    "Selection exceeds the :limit-combination allocation limit. Reduce selected colors or sizes.": "Selection exceeds the :limit-combination allocation limit. Reduce selected colors or sizes.",
     "Choose eligible source stock and enter positive whole-piece quantities.": "Choose eligible source stock and enter positive whole-piece quantities.",
     "Current available stock": "Current available stock",
     "Quantity after allocation": "Quantity after allocation",
@@ -1280,5 +1280,6 @@
     "View Details": "View Details",
     "Estimated profitability": "Estimated profitability",
     "Reference unit cost; before configured discounts and taxes": "Reference unit cost; before configured discounts and taxes",
-    "More actions": "More actions"
+    "More actions": "More actions",
+    "This purchase order changed. Reload before continuing.": "This purchase order changed. Reload before continuing."
 }

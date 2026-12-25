@@ -1067,7 +1067,7 @@
     "Choose active size variants belonging to the same product.": "اختر متغيرات مقاسات نشطة تتبع المنتج نفسه.",
     "Allocate a positive number of individual pieces.": "وزع عددًا موجبًا من القطع الفردية.",
     "The unallocated source identity is inconsistent.": "هوية مصدر المخزون غير الموزع غير متسقة.",
-    "An allocation requires between one and 99 size lines.": "يتطلب التوزيع من بند واحد إلى 99 بند مقاس.",
+    "An allocation requires between one and :limit size lines.": "يتطلب التوزيع من بند واحد إلى :limit بند مقاس.",
     "Allocation lines are invalid or already linked to stock movements.": "بنود التوزيع غير صالحة أو مرتبطة مسبقًا بحركات مخزون.",
     "This allocation changed. Reload before continuing.": "تم تغيير هذا التوزيع. أعد تحميله قبل المتابعة.",
     "Unallocated stock must be received as individual whole pieces.": "يجب استلام المخزون غير الموزع كقطع فردية كاملة.",
@@ -1156,7 +1156,7 @@
     "Allocate quantities by size": "توزيع الكميات على المقاسات",
     "Select existing colors and sizes, then enter whole-piece quantities for each combination.": "اختر الألوان والمقاسات الموجودة، ثم أدخل عدد القطع لكل تركيبة.",
     "Selected combinations are created as variants when this draft is saved. Stock moves only when the allocation is posted.": "تُنشأ المتغيرات للتركيبات المحددة عند حفظ المسودة. لا يتحرك المخزون إلا عند ترحيل التوزيع.",
-    "Selection exceeds the 99-combination allocation limit. Reduce selected colors or sizes.": "يتجاوز الاختيار حد 99 تركيبة. قلل عدد الألوان أو المقاسات المحددة.",
+    "Selection exceeds the :limit-combination allocation limit. Reduce selected colors or sizes.": "يتجاوز الاختيار حد :limit تركيبة. قلل عدد الألوان أو المقاسات المحددة.",
     "Choose eligible source stock and enter positive whole-piece quantities.": "اختر مصدر مخزون متاحًا وأدخل كميات موجبة بعدد قطع صحيح.",
     "Current available stock": "المتاح حاليًا",
     "Quantity after allocation": "الكمية بعد التوزيع",
@@ -1697,5 +1697,6 @@
     "Create variants": "إنشاء المتغيرات",
     "Excel": "إكسل",
     "Sellable variants": "المتغيرات القابلة للبيع",
-    "More actions": "إجراءات إضافية"
+    "More actions": "إجراءات إضافية",
+    "This purchase order changed. Reload before continuing.": "تم تعديل أمر الشراء هذا. أعد تحميل الصفحة قبل المتابعة."
 }

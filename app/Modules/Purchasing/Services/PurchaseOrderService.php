@@ -131,10 +131,25 @@ class PurchaseOrderService
         return $this->transition($actor, $order, 'cancelled', $revision);
     }
 
-    /** Fingerprint includes line identity and values, so same-second edits are detected. */
+    /** Fingerprint the persisted snapshot, excluding query projections and preserving same-second edit detection. */
     public function revision(PurchaseOrder $order): string
     {
-        return hash('sha256', json_encode([$order->getAttributes(), $order->items()->orderBy('id')->get()->map->getAttributes()->all()], JSON_THROW_ON_ERROR));
+        $header = Arr::only($order->getRawOriginal(), [
+            'id', 'uuid', 'supplier_id', 'location_id', 'order_number', 'status', 'order_date', 'expected_date',
+            'subtotal', 'discount_amount', 'tax_amount', 'total_amount', 'notes', 'created_by',
+            'confirmed_by', 'confirmed_at', 'created_at', 'updated_at',
+        ]);
+        $lines = $order->items()->orderBy('id')->get()->map(function (PurchaseOrderItem $item): array {
+            $attributes = Arr::only($item->getRawOriginal(), [
+                'id', 'uuid', 'purchase_order_id', 'variant_id', 'quantity', 'unit_price', 'subtotal',
+                'discount_amount', 'tax_amount', 'line_total', 'commercial_snapshot', 'notes', 'created_at', 'updated_at',
+            ]);
+            $attributes['commercial_snapshot'] = $item->commercial_snapshot;
+
+            return $attributes;
+        })->all();
+
+        return hash('sha256', json_encode($this->normalizeSnapshot([$header, $lines]), JSON_THROW_ON_ERROR));
     }
 
     public function history(?User $actor): Builder
